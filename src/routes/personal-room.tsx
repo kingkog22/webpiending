@@ -1,0 +1,195 @@
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { RoomView } from "@/components/room/RoomView";
+import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
+import { ROOM_COLORS, THEMES, themeById, furnitureById, type ThemeId } from "@/lib/catalog";
+import { findFreeSpot, removePlacement, rotatePlacement } from "@/lib/placement";
+import { useStore } from "@/lib/store";
+
+export const Route = createFileRoute("/personal-room")({
+  head: () => ({
+    meta: [
+      { title: "개인룸 꾸미기 — 웹피엔딩" },
+      { name: "description", content: "보유한 가구를 배치하고 테마를 바꿔 나만의 방을 꾸며요." },
+      { property: "og:title", content: "개인룸 꾸미기 — 웹피엔딩" },
+      { property: "og:description", content: "가구 인벤토리와 테마로 나만의 3D 방 만들기." },
+    ],
+  }),
+  component: () => <PinGate><PersonalRoom /></PinGate>,
+});
+
+/** Statically false in production builds, so the preview UI and logic are removed by the bundler. */
+const DEV_PREVIEW_ENABLED = import.meta.env.DEV;
+
+function PersonalRoom() {
+  const nav = useNavigate();
+  const s = useStore();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [invOpen, setInvOpen] = useState(false);
+  /** false = 일반 모드 (character lives in the room), true = 가구 꾸미기 모드 */
+  const [decorating, setDecorating] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [door, setDoor] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  // Dev-only theme preview: in-memory only, never passed to changeTheme or persisted.
+  const [devPreview, setDevPreview] = useState<ThemeId | null>(null);
+  const preview = DEV_PREVIEW_ENABLED ? devPreview : null;
+  const theme = themeById(preview ?? s.theme);
+  // 기본 테마 only: user-picked wall/floor colors (saved, restored when returning to 기본)
+  const basicColor = ROOM_COLORS.find((r) => r.id === s.basicRoomColor);
+  const colors = !preview && s.theme === "basic" && basicColor ? { ...theme, ...basicColor } : theme;
+  const placedIds = new Set(s.placements.map((p) => p.furnitureId));
+
+  const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(null), 2200); };
+
+  const place = (id: string) => {
+    if (placedIds.has(id)) return;
+    s.setPlacements([...s.placements, findFreeSpot(s.placements, id)]);
+    flash(`${furnitureById(id)?.name}을(를) 놓았어요. 드래그해서 옮겨보세요!`);
+  };
+  const sel = s.placements.find((p) => p.uid === selected);
+
+  const applyTheme = (t: ThemeId) => {
+    if (t === s.theme) return;
+    const cost = s.ownedThemes.includes(t) ? 0 : themeById(t).ticketCost;
+    if (!s.changeTheme(t)) flash(`테마 변경권이 부족해요 (필요: 🎟️ ${cost})`);
+    else flash(cost ? `${themeById(t).name} 테마를 구매했어요! 이제 언제든 무료로 바꿀 수 있어요 🎟️ -${cost}` : `${themeById(t).name} 테마로 바꿨어요!`);
+  };
+
+  return (
+    <div className="relative h-screen" style={{ background: theme.bg }}>
+      <TopBar showRewards />
+      <RoomView
+        colors={colors}
+        placements={s.placements}
+        editable={decorating}
+        selected={selected}
+        onSelect={setSelected}
+        onPlacementsChange={s.setPlacements}
+        onDiaryClick={() => nav({ to: "/calendar" })}
+        onDoorClick={() => setDoor(true)}
+        showCharacter
+      />
+
+      {DEV_PREVIEW_ENABLED && preview && (
+        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-border bg-butter px-4 py-2 text-sm shadow-soft">
+          <span>🧪 개발자 미리보기: {themeById(preview).name}</span>
+          <button onClick={() => setDevPreview(null)} className="rounded-full bg-card px-3 py-1 font-display hover:bg-pink">미리보기 종료</button>
+        </div>
+      )}
+
+      {decorating && (
+        <div className="absolute right-6 top-36 z-20 rounded-full bg-butter px-4 py-2 text-sm shadow-soft">🛠️ 가구 꾸미기 모드</div>
+      )}
+
+      {decorating && sel && (
+        <div className="absolute left-6 top-36 z-20 w-52 rounded-3xl bg-card p-4 shadow-soft animate-float-up">
+          <div className="font-display">{furnitureById(sel.furnitureId)?.emoji} {furnitureById(sel.furnitureId)?.name}</div>
+          <div className="mt-3 flex gap-2">
+            <Btn variant="soft" className="flex-1 !px-2 text-sm" onClick={() => s.setPlacements(rotatePlacement(s.placements, sel.uid))}>↻ 회전</Btn>
+            <Btn variant="ghost" className="flex-1 !px-2 text-sm" onClick={() => { s.setPlacements(removePlacement(s.placements, sel.uid)); setSelected(null); }}>넣기</Btn>
+          </div>
+        </div>
+      )}
+
+      {msg && <div className="absolute left-1/2 top-36 z-30 -translate-x-1/2 rounded-full bg-foreground px-5 py-2 text-sm text-background animate-float-up">{msg}</div>}
+
+      {/* furniture menu (closed on entry) */}
+      <div className="absolute bottom-6 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center gap-3">
+        {themeOpen && !decorating && (
+          <div className="animate-float-up w-[min(36rem,90vw)] rounded-3xl bg-card p-4 shadow-soft">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="font-display">🎨 테마 <span className="text-sm text-muted-foreground">· 보유 🎟️ {s.tickets}</span></span>
+              <button onClick={() => setThemeOpen(false)} className="rounded-full px-3 py-1 text-sm hover:bg-muted" aria-label="닫기">✕</button>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {THEMES.map((t) => {
+                const own = s.ownedThemes.includes(t.id);
+                return (
+                  <button key={t.id} onClick={() => applyTheme(t.id)}
+                    className={`flex w-28 flex-col items-center rounded-2xl p-3 text-sm transition ${s.theme === t.id ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-pink"}`}>
+                    <span className="text-2xl">{t.emoji}</span>{t.name}
+                    <span className="text-[11px] opacity-80">{s.theme === t.id ? "적용 중" : own ? "보유 · 무료 적용" : `🔒 🎟️ ${t.ticketCost}`}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {DEV_PREVIEW_ENABLED && (
+              <div className="mt-4 border-t border-border pt-3">
+                <div className="mb-2 text-center text-sm text-muted-foreground">🧪 개발자 전용 · 전체 테마 미리보기 (저장·차감 없음)</div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {THEMES.map((t) => (
+                    <button key={t.id} onClick={() => setDevPreview(t.id)}
+                      className={`rounded-full border-2 border-border px-3 py-1 text-sm ${preview === t.id ? "bg-butter" : "bg-card hover:bg-butter"}`}>
+                      {t.emoji} {t.name}
+                    </button>
+                  ))}
+                  {preview && <button onClick={() => setDevPreview(null)} className="rounded-full border-2 border-border bg-pink px-3 py-1 text-sm">미리보기 종료</button>}
+                </div>
+              </div>
+            )}
+            {!preview && s.theme === "basic" && (
+              <div className="mt-4 flex items-center justify-center gap-3 border-t border-border pt-3">
+                <span className="text-sm text-muted-foreground">방 색상</span>
+                {ROOM_COLORS.map((r) => (
+                  <button key={r.id} title={r.name} onClick={() => s.setBasicRoomColor(r.id)}
+                    className={`h-7 w-7 rounded-full border-2 ${s.basicRoomColor === r.id ? "border-primary scale-110" : "border-border"}`}
+                    style={{ background: r.wall }} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {decorating && invOpen && (
+          <div className="animate-float-up w-[min(48rem,90vw)] rounded-3xl bg-card p-4 shadow-soft">
+            <div className="mb-3 flex justify-center gap-2">
+              <span className="rounded-full bg-primary px-4 py-1.5 text-sm text-primary-foreground">🧺 보유 가구 ({s.owned.length})</span>
+              <Link to="/shop" className="rounded-full bg-muted px-4 py-1.5 text-sm transition hover:bg-butter">🛍️ 가구 상점</Link>
+            </div>
+            <div className="flex max-h-56 flex-wrap justify-center gap-2 overflow-y-auto">
+              {s.owned.map((id) => {
+                    const f = furnitureById(id)!;
+                    const placed = placedIds.has(id);
+                    return (
+                      <button key={id} onClick={() => place(id)} disabled={placed} className="flex w-20 flex-col items-center rounded-2xl bg-muted p-2 text-xs transition hover:bg-pink disabled:opacity-40">
+                        <span className="text-2xl">{f.emoji}</span>{f.name}
+                        {f.limited && <span className="rounded-full bg-butter px-1.5 text-[10px]">한정</span>}
+                        <span className="text-[10px] text-muted-foreground">{placed ? "배치됨" : f.kind === "top" ? "위에 올리기 가능" : "놓기"}</span>
+                      </button>
+                    );
+                  })}
+            </div>
+          </div>
+        )}
+        <div className="flex gap-2">
+          {decorating ? (
+            <>
+              <Btn variant="soft" onClick={() => setInvOpen((v) => !v)}>{invOpen ? "목록 닫기" : "🧺 보유 가구"}</Btn>
+              <Btn onClick={() => { setDecorating(false); setSelected(null); setInvOpen(false); }}>✓ 꾸미기 완료</Btn>
+            </>
+          ) : (
+            <>
+              <Btn variant="soft" onClick={() => setThemeOpen((v) => !v)}>🎨 테마</Btn>
+              <Btn onClick={() => { setThemeOpen(false); setDecorating(true); setInvOpen(true); }}>🪑 가구 꾸미기</Btn>
+            </>
+          )}
+          <Btn variant="soft" onClick={() => nav({ to: "/character" })}>👤 캐릭터 꾸미기</Btn>
+        </div>
+      </div>
+
+      <Modal open={door} onClose={() => setDoor(false)}>
+        <h2 className="mb-5 text-center font-display text-2xl">어디로 갈까요?</h2>
+        <div className="flex flex-col gap-4">
+          <button onClick={() => nav({ to: "/basic-room" })} className="rounded-3xl bg-cream p-6 text-left transition hover:-translate-y-1">
+            <div className="font-display text-2xl">🏠 기본룸</div>
+            <div className="text-sm text-muted-foreground">처음 방으로 돌아가기</div>
+          </button>
+          <button onClick={() => nav({ to: "/shared-room" })} className="rounded-3xl bg-mint p-6 text-left transition hover:-translate-y-1">
+            <div className="font-display text-2xl">👯 공유룸</div>
+            <div className="text-sm text-muted-foreground">현재 속해있는 공유룸 목록 보기</div>
+          </button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

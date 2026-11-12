@@ -1,0 +1,595 @@
+import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
+import { ContactShadows, Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { furnitureById } from "@/lib/catalog";
+import { findPath } from "@/lib/pathing";
+import { ThemeBackdrop } from "./ThemeBackdrop";
+import { DEFAULT_BOUNDS, movePlacement, type RoomBounds } from "@/lib/placement";
+import type { Member, Placement } from "@/lib/store";
+import { Character, Clock, Door, FurnitureModel } from "./Models";
+import type { CharacterLook, CharacterPose } from "./Character";
+import { useMyLook } from "@/lib/store";
+
+export interface RoomColors {
+  /** theme id (basic/witch/princess/christmas) or a room-color id; picks the visual style */
+  id?: string;
+  wall: string;
+  wall2: string;
+  floor: string;
+}
+
+/** Room shell palettes. basic/witch are source B's PALETTE values; princess/christmas follow the same system. */
+interface Palette { wall: string; wall2: string; floor: string; trim: string; bg: string; light: string }
+interface RoomStyle {
+  p: Palette;
+  dark: boolean;
+  floor: "plank" | "tile";
+  motif: string;
+  motifColor: string;
+  sparkle?: { color: string; size: number; speed: number };
+  candles?: boolean;
+}
+const THEME_STYLES: Record<string, RoomStyle> = {
+  basic: { p: { wall: "#f6e7d3", wall2: "#efd9bd", floor: "#c89a6b", trim: "#fffaf2", bg: "#fdf3e6", light: "#fff1dc" }, dark: false, floor: "plank", motif: "✿", motifColor: "rgba(255,255,255,0.35)" },
+  witch: { p: { wall: "#3b3350", wall2: "#2f2942", floor: "#4b4a50", trim: "#7cc9a0", bg: "#1d1a28", light: "#c8b8ff" }, dark: true, floor: "tile", motif: "☾", motifColor: "rgba(255,230,150,0.35)", sparkle: { color: "#9ef0c0", size: 3, speed: 0.3 }, candles: true },
+  princess: { p: { wall: "#f9dce6", wall2: "#f2c9d7", floor: "#e3b994", trim: "#fff7fa", bg: "#fff1f5", light: "#ffe8f0" }, dark: false, floor: "plank", motif: "♥", motifColor: "rgba(255,255,255,0.45)", sparkle: { color: "#ffd1e3", size: 2.5, speed: 0.25 } },
+  christmas: { p: { wall: "#dfece2", wall2: "#cde0d2", floor: "#b8875c", trim: "#fff8ef", bg: "#f1f6ef", light: "#ffe9c9" }, dark: false, floor: "plank", motif: "❄", motifColor: "rgba(255,255,255,0.6)" },
+};
+/** Theme ids get their full style; custom wall/floor colors keep the user's colors on B's basic look. */
+function roomStyle(c: RoomColors): RoomStyle {
+  const t = c.id ? THEME_STYLES[c.id] : undefined;
+  if (t) return t;
+  const b = THEME_STYLES["basic"]!;
+  return { ...b, p: { ...b.p, wall: c.wall, wall2: c.wall2, floor: c.floor } };
+}
+
+function useCanvasTex(draw: (c: CanvasRenderingContext2D) => void, deps: unknown[]) {
+  const tex = useMemo(() => {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 256;
+    const ctx = cv.getContext("2d");
+    if (ctx) draw(ctx);
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => () => tex.dispose(), [tex]);
+  return tex;
+}
+
+export interface Room3DProps {
+  colors: RoomColors;
+  placements: Placement[];
+  editable?: boolean;
+  selected?: string | null;
+  onSelect?: (uid: string | null) => void;
+  onPlacementsChange?: (p: Placement[]) => void;
+  onDiaryClick?: () => void;
+  onDoorClick?: () => void;
+  showCharacter?: boolean;
+  members?: Member[];
+  myId?: string;
+  onMemberMove?: (id: string, x: number, z: number) => void;
+  height?: number | string;
+  /** Floor rectangle; default = original 6x6 room. */
+  bounds?: RoomBounds;
+}
+
+const WALK_SPEED = 1.5; // units / s
+const TURN = 12;
+/**
+ * Furniture the character can use. `fronts`: local standing spots (first reachable wins),
+ * `seat`: local spot of the feet while seated/lying. `lie` items are climbed onto at height `y`.
+ */
+interface SeatDef { fronts: [number, number][]; seat: [number, number]; pose: "sit" | "lie"; y?: number }
+const BED: SeatDef = { fronts: [[1.1, 0.3], [-1.1, 0.3], [0, 1.65]], seat: [0, 0.3], pose: "lie", y: 0.6 };
+const SEATS: Record<string, SeatDef> = {
+  sofa: { fronts: [[0, 0.85]], seat: [0, 0.02], pose: "sit" },
+  chair: { fronts: [[0.62, 0.05], [-0.62, 0.05], [0, -0.62]], seat: [0, -0.04], pose: "sit" },
+  bed: BED,
+  canopy: BED,
+};
+const CLIMB = 0.7; // s, bed climb up / down
+
+type Cmd = { n: number; kind: "go"; x: number; z: number } | { n: number; kind: "sit"; uid: string } | { n: number; kind: "stop" };
+
+const local = (p: Placement, [ox, oz]: [number, number]): [number, number] => [
+  p.x + ox * Math.cos(p.rot) + oz * Math.sin(p.rot),
+  p.z - ox * Math.sin(p.rot) + oz * Math.cos(p.rot),
+];
+
+/** Character that walks along an A* path, turns toward its heading, and can sit on seats. */
+function Avatar({
+  start, placements, cmd, color, follow, onArrive, look, bounds = DEFAULT_BOUNDS,
+}: {
+  bounds?: RoomBounds;
+  look?: Partial<CharacterLook> | undefined;
+  start: [number, number];
+  placements: Placement[];
+  cmd: Cmd | null;
+  color?: string | undefined;
+  /** object (e.g. a name tag) that should track this avatar's position */
+  follow?: React.RefObject<THREE.Group | null> | undefined;
+  onArrive?: ((x: number, z: number) => void) | undefined;
+}) {
+  const ref = useRef<THREE.Group>(null);
+  const path = useRef<[number, number][]>([]);
+  const pendingSit = useRef<string | null>(null);
+  const sitting = useRef<{ uid: string; x: number; z: number; rot: number; front: [number, number]; pose: "sit" | "lie" } | null>(null);
+  /** smooth hop between the floor and a bed; `done` runs when it lands */
+  const hop = useRef<{ from: THREE.Vector3; to: THREE.Vector3; t: number; done: () => void } | null>(null);
+  const afterHop = useRef<{ x: number; z: number } | null>(null);
+  const [pose, setPose] = useState<CharacterPose>("idle");
+  const placementsRef = useRef(placements);
+  placementsRef.current = placements;
+
+  const startHop = (to: THREE.Vector3, done: () => void) => {
+    const g = ref.current!;
+    hop.current = { from: g.position.clone(), to, t: 0, done };
+  };
+
+  /** Stands up. Sofa: instant (unchanged). Bed: climbs down first; returns false while that is in progress. */
+  const standUp = (): boolean => {
+    const s = sitting.current;
+    const g = ref.current;
+    if (!s || !g) return true;
+    if (s.pose === "lie") {
+      setPose("idle");
+      startHop(new THREE.Vector3(s.front[0], 0, s.front[1]), () => { sitting.current = null; });
+      return false;
+    }
+    g.position.set(s.front[0], 0, s.front[1]);
+    sitting.current = null;
+    setPose("idle");
+    return true;
+  };
+
+  const walkTo = (x: number, z: number) => {
+    const g = ref.current!;
+    path.current = findPath(placementsRef.current, g.position.x, g.position.z, x, z, bounds);
+    if (path.current.length) setPose("walk");
+  };
+
+  useEffect(() => {
+    const g = ref.current;
+    if (!cmd || !g) return;
+    const all = placementsRef.current;
+    if (cmd.kind === "stop") {
+      // entering 꾸미기 mode: end any walk / pending sit, get off seats
+      pendingSit.current = null;
+      afterHop.current = null;
+      path.current = [];
+      if (!hop.current && sitting.current) standUp();
+      else if (!sitting.current && !hop.current) setPose("idle");
+      return;
+    }
+    if (cmd.kind === "go") {
+      pendingSit.current = null;
+      if (hop.current || !standUp()) { afterHop.current = { x: cmd.x, z: cmd.z }; return; }
+      walkTo(cmd.x, cmd.z);
+      return;
+    }
+    if (sitting.current?.uid === cmd.uid || hop.current) return;
+    const p = all.find((q) => q.uid === cmd.uid);
+    const seat = p && SEATS[p.furnitureId];
+    if (!p || !seat) return;
+    if (sitting.current && !standUp()) return; // still climbing down from a bed; ignore
+    // pick the reachable standing spot that is closest along the path
+    let best: { f: [number, number]; path: [number, number][]; len: number } | null = null;
+    for (const lf of seat.fronts) {
+      const f = local(p, lf);
+      const pth = findPath(all, g.position.x, g.position.z, f[0], f[1], bounds);
+      const end = pth[pth.length - 1] ?? [g.position.x, g.position.z];
+      if (Math.hypot(end[0] - f[0], end[1] - f[1]) > 0.35) continue;
+      let len = 0, px = g.position.x, pz = g.position.z;
+      for (const [x, z] of pth) { len += Math.hypot(x - px, z - pz); px = x; pz = z; }
+      if (!best || len < best.len) best = { f, path: pth, len };
+    }
+    if (!best) return;
+    path.current = best.path;
+    pendingSit.current = cmd.uid;
+    if (path.current.length) setPose("walk");
+    else path.current = [[g.position.x, g.position.z]];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cmd?.n]);
+
+  // If the seat is moved or put away while seated, stand up at its new front.
+  useEffect(() => {
+    const s = sitting.current;
+    const g = ref.current;
+    if (!s || !g || hop.current) return;
+    const p = placements.find((q) => q.uid === s.uid);
+    if (!p || p.x !== s.x || p.z !== s.z || p.rot !== s.rot) {
+      const seat = p && SEATS[p.furnitureId];
+      const f = p && seat ? local(p, seat.fronts[0]!) : s.front;
+      g.position.set(f[0], 0, f[1]);
+      sitting.current = null;
+      setPose("idle");
+    }
+  }, [placements]);
+
+  useFrame((_, raw) => {
+    const g = ref.current;
+    const s = sitting.current;
+    if (g && follow?.current) follow.current.position.set(g.position.x, s?.pose === "lie" ? g.position.y - 0.75 : s ? 0.22 : 0, g.position.z);
+    if (!g) return;
+    const dt = Math.min(raw, 0.05);
+    const h = hop.current;
+    if (h) {
+      h.t = Math.min(1, h.t + dt / CLIMB);
+      const e = h.t * h.t * (3 - 2 * h.t);
+      g.position.lerpVectors(h.from, h.to, e);
+      g.position.y += Math.sin(Math.PI * h.t) * 0.25; // little hop
+      if (h.t >= 1) {
+        g.position.copy(h.to);
+        hop.current = null;
+        h.done();
+        const nxt = afterHop.current;
+        afterHop.current = null;
+        if (nxt) walkTo(nxt.x, nxt.z);
+      }
+      return;
+    }
+    if (sitting.current) return;
+    const next = path.current[0];
+    if (!next) return;
+    const dx = next[0] - g.position.x;
+    const dz = next[1] - g.position.z;
+    const dist = Math.hypot(dx, dz);
+    const step = WALK_SPEED * dt;
+    if (dist > 1e-3) {
+      const target = Math.atan2(dx, dz);
+      let d = target - g.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      g.rotation.y += d * (1 - Math.exp(-TURN * dt));
+    }
+    if (dist <= step) {
+      g.position.x = next[0];
+      g.position.z = next[1];
+      path.current.shift();
+      if (!path.current.length) {
+        const uid = pendingSit.current;
+        pendingSit.current = null;
+        const p = uid ? placementsRef.current.find((q) => q.uid === uid) : null;
+        const seat = p && SEATS[p.furnitureId];
+        if (p && seat) {
+          const [sx, sz] = local(p, seat.seat);
+          const front: [number, number] = [g.position.x, g.position.z];
+          g.rotation.y = p.rot;
+          sitting.current = { uid: p.uid, x: p.x, z: p.z, rot: p.rot, front, pose: seat.pose };
+          if (seat.pose === "lie") {
+            setPose("idle");
+            startHop(new THREE.Vector3(sx, (p.y ?? 0) + (seat.y ?? 0), sz), () => setPose("lie"));
+          } else {
+            g.position.set(sx, 0, sz);
+            setPose("sit");
+          }
+        } else {
+          setPose("idle");
+          onArrive?.(g.position.x, g.position.z);
+        }
+      }
+    } else {
+      g.position.x += (dx / dist) * step;
+      g.position.z += (dz / dist) * step;
+    }
+  });
+
+  return (
+    <group ref={ref} position={[start[0], 0, start[1]]}>
+      <Character color={look ? undefined : color} look={look} pose={pose} />
+    </group>
+  );
+}
+
+/** Name label drawn as a camera-facing sprite (no DOM overlay, so it never drops out). */
+function NameTag({ text }: { text: string }) {
+  const tex = useMemo(() => {
+    const c = document.createElement("canvas");
+    const g = c.getContext("2d")!;
+    const font = "600 44px 'Jua', 'Gaegu', sans-serif";
+    g.font = font;
+    const w = Math.ceil(g.measureText(text).width) + 48;
+    c.width = w; c.height = 72;
+    g.font = font;
+    g.fillStyle = "#fffdf7";
+    g.beginPath(); g.roundRect(0, 0, w, 72, 36); g.fill();
+    g.fillStyle = "#5b4636"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(text, w / 2, 38);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return { t, aspect: w / 72 };
+  }, [text]);
+  // Built imperatively: dev source-injection adds DOM attributes to JSX elements, which R3F rejects on sprites.
+  const holder = useRef<THREE.Group>(null);
+  useEffect(() => {
+    const mat = new THREE.SpriteMaterial({ map: tex.t, depthTest: false, transparent: true });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(0, 1.7, 0);
+    sp.scale.set(0.22 * tex.aspect, 0.22, 1);
+    sp.renderOrder = 10;
+    holder.current?.add(sp);
+    return () => { sp.removeFromParent(); mat.dispose(); tex.t.dispose(); };
+  }, [tex]);
+  return <group ref={holder} />;
+}
+
+interface DragState { id: string; sx: number; sy: number; ox: number; oz: number; moved: boolean }
+
+function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
+  const { colors, placements, editable, selected, onSelect, onPlacementsChange, members, myId, onMemberMove, setOrbit } = props;
+  const B = props.bounds ?? DEFAULT_BOUNDS;
+  const W = B.maxX - B.minX, D = B.maxZ - B.minZ, CX = (B.minX + B.maxX) / 2, CZ = (B.minZ + B.maxZ) / 2;
+  const drag = useRef<DragState | null>(null);
+  const pressAt = useRef<{ x: number; y: number } | null>(null);
+  const floorDown = useRef<{ x: number; y: number } | null>(null);
+  const localP = useRef(placements);
+  localP.current = placements;
+  const [cmd, setCmd] = useState<Cmd | null>(null);
+  const cmdN = useRef(0);
+  const myTag = useRef<THREE.Group>(null);
+  const issue = (c: Omit<Cmd, "n"> & Record<string, unknown>) => setCmd({ ...(c as Cmd), n: ++cmdN.current });
+  const myLook = useMyLook();
+  /** Living mode (editable=false): clicks drive the character. 꾸미기 mode (editable): clicks only select/move furniture. */
+  const hasAvatar = !editable && (!!props.showCharacter || !!(myId && members?.some((m) => m.id === myId)));
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    if (editable) issue({ kind: "stop" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editable]);
+
+  useEffect(() => {
+    // Each new gesture starts with no floor press; the floor sets it only if nothing above it took the event.
+    const downCap = () => { floorDown.current = null; };
+    const up = () => {
+      drag.current = null;
+      setBlocked(false);
+      setOrbit(true);
+      document.body.style.cursor = "";
+    };
+    window.addEventListener("pointerdown", downCap, true);
+    window.addEventListener("pointerup", up);
+    return () => {
+      window.removeEventListener("pointerdown", downCap, true);
+      window.removeEventListener("pointerup", up);
+    };
+  }, [setOrbit]);
+
+  const onFloorMove = (e: ThreeEvent<PointerEvent>) => {
+    const d = drag.current;
+    if (!d) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
+      d.moved = true;
+      document.body.style.cursor = "grabbing";
+    }
+    // keep the grab point under the cursor instead of snapping the item's centre to it
+    const ray = e.ray.clone();
+    ray.origin.x -= d.ox;
+    ray.origin.z -= d.oz;
+    const next = movePlacement(localP.current, d.id, ray, B);
+    setBlocked(!next);
+    if (next) {
+      localP.current = next;
+      onPlacementsChange?.(next);
+    }
+  };
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stableB = useMemo(() => B, [B.minX, B.maxX, B.minZ, B.maxZ]);
+  const st = roomStyle(colors);
+  const p = st.p;
+  const floorTex = useCanvasTex((c) => {
+    c.fillStyle = p.floor; c.fillRect(0, 0, 256, 256);
+    if (st.floor === "tile") {
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        c.fillStyle = `rgba(255,255,255,${0.03 + ((x * 7 + y * 3) % 5) * 0.015})`;
+        c.fillRect(x * 64 + 2, y * 64 + 2, 60, 60);
+      }
+    } else {
+      for (let i = 0; i < 8; i++) {
+        c.fillStyle = i % 2 ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.05)";
+        c.fillRect(0, i * 32, 256, 30);
+      }
+    }
+  }, [p.floor, st.floor]);
+  floorTex.repeat.set((W + 0.3) / 4, (D + 0.3) / 4);
+  const wallTex = useCanvasTex((c) => {
+    c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
+    c.fillStyle = st.motifColor;
+    c.font = "20px serif";
+    for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
+  }, [p.wall, st.motif, st.motifColor]);
+  wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
+  const S = Math.max(W, D) / 2 + 1;
+
+  return (
+    <>
+      <color attach="background" args={[p.bg]} />
+      <ambientLight intensity={st.dark ? 0.45 : 0.6} />
+      <directionalLight
+        position={[CX + 5, 9, CZ + 6]}
+        intensity={st.dark ? 1 : 1.6}
+        color={p.light}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-camera-left={-S}
+        shadow-camera-right={S}
+        shadow-camera-top={S}
+        shadow-camera-bottom={-S}
+      />
+      <Environment resolution={64}>
+        <Lightformer intensity={1.5} position={[0, 5, 0]} scale={[10, 10, 1]} rotation-x={Math.PI / 2} color={p.light} />
+        <Lightformer intensity={0.8} position={[5, 2, 5]} scale={[10, 2, 1]} color="#ffffff" />
+      </Environment>
+
+      {/* immersive surroundings outside the walls; keyed so a theme switch disposes the old effect */}
+      <ThemeBackdrop key={THEME_STYLES[colors.id ?? ""] ? colors.id : "basic"} themeId={colors.id} bounds={stableB} />
+
+      {/* floor (grows toward +x/+z; back & left walls stay put so saved coordinates never move) */}
+      <mesh position={[CX + 0.15 / 2 - 0.075, -0.1, CZ - 0.075 + 0.15 / 2]} receiveShadow>
+        <boxGeometry args={[W + 0.3, 0.2, D + 0.3]} />
+        <meshStandardMaterial map={floorTex} roughness={0.8} />
+      </mesh>
+      {/* walls */}
+      <mesh position={[B.minX - 0.075, 1.6, CZ - 0.075]} receiveShadow>
+        <boxGeometry args={[0.15, 3.4, D + 0.3]} />
+        <meshStandardMaterial color={p.wall2} />
+      </mesh>
+      <mesh position={[CX - 0.075, 1.6, B.minZ - 0.075]} receiveShadow>
+        <boxGeometry args={[W + 0.3, 3.4, 0.15]} />
+        <meshStandardMaterial map={wallTex} />
+      </mesh>
+      {/* baseboard trims */}
+      <mesh position={[CX, 0.1, B.minZ + 0.03]}><boxGeometry args={[W, 0.2, 0.06]} /><meshStandardMaterial color={p.trim} /></mesh>
+      <mesh position={[B.minX + 0.03, 0.1, CZ]}><boxGeometry args={[0.06, 0.2, D]} /><meshStandardMaterial color={p.trim} /></mesh>
+
+      {/* theme effects */}
+      {st.sparkle && (
+        <Sparkles count={Math.round(40 * (W * D) / 36)} scale={[W - 0.5, 3, D - 0.5]} position={[CX, 1.8, CZ]} size={st.sparkle.size} color={st.sparkle.color} speed={st.sparkle.speed} />
+      )}
+      {st.candles && [[B.minX + 0.5, 3.0, B.minZ + 0.5], [B.maxX - 0.5, 3.1, B.minZ + 0.5], [B.minX + 0.5, 2.9, B.maxZ - 1]].map((pos, i) => (
+        <group key={i} position={pos as [number, number, number]}>
+          <mesh><cylinderGeometry args={[0.005, 0.005, 0.7]} /><meshBasicMaterial color="#222222" /></mesh>
+          <mesh position-y={-0.4}><cylinderGeometry args={[0.06, 0.06, 0.18]} /><meshStandardMaterial color="#f3ead2" /></mesh>
+          <mesh position-y={-0.27}><sphereGeometry args={[0.04]} /><meshBasicMaterial color="#ffb347" /></mesh>
+        </group>
+      ))}
+
+      {/* drag catcher: much larger than the room so the cursor over tall/back furniture
+          (whose floor ray lands behind the wall) still moves the dragged item */}
+      {editable && (
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} onPointerMove={onFloorMove}>
+          <planeGeometry args={[60, 60]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+        </mesh>
+      )}
+      {/* click catcher */}
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[CX, 0.001, CZ]}
+        onPointerDown={(e) => (floorDown.current = { x: e.clientX, y: e.clientY })}
+        onClick={(e) => {
+          const d = floorDown.current;
+          if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return; // furniture press or orbit drag
+          onSelect?.(null);
+          if (hasAvatar) issue({ kind: "go", x: e.point.x, z: e.point.z });
+        }}
+      >
+        <planeGeometry args={[W, D]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      {/* fixed: door on left wall far-left, clock on right wall high & far-right */}
+      <group position={[B.minX + 0.02, 0, 2.2]}>
+        <Door onClick={props.onDoorClick} />
+      </group>
+      <group position={[2.35, 2.55, B.minZ + 0.02]}>
+        <Clock />
+      </group>
+
+      {placements.map((p) => (
+        <group
+          key={p.uid}
+          position={[p.x, p.y ?? 0, p.z]}
+          rotation={[0, p.rot, 0]}
+          onPointerDown={(e) => {
+            const seat = SEATS[p.furnitureId] && hasAvatar;
+            if (!editable && !seat) return;
+            e.stopPropagation();
+            pressAt.current = { x: e.clientX, y: e.clientY };
+            if (!editable) return;
+            onSelect?.(p.uid);
+            const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(p.y ?? 0));
+            const hit = e.ray.intersectPlane(ground, new THREE.Vector3());
+            // Small props follow the cursor directly: a grab offset measured on the floor plane would push the
+            // aim point off a desk/shelf top (the grab is well above the floor), making surfaces unreachable.
+            const top = furnitureById(p.furnitureId)?.kind === "top";
+            drag.current = { id: p.uid, sx: e.clientX, sy: e.clientY, ox: hit && !top ? hit.x - p.x : 0, oz: hit && !top ? hit.z - p.z : 0, moved: false };
+            setOrbit(false);
+          }}
+          onClick={(e) => {
+            if (!SEATS[p.furnitureId] || !hasAvatar) return;
+            e.stopPropagation();
+            const pr = pressAt.current;
+            if (drag.current?.moved || !pr || Math.hypot(e.clientX - pr.x, e.clientY - pr.y) > 5) return; // a drag, not a click
+            issue({ kind: "sit", uid: p.uid });
+          }}
+          onPointerOver={() => {
+            if (editable) document.body.style.cursor = "grab";
+            else if (SEATS[p.furnitureId] && hasAvatar) document.body.style.cursor = "pointer";
+          }}
+          onPointerOut={() => { if (!drag.current) document.body.style.cursor = ""; }}
+        >
+          <FurnitureModel id={p.furnitureId} onDiaryClick={props.onDiaryClick} />
+          {editable && selected === p.uid && (
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} scale={p.furnitureId === "rug" ? [2.0 * 0.53, 1.6 * 0.53, 1] : Math.max(...(furnitureById(p.furnitureId)?.footprint ?? [1, 1])) * 0.62}>
+              <ringGeometry args={[0.9, 1.0, 40]} />
+              <meshBasicMaterial color={blocked ? "#e5484d" : "#ff9fb0"} />
+            </mesh>
+          )}
+        </group>
+      ))}
+
+      {props.showCharacter && <Avatar start={[0.4, 0.9]} placements={placements} cmd={cmd} look={myLook} bounds={B} />}
+
+      {members?.map((m) =>
+        m.id === myId ? (
+          <Avatar
+            key={m.id}
+            start={[m.x, m.z]}
+            placements={placements}
+            cmd={cmd}
+            bounds={B}
+            color={m.color}
+            look={myLook}
+            follow={myTag}
+            onArrive={(x, z) => onMemberMove?.(m.id, x, z)}
+          />
+        ) : (
+          <group key={m.id} position={[m.x, 0, m.z]} rotation={[0, Math.atan2(-m.x, 1 - m.z), 0]}>
+            <Character color={m.color} />
+            <NameTag text={m.name} />
+          </group>
+        ),
+      )}
+
+      {members?.filter((m) => m.id === myId).map((m) => (
+        <group key={m.id} ref={myTag} position={[m.x, 0, m.z]}>
+          <NameTag text={`⭐ ${m.name}`} />
+        </group>
+      ))}
+
+      <ContactShadows position={[CX, 0.005, CZ]} opacity={0.35} scale={Math.max(W, D) + 2} blur={2} far={3} />
+    </>
+  );
+}
+
+export default function Room3D(props: Room3DProps) {
+  const [orbit, setOrbit] = useState(true);
+  const b = props.bounds ?? DEFAULT_BOUNDS;
+  const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+  const k = Math.max(b.maxX - b.minX, b.maxZ - b.minZ) / 6; // 1 at Lv.1 → original camera exactly
+  return (
+    <div style={{ height: props.height ?? "100%", width: "100%" }} className="touch-none">
+      <Canvas key={k} shadows camera={{ position: [cx + 8.5 * k, 0.9 + 6.9 * k, cz + 8.5 * k], fov: 38 }} dpr={[1, 2]}>
+        <Scene {...props} setOrbit={setOrbit} />
+        <OrbitControls
+          enabled={orbit}
+          enablePan={false}
+          target={[cx, 0.9, cz]}
+          minDistance={9 * k}
+          maxDistance={16 * k}
+          minPolarAngle={0.85}
+          maxPolarAngle={0.85}
+          minAzimuthAngle={Math.PI / 4 - 0.75}
+          maxAzimuthAngle={Math.PI / 4 + 0.75}
+          enableDamping
+        />
+      </Canvas>
+    </div>
+  );
+}

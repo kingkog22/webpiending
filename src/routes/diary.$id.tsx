@@ -1,0 +1,95 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { EmotionFace, PinGate, TopBar } from "@/components/ui-kit";
+import { EMOTIONS } from "@/lib/emotions";
+import { dateKey, useStore } from "@/lib/store";
+
+export const Route = createFileRoute("/diary/$id")({
+  head: () => ({
+    meta: [
+      { title: "일기 보기 — 웹피엔딩" },
+      { name: "description", content: "그날의 감정과 키워드, 솔직한 기록." },
+      { property: "og:title", content: "일기 보기 — 웹피엔딩" },
+      { property: "og:description", content: "그날의 감정과 키워드, 솔직한 기록." },
+      { name: "robots", content: "noindex" },
+    ],
+  }),
+  component: () => <PinGate><DiaryDetail /></PinGate>,
+});
+
+function DiaryDetail() {
+  const { id } = Route.useParams();
+  const diary = useStore((s) => s.diaries.find((d) => d.id === id));
+  const toggle = useStore((s) => s.updateDiaryKeywords);
+  const updateDiary = useStore((s) => s.updateDiary);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [score, setScore] = useState(5);
+  const [err, setErr] = useState<string | null>(null);
+  if (!diary)
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-dots px-4">
+        <TopBar />
+        <div className="panel p-8 text-center"><div className="text-5xl">🍀</div><p className="mt-3 font-display text-xl">일기를 찾을 수 없어요.</p><Link to="/calendar" className="chip mt-4 hover:bg-muted">📅 캘린더로 가기</Link></div>
+      </div>
+    );
+  const [y, m, d] = diary.date.split("-");
+  const isToday = diary.date === dateKey();
+  const time = new Date(diary.createdAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="min-h-screen bg-dots px-4 pb-16 pt-28">
+      <TopBar />
+      <article className="panel mx-auto max-w-2xl p-5 animate-float-up sm:p-8">
+        <div className="flex flex-wrap items-center gap-4">
+          <EmotionFace emotion={diary.emotion} size={64} />
+          <div>
+            <div className="font-display text-2xl">{y}년 {Number(m)}월 {Number(d)}일</div>
+            <div className="mt-1 flex flex-wrap gap-2 text-sm"><span className="chip">{time}</span><span className="chip">기분 {diary.score}/10</span><span className="chip text-primary">{EMOTIONS[diary.emotion].name}</span></div>
+          </div>
+        </div>
+        {editing ? (
+          <div className="mt-6 space-y-3">
+            <div className="flex flex-wrap gap-1">
+              {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+                <button key={n} onClick={() => setScore(n)} className={`h-10 w-10 rounded-full border-2 font-display text-sm ${score === n ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background"}`}>{n}</button>
+              ))}
+            </div>
+            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={8} className="w-full rounded-2xl border-2 border-input bg-background p-4 text-lg leading-8 outline-none focus:border-ring" />
+            {err && <p className="text-sm text-destructive">{err}</p>}
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  if (!draft.trim()) return setErr("내용을 입력해주세요");
+                  if (!updateDiary(diary.id, { text: draft, score })) return setErr("오늘 쓴 일기만 수정할 수 있어요");
+                  setEditing(false); setErr(null);
+                }}
+                className="rounded-2xl bg-primary px-5 py-2.5 font-display text-primary-foreground shadow-pop transition hover:-translate-y-0.5"
+              >저장하기</button>
+              <button onClick={() => { setEditing(false); setErr(null); }} className="rounded-2xl border-2 border-border bg-background px-5 py-2.5 font-display hover:bg-muted">취소</button>
+            </div>
+            <p className="text-xs text-muted-foreground">수정해도 네잎클로버나 연속 작성 보상은 다시 지급되지 않아요.</p>
+          </div>
+        ) : (
+          <p className="mt-6 whitespace-pre-wrap break-words text-lg leading-8">{diary.text}</p>
+        )}
+        <h3 className="mt-8 border-t border-border pt-6 text-lg">캘린더에 남길 키워드</h3>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {diary.keywords.map((k) => {
+            const on = diary.selectedKeywords.includes(k);
+            if (!isToday) return <span key={k} className={`rounded-full border-2 px-4 py-1.5 text-base ${on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground"}`}>#{k}</span>;
+            return (
+              <button key={k} onClick={() => toggle(diary.id, on ? diary.selectedKeywords.filter((x) => x !== k) : [...diary.selectedKeywords, k])} aria-pressed={on} className={`h-10 rounded-full border-2 px-4 text-base transition ${on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background hover:bg-muted"}`}>{on && "✓ "}#{k}</button>
+            );
+          })}
+        </div>
+        <div className="mt-8 flex flex-wrap gap-3">
+          <Link to="/calendar" className="grow rounded-2xl bg-primary px-5 py-3 text-center font-display text-primary-foreground shadow-pop transition hover:-translate-y-0.5">📅 캘린더로 돌아가기</Link>
+          {isToday && !editing && (
+            <button onClick={() => { setDraft(diary.text); setScore(diary.score); setEditing(true); }} className="rounded-2xl border-2 border-border bg-background px-5 py-3 font-display hover:bg-muted">📝 일기 수정</button>
+          )}
+          {isToday && <Link to="/diary/mood" className="rounded-2xl border-2 border-border bg-secondary px-5 py-3 font-display text-secondary-foreground">✏️ 오늘의 일기 쓰기</Link>}
+        </div>
+      </article>
+    </div>
+  );
+}
