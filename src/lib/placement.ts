@@ -69,13 +69,13 @@ function rayAt(ray: THREE.Ray, h: number): [number, number] | null {
 /** Is `cand` free of collisions with everything sharing its support level? */
 function isFree(cand: Placement, all: Placement[]): boolean {
   const def = furnitureById(cand.furnitureId);
-  if (!def || def.kind === "flat") return true;
+  if (!def || def.kind === "flat" || def.kind === "cushion") return true;
   const r = footRect(cand);
   const support = cand.on ?? null;
   for (const o of all) {
     if (o.uid === cand.uid || o.on === cand.uid) continue;
     const od = furnitureById(o.furnitureId);
-    if (!od || od.kind === "flat") continue;
+    if (!od || od.kind === "flat" || od.kind === "cushion") continue;
     if ((o.on ?? null) !== support) continue;
     if (overlap(r, footRect(o))) return false;
   }
@@ -83,6 +83,54 @@ function isFree(cand: Placement, all: Placement[]): boolean {
     const s = surfaces(all, cand.uid).find((q) => q.uid === support);
     if (s?.reserved.some((q) => overlap(r, q))) return false;
   }
+  return true;
+}
+
+/** Designated snap points on bed and sofa for the cushion (`cushion`), away from character sit/lie spots. */
+export const CUSHION_SNAPS: Record<"bed" | "sofa", { ox: number; oz: number; y: number; rotOffset: number }> = {
+  bed: { ox: -0.38, oz: -0.55, y: 0.63, rotOffset: 0.18 },
+  sofa: { ox: 0.55, oz: -0.08, y: 0.50, rotOffset: -0.22 },
+};
+
+export function snapCushionToHost(host: Placement, uid = "p-cushion"): Placement | null {
+  const kind = host.furnitureId as "bed" | "sofa";
+  const snap = CUSHION_SNAPS[kind];
+  if (!snap) return null;
+  const [rx, rz] = rotate(snap.ox, snap.oz, host.rot);
+  return {
+    uid,
+    furnitureId: "cushion",
+    x: host.x + rx,
+    z: host.z + rz,
+    y: (host.y ?? 0) + snap.y,
+    rot: host.rot + snap.rotOffset,
+    on: host.uid,
+  };
+}
+
+/**
+ * Places (or moves) the single `cushion` item onto a `bed` or `sofa` placement.
+ * Replaces any existing `cushion` placement so it can never be placed on both simultaneously.
+ */
+export function placeCushionOn(all: Placement[], targetHostUidOrId: string, cushionUid?: string): Placement[] | null {
+  const host = all.find((p) => p.uid === targetHostUidOrId || p.furnitureId === targetHostUidOrId);
+  if (!host || (host.furnitureId !== "bed" && host.furnitureId !== "sofa")) return null;
+  const existing = all.find((p) => p.furnitureId === "cushion");
+  const snapped = snapCushionToHost(host, cushionUid ?? existing?.uid ?? `cushion-${Math.random().toString(36).slice(2, 8)}`);
+  if (!snapped) return null;
+  return [...all.filter((p) => p.furnitureId !== "cushion"), snapped];
+}
+
+/** Essential starter furniture that must always exist once in the personal room and cannot be stored/removed. */
+export function isFixedPlacement(p: Pick<Placement, "uid" | "furnitureId">): boolean {
+  return p.uid === "p-bed" || p.uid === "p-desk" || p.uid === "p-chair" || !!furnitureById(p.furnitureId)?.fixed;
+}
+
+/** Whether a placement can be moved and rotated in decorating mode (true for bed/desk/chair and regular furniture). */
+export function isMovablePlacement(p: Pick<Placement, "uid" | "furnitureId">): boolean {
+  const def = furnitureById(p.furnitureId);
+  if (!def) return false;
+  if (def.fixed) return def.movable !== false;
   return true;
 }
 
@@ -110,7 +158,20 @@ function nearestOnSurface(c: Placement, s: SurfaceWorld, all: Placement[]): Plac
 export function movePlacement(all: Placement[], uid: string, ray: THREE.Ray, bounds: RoomBounds = DEFAULT_BOUNDS): Placement[] | null {
   const p = all.find((q) => q.uid === uid);
   const def = p && furnitureById(p.furnitureId);
-  if (!p || !def) return null;
+  if (!p || !def || !isMovablePlacement(p)) return null;
+  if (def.kind === "cushion") {
+    // Cushion cannot be moved freely; dragging it over a bed or sofa snaps it to that host's designated point
+    const hosts = all.filter((q) => q.furnitureId === "bed" || q.furnitureId === "sofa");
+    for (const h of hosts) {
+      const snapped = snapCushionToHost(h, p.uid);
+      if (!snapped) continue;
+      const hit = rayAt(ray, snapped.y ?? 0.5);
+      if (hit && Math.hypot(hit[0] - h.x, hit[1] - h.z) <= 1.35) {
+        return placeCushionOn(all, h.uid, p.uid);
+      }
+    }
+    return null;
+  }
 
   let cand: Placement | null = null;
   if (def.kind === "top") {
@@ -138,17 +199,25 @@ export function movePlacement(all: Placement[], uid: string, ray: THREE.Ray, bou
   const dx = cand.x - p.x, dz = cand.z - p.z, dy = (cand.y ?? 0) - (p.y ?? 0);
   return all.map((q) => {
     if (q.uid === uid) return cand!;
-    if (q.on === uid) return { ...q, x: q.x + dx, z: q.z + dz, y: (q.y ?? 0) + dy }; // props ride along
+    if (q.on === uid) return { ...q, x: q.x + dx, z: q.z + dz, y: (q.y ?? 0) + dy }; // props & cushion ride along
     return q;
   });
 }
 
-/** Find a free floor spot near the room centre for a newly placed item. */
-export function findFreeSpot(all: Placement[], furnitureId: string): Placement {
+/** Find a free floor spot near the room centre for a newly placed item (or snap to bed/sofa if cushion). */
+export function findFreeSpot(all: Placement[], furnitureId: string, bounds: RoomBounds = DEFAULT_BOUNDS): Placement {
+  const def = furnitureById(furnitureId);
+  if (def?.kind === "cushion") {
+    const host = all.find((p) => p.furnitureId === "bed") ?? all.find((p) => p.furnitureId === "sofa");
+    if (host) {
+      const snapped = snapCushionToHost(host, Math.random().toString(36).slice(2));
+      if (snapped) return snapped;
+    }
+  }
   const base: Placement = { uid: Math.random().toString(36).slice(2), furnitureId, x: 0.5, z: 0.8, rot: 0, y: 0 };
   for (let r = 0; r <= 2.6; r += 0.4) {
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
-      const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, footRect(base));
+      const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, footRect(base), bounds);
       const c = { ...base, x, z };
       if (isFree(c, all)) return c;
       if (r === 0) break;
@@ -157,19 +226,31 @@ export function findFreeSpot(all: Placement[], furnitureId: string): Placement {
   return base;
 }
 
-/** Rotating a surface item re-checks space; props on it are dropped back to the floor if they no longer fit. */
-export function rotatePlacement(all: Placement[], uid: string): Placement[] {
+/** Rotating a surface item re-checks space and clamps to room bounds; props drop to floor if needed, while a cushion stays snapped to its rotated host. */
+export function rotatePlacement(all: Placement[], uid: string, bounds: RoomBounds = DEFAULT_BOUNDS): Placement[] {
   const p = all.find((q) => q.uid === uid);
-  if (!p) return all;
-  const c = { ...p, rot: p.rot + Math.PI / 2 };
+  if (!p || !isMovablePlacement(p) || furnitureById(p.furnitureId)?.kind === "cushion") return all;
+  const rawRot = { ...p, rot: p.rot + Math.PI / 2 };
+  const [cx, cz] = (p.y ?? 0) === 0 ? clampToRoom(rawRot.x, rawRot.z, footRect(rawRot), bounds) : [rawRot.x, rawRot.z];
+  const c = { ...rawRot, x: cx, z: cz };
   const rest = all.filter((q) => q.uid !== uid && q.on !== uid);
   if (isFree(p, all) && !isFree(c, all)) return all;
-  const kids = all.filter((q) => q.on === uid).map((q) => { const k = { ...q, y: 0 }; delete k.on; return k; });
+  const kids = all.filter((q) => q.on === uid).map((q) => {
+    if (furnitureById(q.furnitureId)?.kind === "cushion") {
+      return snapCushionToHost(c, q.uid) ?? q;
+    }
+    const k = { ...q, y: 0 };
+    delete k.on;
+    return k;
+  });
   return [...rest, c, ...kids];
 }
 
+/** Removes a placement. Fixed items cannot be removed; if a sofa with a cushion is removed, the cushion is also stored (never dropped to floor). */
 export function removePlacement(all: Placement[], uid: string): Placement[] {
+  const target = all.find((q) => q.uid === uid);
+  if (!target || isFixedPlacement(target)) return all;
   return all
-    .filter((q) => q.uid !== uid)
+    .filter((q) => q.uid !== uid && !(q.on === uid && furnitureById(q.furnitureId)?.kind === "cushion"))
     .map((q) => { if (q.on !== uid) return q; const k = { ...q, y: 0 }; delete k.on; return k; });
 }

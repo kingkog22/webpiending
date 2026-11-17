@@ -3,9 +3,50 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Sparkles } from "@react-three/drei";
 
-/** Source B furniture color tokens (basic / witch) — shared by rooms and previews. */
-const FB = { wood: "#b98552", fabric: "#f2a9a0", accent: "#8fc9e8", leaf: "#5fae6b", metal: "#55555b", paper: "#fffaf0", light: "#ffd38a", detail: "#ef6f86" };
-const FW = { wood: "#51415e", fabric: "#866697", accent: "#7cc9a0", leaf: "#6ba98f", metal: "#353141", paper: "#e7dded", light: "#b7efc9", detail: "#bb94d8" };
+/** Theme-aware furniture color tokens — basic room look now, extensible for spring/summer/autumn/winter. */
+export interface FurniturePalette {
+  wood: string;
+  fabric: string;
+  accent: string;
+  leaf: string;
+  metal: string;
+  paper: string;
+  light: string;
+  detail: string;
+}
+
+const FB: FurniturePalette = {
+  wood: "#b98552",
+  fabric: "#f2a9a0",
+  accent: "#8fc9e8",
+  leaf: "#5fae6b",
+  metal: "#55555b",
+  paper: "#fffaf0",
+  light: "#ffd38a",
+  detail: "#ef6f86",
+};
+const FW: FurniturePalette = {
+  wood: "#51415e",
+  fabric: "#866697",
+  accent: "#7cc9a0",
+  leaf: "#6ba98f",
+  metal: "#353141",
+  paper: "#e7dded",
+  light: "#b7efc9",
+  detail: "#bb94d8",
+};
+
+/** Registry of per-theme furniture skins (spring/summer/autumn/winter ready for next stage). */
+export const FURNITURE_PALETTES: Record<string, FurniturePalette> = {
+  basic: FB,
+  spring: FB,
+  summer: FB,
+  autumn: FB,
+  winter: FB,
+};
+
+export const paletteForTheme = (themeId?: string): FurniturePalette =>
+  (themeId && FURNITURE_PALETTES[themeId]) || FB;
 
 /** B crystal ball: wood stand + slowly spinning glassy orb (A tabletop size). */
 function CrystalBall() {
@@ -234,53 +275,54 @@ export function Door({ onClick }: { onClick?: (() => void) | undefined }) {
   );
 }
 
-export function FurnitureModel({ id, onDiaryClick }: { id: string; onDiaryClick?: (() => void) | undefined }) {
+export function FurnitureModel({ id, themeId, onDiaryClick }: { id: string; themeId?: string | undefined; onDiaryClick?: (() => void) | undefined }) {
+  const P = paletteForTheme(themeId);
   switch (id) {
     case "bed":
       // B bed (wood frame, paper mattress, fabric blanket, pillow) on A's heights: blanket top 0.63 = surface
       return (
         <group>
-          <Box p={[0, 0.2, 0]} s={[1.6, 0.4, 2.4]} c={FB.wood} />
-          <Box p={[0, 0.5, 0.05]} s={[1.5, 0.22, 2.25]} c={FB.paper} />
-          <Box p={[0, 0.58, 0.4]} s={[1.52, 0.1, 1.5]} c={FB.fabric} r={0.95} />
-          <Box p={[0, 0.72, -0.8]} s={[1.0, 0.18, 0.42]} c={FB.paper} r={0.95} />
-          <Box p={[0, 0.6, -1.15]} s={[1.6, 1.2, 0.12]} c={FB.wood} />
+          <Box p={[0, 0.2, 0]} s={[1.6, 0.4, 2.4]} c={P.wood} />
+          <Box p={[0, 0.5, 0.05]} s={[1.5, 0.22, 2.25]} c={P.paper} />
+          <Box p={[0, 0.58, 0.4]} s={[1.52, 0.1, 1.5]} c={P.fabric} r={0.95} />
+          <Box p={[0, 0.72, -0.8]} s={[1.0, 0.18, 0.42]} c={P.paper} r={0.95} />
+          <Box p={[0, 0.6, -1.15]} s={[1.6, 1.2, 0.12]} c={P.wood} />
         </group>
       );
     case "desk":
       return (
         <group>
-          <Box p={[0, 0.82, 0]} s={[2, 0.1, 0.95]} c={FB.wood} />
+          <Box p={[0, 0.82, 0]} s={[2, 0.1, 0.95]} c={P.wood} />
           {([[-0.9, -0.38], [0.9, -0.38], [-0.9, 0.38], [0.9, 0.38]] as [number, number][]).map(([x, z], i) => (
-            <mesh key={i} position={[x, 0.39, z]} castShadow><cylinderGeometry args={[0.05, 0.05, 0.78, 12]} /><Mat color={FB.wood} /></mesh>
+            <mesh key={i} position={[x, 0.39, z]} castShadow><cylinderGeometry args={[0.05, 0.05, 0.78, 12]} /><Mat color={P.wood} /></mesh>
           ))}
           <group position={[0.3, 0.87, 0.05]} rotation={[0, 0.25, 0]}>
             <DiaryBook onClick={onDiaryClick} />
           </group>
-          <mesh position={[0.82, 0.97, -0.3]} castShadow><cylinderGeometry args={[0.08, 0.08, 0.2, 16]} /><Mat color={FB.accent} /></mesh>
+          <mesh position={[0.82, 0.97, -0.3]} castShadow><cylinderGeometry args={[0.08, 0.08, 0.2, 16]} /><Mat color={P.accent} /></mesh>
         </group>
       );
     case "chair":
       // local +z = the side you sit facing; backrest at -z
       return (
         <group>
-          <Box p={[0, 0.42, 0]} s={[0.52, 0.08, 0.5]} c={FB.fabric} r={0.9} />
+          <Box p={[0, 0.42, 0]} s={[0.52, 0.08, 0.5]} c={P.fabric} r={0.9} />
           {([[-0.21, -0.2], [0.21, -0.2], [-0.21, 0.2], [0.21, 0.2]] as [number, number][]).map(([x, z], i) => (
-            <mesh key={i} position={[x, 0.19, z]} castShadow><cylinderGeometry args={[0.03, 0.03, 0.38, 10]} /><Mat color={FB.wood} /></mesh>
+            <mesh key={i} position={[x, 0.19, z]} castShadow><cylinderGeometry args={[0.03, 0.03, 0.38, 10]} /><Mat color={P.wood} /></mesh>
           ))}
-          <Box p={[0, 0.74, -0.23]} s={[0.5, 0.42, 0.06]} c={FB.fabric} r={0.9} />
+          <Box p={[0, 0.74, -0.23]} s={[0.5, 0.42, 0.06]} c={P.fabric} r={0.9} />
         </group>
       );
     case "bookshelf":
       // B bookshelf: solid wood case with 3 rows of 6 varied books in token colors (height 1.8 = surface)
       return (
         <group>
-          <Box p={[0, 0.9, 0]} s={[1.4, 1.8, 0.55]} c={FB.wood} />
+          <Box p={[0, 0.9, 0]} s={[1.4, 1.8, 0.55]} c={P.wood} />
           {[0.3, 0.85, 1.4].map((y, r) => (
             <group key={y}>
               {Array.from({ length: 6 }).map((_, i) => {
                 const h = 0.38 - ((i + r) % 3) * 0.05;
-                return <Box key={i} p={[-0.5 + i * 0.19, y + h / 2, 0.12]} s={[0.15, h, 0.32]} c={[FB.detail, FB.accent, FB.light, FB.leaf, FB.fabric, FB.paper][(i + r) % 6]!} />;
+                return <Box key={i} p={[-0.5 + i * 0.19, y + h / 2, 0.12]} s={[0.15, h, 0.32]} c={[P.detail, P.accent, P.light, P.leaf, P.fabric, P.paper][(i + r) % 6]!} />;
               })}
             </group>
           ))}
@@ -289,11 +331,11 @@ export function FurnitureModel({ id, onDiaryClick }: { id: string; onDiaryClick?
     case "wardrobe":
       return (
         <group>
-          <Box p={[0, 1.1, 0]} s={[1.4, 2.2, 0.75]} c={FB.wood} />
-          <Box p={[-0.35, 1.1, 0.38]} s={[0.66, 2.0, 0.02]} c={FB.paper} />
-          <Box p={[0.35, 1.1, 0.38]} s={[0.66, 2.0, 0.02]} c={FB.paper} />
-          <Box p={[-0.06, 1.1, 0.4]} s={[0.04, 0.3, 0.04]} c={FB.light} r={0.3} />
-          <Box p={[0.06, 1.1, 0.4]} s={[0.04, 0.3, 0.04]} c={FB.light} r={0.3} />
+          <Box p={[0, 1.1, 0]} s={[1.4, 2.2, 0.75]} c={P.wood} />
+          <Box p={[-0.35, 1.1, 0.38]} s={[0.66, 2.0, 0.02]} c={P.paper} />
+          <Box p={[0.35, 1.1, 0.38]} s={[0.66, 2.0, 0.02]} c={P.paper} />
+          <Box p={[-0.06, 1.1, 0.4]} s={[0.04, 0.3, 0.04]} c={P.light} r={0.3} />
+          <Box p={[0.06, 1.1, 0.4]} s={[0.04, 0.3, 0.04]} c={P.light} r={0.3} />
         </group>
       );
     case "rug":
@@ -303,14 +345,14 @@ export function FurnitureModel({ id, onDiaryClick }: { id: string; onDiaryClick?
         <group>
           <mesh position={[0, 0.25, 0]} castShadow>
             <cylinderGeometry args={[0.12, 0.18, 0.5, 20]} />
-            <Mat color={FB.accent} rough={0.3} />
+            <Mat color={P.accent} rough={0.3} />
           </mesh>
           {([[-0.08, 0], [0.08, 0.05], [0, -0.08]] as [number, number][]).map(([x, z], i) => (
             <group key={i}>
-              <Box p={[x, 0.65, z]} s={[0.02, 0.35, 0.02]} c={FB.leaf} />
+              <Box p={[x, 0.65, z]} s={[0.02, 0.35, 0.02]} c={P.leaf} />
               <mesh position={[x, 0.85, z]}>
                 <sphereGeometry args={[0.08, 12, 12]} />
-                <Mat color={[FB.detail, FB.light, FB.fabric][i]!} />
+                <Mat color={[P.detail, P.light, P.fabric][i]!} />
               </mesh>
             </group>
           ))}
@@ -320,22 +362,22 @@ export function FurnitureModel({ id, onDiaryClick }: { id: string; onDiaryClick?
       // B floor-lamp look (metal base + pole + glowing open cone) at A's tabletop scale
       return (
         <group>
-          <mesh position={[0, 0.03, 0]} castShadow><cylinderGeometry args={[0.18, 0.18, 0.06, 24]} /><Mat color={FB.metal} rough={0.5} /></mesh>
-          <mesh position={[0, 0.65, 0]}><cylinderGeometry args={[0.025, 0.025, 1.2, 10]} /><Mat color={FB.metal} rough={0.5} /></mesh>
+          <mesh position={[0, 0.03, 0]} castShadow><cylinderGeometry args={[0.18, 0.18, 0.06, 24]} /><Mat color={P.metal} rough={0.5} /></mesh>
+          <mesh position={[0, 0.65, 0]}><cylinderGeometry args={[0.025, 0.025, 1.2, 10]} /><Mat color={P.metal} rough={0.5} /></mesh>
           <mesh position={[0, 1.38, 0]}>
             <coneGeometry args={[0.28, 0.34, 24, 1, true]} />
-            <meshStandardMaterial color={FB.light} emissive={FB.light} emissiveIntensity={0.8} side={THREE.DoubleSide} />
+            <meshStandardMaterial color={P.light} emissive={P.light} emissiveIntensity={0.8} side={THREE.DoubleSide} />
           </mesh>
-          <pointLight position={[0, 1.2, 0]} intensity={2} distance={3} color={FB.light} />
+          <pointLight position={[0, 1.2, 0]} intensity={2} distance={3} color={P.light} />
         </group>
       );
     case "plant":
       // B plant: tapered wood pot with three round leaf clusters
       return (
         <group>
-          <mesh position={[0, 0.2, 0]} castShadow><cylinderGeometry args={[0.22, 0.16, 0.4, 20]} /><Mat color={FB.wood} /></mesh>
+          <mesh position={[0, 0.2, 0]} castShadow><cylinderGeometry args={[0.22, 0.16, 0.4, 20]} /><Mat color={P.wood} /></mesh>
           {([[0, 0.66, 0], [0.15, 0.57, 0.08], [-0.12, 0.59, -0.08]] as [number, number, number][]).map((p, i) => (
-            <mesh key={i} position={p} castShadow><sphereGeometry args={[0.23, 16, 12]} /><Mat color={FB.leaf} /></mesh>
+            <mesh key={i} position={p} castShadow><sphereGeometry args={[0.23, 16, 12]} /><Mat color={P.leaf} /></mesh>
           ))}
         </group>
       );
@@ -343,10 +385,205 @@ export function FurnitureModel({ id, onDiaryClick }: { id: string; onDiaryClick?
       // B sofa: one fabric tone, seat + tall back + two full-height arms (seat height kept for sitting)
       return (
         <group>
-          <Box p={[0, 0.25, 0]} s={[1.8, 0.5, 0.9]} c={FB.fabric} r={0.95} />
-          <Box p={[0, 0.7, -0.34]} s={[2, 0.6, 0.22]} c={FB.fabric} r={0.95} />
-          <Box p={[-0.89, 0.42, 0]} s={[0.22, 0.6, 0.9]} c={FB.fabric} r={0.95} />
-          <Box p={[0.89, 0.42, 0]} s={[0.22, 0.6, 0.9]} c={FB.fabric} r={0.95} />
+          <Box p={[0, 0.25, 0]} s={[1.8, 0.5, 0.9]} c={P.fabric} r={0.95} />
+          <Box p={[0, 0.7, -0.34]} s={[2, 0.6, 0.22]} c={P.fabric} r={0.95} />
+          <Box p={[-0.89, 0.42, 0]} s={[0.22, 0.6, 0.9]} c={P.fabric} r={0.95} />
+          <Box p={[0.89, 0.42, 0]} s={[0.22, 0.6, 0.9]} c={P.fabric} r={0.95} />
+        </group>
+      );
+    case "roundtable":
+      // Round wooden cafe table (surface height = 0.68)
+      return (
+        <group>
+          <mesh position={[0, 0.65, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.52, 0.52, 0.06, 28]} />
+            <Mat color={P.wood} />
+          </mesh>
+          <mesh position={[0, 0.681, 0]} receiveShadow>
+            <cylinderGeometry args={[0.42, 0.42, 0.008, 28]} />
+            <Mat color={P.paper} />
+          </mesh>
+          <mesh position={[0, 0.34, 0]} castShadow>
+            <cylinderGeometry args={[0.06, 0.07, 0.62, 16]} />
+            <Mat color={P.wood} />
+          </mesh>
+          <mesh position={[0, 0.03, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.32, 0.35, 0.06, 24]} />
+            <Mat color={P.wood} />
+          </mesh>
+        </group>
+      );
+    case "sidetable":
+      // Compact 2-tier bedside/sofa side table with a drawer (surface height = 0.58)
+      return (
+        <group>
+          <Box p={[0, 0.46, 0]} s={[0.64, 0.24, 0.64]} c={P.wood} />
+          <Box p={[0, 0.46, 0.325]} s={[0.52, 0.16, 0.02]} c={P.paper} />
+          <mesh position={[0, 0.46, 0.35]}><sphereGeometry args={[0.025, 12, 12]} /><Mat color={P.light} rough={0.3} /></mesh>
+          <Box p={[0, 0.14, 0]} s={[0.58, 0.04, 0.58]} c={P.wood} />
+          {([[-0.26, -0.26], [0.26, -0.26], [-0.26, 0.26], [0.26, 0.26]] as [number, number][]).map(([x, z], i) => (
+            <mesh key={i} position={[x, 0.17, z]} castShadow><cylinderGeometry args={[0.028, 0.024, 0.34, 10]} /><Mat color={P.wood} /></mesh>
+          ))}
+        </group>
+      );
+    case "dresser":
+      // 3-drawer chest of drawers (surface height = 0.92)
+      return (
+        <group>
+          <Box p={[0, 0.49, 0]} s={[1.18, 0.86, 0.62]} c={P.wood} />
+          {[0.24, 0.5, 0.76].map((y) => (
+            <group key={y}>
+              <Box p={[0, y, 0.315]} s={[1.06, 0.21, 0.02]} c={P.paper} />
+              <mesh position={[-0.26, y, 0.34]}><sphereGeometry args={[0.025, 12, 12]} /><Mat color={P.light} rough={0.3} /></mesh>
+              <mesh position={[0.26, y, 0.34]}><sphereGeometry args={[0.025, 12, 12]} /><Mat color={P.light} rough={0.3} /></mesh>
+            </group>
+          ))}
+        </group>
+      );
+    case "partition":
+      // Wooden room divider screen with warm fabric panels and stable feet
+      return (
+        <group>
+          <Box p={[0, 0.88, 0]} s={[1.46, 1.72, 0.06]} c={P.wood} />
+          {[-0.45, 0, 0.45].map((x) => (
+            <Box key={x} p={[x, 0.9, 0]} s={[0.4, 1.52, 0.075]} c={P.paper} />
+          ))}
+          <Box p={[0, 1.35, 0]} s={[1.42, 0.04, 0.08]} c={P.wood} />
+          <Box p={[0, 0.45, 0]} s={[1.42, 0.04, 0.08]} c={P.wood} />
+          <Box p={[-0.6, 0.03, 0]} s={[0.12, 0.06, 0.24]} c={P.wood} />
+          <Box p={[0.6, 0.03, 0]} s={[0.12, 0.06, 0.24]} c={P.wood} />
+        </group>
+      );
+    case "frame":
+      // Framed pastel art canvas with back easel (can sit on floor or table surfaces)
+      return (
+        <group rotation={[-0.12, 0, 0]}>
+          <Box p={[0, 0.26, 0]} s={[0.46, 0.5, 0.04]} c={P.wood} />
+          <Box p={[0, 0.26, 0.022]} s={[0.38, 0.42, 0.01]} c={P.paper} />
+          <mesh position={[0, 0.28, 0.03]}><circleGeometry args={[0.09, 20]} /><meshBasicMaterial color={P.fabric} /></mesh>
+          <mesh position={[0.06, 0.34, 0.031]}><circleGeometry args={[0.04, 16]} /><meshBasicMaterial color={P.light} /></mesh>
+          <Box p={[0, 0.16, 0.03]} s={[0.28, 0.08, 0.008]} c={P.leaf} />
+          <Box p={[0, 0.16, -0.07]} s={[0.05, 0.32, 0.03]} c={P.wood} />
+        </group>
+      );
+    case "fullmirror":
+      // Full-length standing mirror with wooden frame
+      return (
+        <group rotation={[-0.08, 0, 0]}>
+          <Box p={[0, 0.85, 0]} s={[0.7, 1.66, 0.06]} c={P.wood} />
+          <Box p={[0, 0.85, 0.032]} s={[0.58, 1.54, 0.01]} c={P.accent} r={0.1} />
+          <Box p={[-0.3, 0.04, 0.02]} s={[0.08, 0.08, 0.38]} c={P.wood} />
+          <Box p={[0.3, 0.04, 0.02]} s={[0.08, 0.08, 0.38]} c={P.wood} />
+        </group>
+      );
+    case "vanity":
+      // Dressing table with round mirror and cosmetic bottles (table surface height = 0.78)
+      return (
+        <group>
+          <Box p={[0, 0.72, 0]} s={[1.26, 0.12, 0.66]} c={P.wood} />
+          <Box p={[0, 0.72, 0.335]} s={[0.56, 0.08, 0.02]} c={P.paper} />
+          {([[-0.56, -0.26], [0.56, -0.26], [-0.56, 0.26], [0.56, 0.26]] as [number, number][]).map(([x, z], i) => (
+            <mesh key={i} position={[x, 0.33, z]} castShadow><cylinderGeometry args={[0.038, 0.03, 0.66, 12]} /><Mat color={P.wood} /></mesh>
+          ))}
+          <Box p={[0, 0.88, -0.2]} s={[0.5, 0.2, 0.08]} c={P.wood} />
+          <mesh position={[0, 1.24, -0.18]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.34, 0.34, 0.05, 28]} />
+            <Mat color={P.wood} />
+          </mesh>
+          <mesh position={[0, 1.24, -0.15]}>
+            <circleGeometry args={[0.29, 28]} />
+            <meshStandardMaterial color={P.accent} metalness={0.85} roughness={0.1} />
+          </mesh>
+          <mesh position={[-0.38, 0.84, -0.12]} castShadow><cylinderGeometry args={[0.04, 0.045, 0.12, 12]} /><Mat color={P.fabric} /></mesh>
+          <mesh position={[-0.27, 0.82, -0.15]} castShadow><cylinderGeometry args={[0.03, 0.03, 0.08, 12]} /><Mat color={P.light} /></mesh>
+        </group>
+      );
+    case "indoortree": {
+      // Large statement indoor tree (basic = natural green tree; theme-ready for blossom/summer/maple/snow)
+      const foliageMain =
+        themeId === "spring" ? "#ffb7c5" :
+        themeId === "autumn" ? "#e06d44" :
+        themeId === "winter" ? "#7aa38f" :
+        P.leaf;
+      const foliageSub =
+        themeId === "spring" ? "#ffd6e0" :
+        themeId === "autumn" ? "#f2a65a" :
+        themeId === "winter" ? "#ffffff" :
+        "#76c482";
+      return (
+        <group>
+          <mesh position={[0, 0.28, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.36, 0.28, 0.56, 24]} />
+            <Mat color={P.wood} />
+          </mesh>
+          <mesh position={[0, 0.55, 0]}>
+            <cylinderGeometry args={[0.33, 0.33, 0.03, 20]} />
+            <Mat color="#6e5039" rough={0.95} />
+          </mesh>
+          <mesh position={[0, 1.05, 0]} castShadow>
+            <cylinderGeometry args={[0.065, 0.1, 1.1, 14]} />
+            <Mat color="#8b5e3c" rough={0.9} />
+          </mesh>
+          <mesh position={[-0.14, 1.32, 0.06]} rotation={[0.2, 0, 0.5]} castShadow>
+            <cylinderGeometry args={[0.035, 0.05, 0.45, 10]} />
+            <Mat color="#8b5e3c" rough={0.9} />
+          </mesh>
+          <mesh position={[0.16, 1.38, -0.05]} rotation={[-0.2, 0, -0.45]} castShadow>
+            <cylinderGeometry args={[0.035, 0.05, 0.45, 10]} />
+            <Mat color="#8b5e3c" rough={0.9} />
+          </mesh>
+          {([
+            [0, 1.72, 0, 0.42, foliageMain],
+            [-0.28, 1.52, 0.14, 0.33, foliageSub],
+            [0.28, 1.56, -0.1, 0.34, foliageMain],
+            [0.14, 1.48, 0.24, 0.29, foliageSub],
+            [-0.16, 1.58, -0.22, 0.3, foliageMain],
+          ] as [number, number, number, number, string][]).map(([x, y, z, r, col], i) => (
+            <mesh key={i} position={[x, y, z]} castShadow>
+              <sphereGeometry args={[r, 18, 14]} />
+              <Mat color={col} rough={0.85} />
+            </mesh>
+          ))}
+        </group>
+      );
+    }
+    case "tvstand":
+      // Integrated wide TV cabinet (height = 0.52) with flat-screen TV on top
+      return (
+        <group>
+          <Box p={[0, 0.28, 0]} s={[1.76, 0.44, 0.6]} c={P.wood} />
+          <Box p={[-0.56, 0.28, 0.305]} s={[0.52, 0.34, 0.02]} c={P.paper} />
+          <Box p={[0.56, 0.28, 0.305]} s={[0.52, 0.34, 0.02]} c={P.paper} />
+          <Box p={[0, 0.22, 0.05]} s={[0.52, 0.04, 0.5]} c={P.paper} />
+          {[-0.78, 0.78].map((x) => (
+            <Box key={x} p={[x, 0.03, 0]} s={[0.08, 0.06, 0.52]} c={P.wood} />
+          ))}
+          {/* Integrated TV */}
+          <Box p={[0, 0.55, -0.02]} s={[0.42, 0.04, 0.24]} c={P.metal} />
+          <Box p={[0, 0.62, -0.02]} s={[0.08, 0.14, 0.06]} c={P.metal} />
+          <Box p={[0, 0.98, -0.02]} s={[1.16, 0.68, 0.06]} c={P.metal} r={0.4} />
+          <Box p={[0, 0.98, 0.015]} s={[1.08, 0.6, 0.01]} c="#2b3340" r={0.2} />
+          <mesh position={[-0.22, 1.04, 0.022]}><circleGeometry args={[0.08, 20]} /><meshBasicMaterial color={P.accent} transparent opacity={0.35} /></mesh>
+        </group>
+      );
+    case "cushion":
+      // Plump decorative cushion that snaps onto bed or sofa
+      return (
+        <group>
+          <mesh position={[0, 0.11, 0]} scale={[1.05, 0.55, 0.95]} castShadow>
+            <sphereGeometry args={[0.21, 20, 16]} />
+            <Mat color={P.light} rough={0.92} />
+          </mesh>
+          <mesh position={[0, 0.18, 0]}>
+            <sphereGeometry args={[0.032, 12, 12]} />
+            <Mat color={P.detail} rough={0.85} />
+          </mesh>
+          {([[-0.16, -0.14], [0.16, -0.14], [-0.16, 0.14], [0.16, 0.14]] as [number, number][]).map(([x, z], i) => (
+            <mesh key={i} position={[x, 0.1, z]}>
+              <sphereGeometry args={[0.028, 10, 10]} />
+              <Mat color={P.detail} rough={0.9} />
+            </mesh>
+          ))}
         </group>
       );
     case "beanbag":

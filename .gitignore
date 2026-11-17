@@ -25,3 +25,7 @@ Thumbs.db
 # IDE
 .idea/
 .vscode/
+
+# Generated build and local tooling
+.output/
+.wrangler/

@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
 import { ThemeBackdrop } from "./ThemeBackdrop";
-import { DEFAULT_BOUNDS, movePlacement, type RoomBounds } from "@/lib/placement";
+import { DEFAULT_BOUNDS, isMovablePlacement, movePlacement, type RoomBounds } from "@/lib/placement";
 import type { Member, Placement } from "@/lib/store";
 import { Character, Clock, Door, FurnitureModel } from "./Models";
 import type { CharacterLook, CharacterPose } from "./Character";
@@ -503,11 +503,12 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             pressAt.current = { x: e.clientX, y: e.clientY };
             if (!editable) return;
             onSelect?.(p.uid);
+            if (!isMovablePlacement(p)) return;
             const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(p.y ?? 0));
             const hit = e.ray.intersectPlane(ground, new THREE.Vector3());
-            // Small props follow the cursor directly: a grab offset measured on the floor plane would push the
-            // aim point off a desk/shelf top (the grab is well above the floor), making surfaces unreachable.
-            const top = furnitureById(p.furnitureId)?.kind === "top";
+            // Small props & cushions follow the cursor directly
+            const kind = furnitureById(p.furnitureId)?.kind;
+            const top = kind === "top" || kind === "cushion";
             drag.current = { id: p.uid, sx: e.clientX, sy: e.clientY, ox: hit && !top ? hit.x - p.x : 0, oz: hit && !top ? hit.z - p.z : 0, moved: false };
             setOrbit(false);
           }}
@@ -519,12 +520,12 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             issue({ kind: "sit", uid: p.uid });
           }}
           onPointerOver={() => {
-            if (editable) document.body.style.cursor = "grab";
+            if (editable && isMovablePlacement(p)) document.body.style.cursor = "grab";
             else if (SEATS[p.furnitureId] && hasAvatar) document.body.style.cursor = "pointer";
           }}
           onPointerOut={() => { if (!drag.current) document.body.style.cursor = ""; }}
         >
-          <FurnitureModel id={p.furnitureId} onDiaryClick={props.onDiaryClick} />
+          <FurnitureModel id={p.furnitureId} themeId={colors.id} onDiaryClick={props.onDiaryClick} />
           {editable && selected === p.uid && (
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} scale={p.furnitureId === "rug" ? [2.0 * 0.53, 1.6 * 0.53, 1] : Math.max(...(furnitureById(p.furnitureId)?.footprint ?? [1, 1])) * 0.62}>
               <ringGeometry args={[0.9, 1.0, 40]} />

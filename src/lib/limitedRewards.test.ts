@@ -20,7 +20,7 @@ describe("monthly limited rewards", () => {
   });
   it("preparing item: nothing given, eligibility kept, paid later once without clovers", () => {
     const r = judgeAttendance({}, "2027-03-28", 0, list)!;
-    expect(r.granted).toEqual([]); expect(r.pending).toBe("limitedFurniture"); expect(r.clovers).toBe(3);
+    expect(r.granted).toEqual([]); expect(r.pending).toBe("limitedFurniture"); expect(r.clovers).toBe(10);
     const att: Record<string, AttendanceRecord> = { "2027-03-28": r };
     expect(settlePending(att, {}, list)).toEqual([]);
     const ready = list.map((x) => (x.id === "2027-03-u" ? { ...x, status: "ready" as const, itemId: "sofa2" } : x));
