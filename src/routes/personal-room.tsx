@@ -3,7 +3,7 @@ import { useState } from "react";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
 import { ROOM_COLORS, THEMES, themeById, furnitureById, type ThemeId } from "@/lib/catalog";
-import { findFreeSpot, removePlacement, rotatePlacement } from "@/lib/placement";
+import { findFreeSpot, isFixedPlacement, placeCushionOn, removePlacement, rotatePlacement } from "@/lib/placement";
 import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/personal-room")({
@@ -44,10 +44,25 @@ function PersonalRoom() {
 
   const place = (id: string) => {
     if (placedIds.has(id)) return;
+    const def = furnitureById(id);
+    if (!def || def.fixed) return;
+    if (def.kind === "cushion") {
+      const target = placedIds.has("sofa") ? "sofa" : "bed";
+      const next = placeCushionOn(s.placements, target);
+      if (next) {
+        s.setPlacements(next);
+        const placedCushion = next.find((p) => p.furnitureId === "cushion");
+        if (placedCushion) setSelected(placedCushion.uid);
+        flash(`침대·소파용 쿠션을 ${target === "sofa" ? "소파" : "침대"}에 놓았어요!`);
+      }
+      return;
+    }
     s.setPlacements([...s.placements, findFreeSpot(s.placements, id)]);
-    flash(`${furnitureById(id)?.name}을(를) 놓았어요. 드래그해서 옮겨보세요!`);
+    flash(`${def.name}을(를) 놓았어요. 드래그해서 옮겨보세요!`);
   };
   const sel = s.placements.find((p) => p.uid === selected);
+  const selDef = sel ? furnitureById(sel.furnitureId) : undefined;
+  const selHost = sel?.on ? s.placements.find((p) => p.uid === sel.on) : undefined;
 
   const applyTheme = (t: ThemeId) => {
     if (t === s.theme) return;
@@ -82,13 +97,47 @@ function PersonalRoom() {
         <div className="absolute right-6 top-36 z-20 rounded-full bg-butter px-4 py-2 text-sm shadow-soft">🛠️ 가구 꾸미기 모드</div>
       )}
 
-      {decorating && sel && (
-        <div className="absolute left-6 top-36 z-20 w-52 rounded-3xl bg-card p-4 shadow-soft animate-float-up">
-          <div className="font-display">{furnitureById(sel.furnitureId)?.emoji} {furnitureById(sel.furnitureId)?.name}</div>
-          <div className="mt-3 flex gap-2">
-            <Btn variant="soft" className="flex-1 !px-2 text-sm" onClick={() => s.setPlacements(rotatePlacement(s.placements, sel.uid))}>↻ 회전</Btn>
-            <Btn variant="ghost" className="flex-1 !px-2 text-sm" onClick={() => { s.setPlacements(removePlacement(s.placements, sel.uid)); setSelected(null); }}>넣기</Btn>
-          </div>
+      {decorating && sel && selDef && (
+        <div className="absolute left-6 top-36 z-20 w-60 rounded-3xl bg-card p-4 shadow-soft animate-float-up">
+          <div className="font-display">{selDef.emoji} {selDef.name}</div>
+          {isFixedPlacement(sel) ? (
+            <div className="mt-3 flex flex-col gap-2">
+              <Btn variant="soft" className="w-full !px-2 text-sm" onClick={() => s.setPlacements(rotatePlacement(s.placements, sel.uid))}>↻ 회전</Btn>
+              <p className="text-center text-[11px] text-muted-foreground">📌 필수 기본 가구 (보관·삭제 불가)</p>
+            </div>
+          ) : selDef.kind === "cushion" ? (
+            <div className="mt-2 flex flex-col gap-2">
+              <p className="text-xs text-muted-foreground">
+                현재 위치: <b>{selHost?.furnitureId === "sofa" ? "🛋️ 소파" : "🛏️ 침대"}</b>
+              </p>
+              <div className="flex gap-1.5">
+                <Btn
+                  variant={selHost?.furnitureId === "bed" ? "primary" : "soft"}
+                  className="flex-1 !px-2 !py-1.5 text-xs"
+                  onClick={() => {
+                    const next = placeCushionOn(s.placements, "bed", sel.uid);
+                    if (next) s.setPlacements(next);
+                  }}
+                >🛏️ 침대</Btn>
+                <Btn
+                  variant={selHost?.furnitureId === "sofa" ? "primary" : "soft"}
+                  className="flex-1 !px-2 !py-1.5 text-xs"
+                  disabled={!placedIds.has("sofa")}
+                  title={placedIds.has("sofa") ? undefined : "방에 소파가 배치되어 있어야 해요"}
+                  onClick={() => {
+                    const next = placeCushionOn(s.placements, "sofa", sel.uid);
+                    if (next) s.setPlacements(next);
+                  }}
+                >🛋️ 소파</Btn>
+              </div>
+              <Btn variant="ghost" className="w-full !px-2 !py-1.5 text-xs" onClick={() => { s.setPlacements(removePlacement(s.placements, sel.uid)); setSelected(null); }}>넣기 (보관)</Btn>
+            </div>
+          ) : (
+            <div className="mt-3 flex gap-2">
+              <Btn variant="soft" className="flex-1 !px-2 text-sm" onClick={() => s.setPlacements(rotatePlacement(s.placements, sel.uid))}>↻ 회전</Btn>
+              <Btn variant="ghost" className="flex-1 !px-2 text-sm" onClick={() => { s.setPlacements(removePlacement(s.placements, sel.uid)); setSelected(null); }}>넣기</Btn>
+            </div>
+          )}
         </div>
       )}
 
@@ -148,16 +197,20 @@ function PersonalRoom() {
             </div>
             <div className="flex max-h-56 flex-wrap justify-center gap-2 overflow-y-auto">
               {s.owned.map((id) => {
-                    const f = furnitureById(id)!;
-                    const placed = placedIds.has(id);
-                    return (
-                      <button key={id} onClick={() => place(id)} disabled={placed} className="flex w-20 flex-col items-center rounded-2xl bg-muted p-2 text-xs transition hover:bg-pink disabled:opacity-40">
-                        <span className="text-2xl">{f.emoji}</span>{f.name}
-                        {f.limited && <span className="rounded-full bg-butter px-1.5 text-[10px]">한정</span>}
-                        <span className="text-[10px] text-muted-foreground">{placed ? "배치됨" : f.kind === "top" ? "위에 올리기 가능" : "놓기"}</span>
-                      </button>
-                    );
-                  })}
+                const f = furnitureById(id);
+                if (!f) return null;
+                const placed = placedIds.has(id);
+                return (
+                  <button key={id} onClick={() => place(id)} disabled={placed || !!f.fixed} className="flex w-20 flex-col items-center rounded-2xl bg-muted p-2 text-xs transition hover:bg-pink disabled:opacity-40">
+                    <span className="text-2xl">{f.emoji}</span>{f.name}
+                    {f.limited && <span className="rounded-full bg-butter px-1.5 text-[10px]">한정</span>}
+                    {f.fixed && <span className="rounded-full bg-cream px-1.5 text-[10px]">고정</span>}
+                    <span className="text-[10px] text-muted-foreground">
+                      {f.fixed ? "기본 고정됨" : placed ? "배치됨" : f.kind === "cushion" ? "침대·소파 배치" : f.kind === "top" ? "위에 올리기 가능" : "놓기"}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

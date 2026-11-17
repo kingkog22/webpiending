@@ -23,7 +23,7 @@ export const Route = createFileRoute("/diary/new")({
 });
 
 const rewardText = (r: Reward) =>
-  r.kind === "clover" ? `🍀 클로버 ${r.amount}개` : r.kind === "ticket" ? `🎟️ 테마 변경권 ${r.amount}장` : r.kind === "fashionTicket" ? `🎰 패션 뽑기권 ${r.amount}장` : r.kind === "fashion" ? "👒 패션 아이템 (준비 중)" : `${furnitureById(r.id)?.emoji} ${furnitureById(r.id)?.name}`;
+  r.kind === "clover" ? `🍀 클로버 ${r.amount}개` : r.kind === "ticket" ? `🎟️ 테마 교환권 ${r.amount}장` : r.kind === "furniture" ? `${furnitureById(r.id)?.emoji ?? ""} ${furnitureById(r.id)?.name ?? ""}` : "";
 
 function NewDiary() {
   const nav = useNavigate();
@@ -34,7 +34,12 @@ function NewDiary() {
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ diary: Diary; earned: number; rewards: { days: number; rewards: Reward[] }[] } | null>(null);
+  const [result, setResult] = useState<{
+    diary: Diary;
+    earned: number;
+    rewards: { days: number; rewards: Reward[] }[];
+    ticketRewards?: { count: number; tickets: number }[];
+  } | null>(null);
 
   if (!score) return <Navigate to="/diary/mood" replace />;
 
@@ -103,13 +108,19 @@ function NewDiary() {
       <Modal open={!!result} onClose={() => result && nav({ to: "/diary/$id", params: { id: result.diary.id } })}>
         {result && (
           <div className="text-center">
-            <div className="text-5xl animate-wiggle">{result.rewards.length ? "🎁" : "🍀"}</div>
+            <div className="text-5xl animate-wiggle">{result.rewards.length || result.ticketRewards?.length ? "🎁" : "🍀"}</div>
             <h2 className="mt-2 font-display text-2xl">일기를 저장했어요!</h2>
             <p className="mt-3"><span className="chip text-primary">🍀 클로버 +{result.earned}</span></p>
             {result.rewards.map((r) => (
               <div key={r.days} className="mt-4 rounded-2xl border-2 border-border bg-accent/40 p-4">
-                <div className="font-display">🔥 {r.days}일 연속 작성 보상!</div>
+                <div className="font-display">🔥 {r.days}일 연속 작성 마일스톤 보상!</div>
                 <div className="mt-1 text-sm">{r.rewards.map(rewardText).join(" · ")}</div>
+              </div>
+            ))}
+            {result.ticketRewards?.map((t) => (
+              <div key={t.count} className="mt-3 rounded-2xl border-2 border-border bg-butter p-4">
+                <div className="font-display">🎟️ 누적 {t.count}일 일기 작성 달성!</div>
+                <div className="mt-1 text-sm">테마 교환권 +{t.tickets}장</div>
               </div>
             ))}
             <div className="mt-6 flex gap-2">

@@ -1,5 +1,8 @@
 import { performDraw, type DrawResult, type GachaPayment, type GachaRecord } from "./gacha";
-import { claimKey, judgeAttendance, settlePending, type AttendanceRecord, type GrantedItem, type LimitedClaim } from "./attendance";
+import {
+  claimKey, computeAttendanceStreak, judgeAttendance, settlePending, shiftDateKey,
+  type AttendanceRecord, type GrantedItem, type LimitedClaim,
+} from "./attendance";
 import { LIMITED_REWARDS } from "./limitedRewards";
 import { newlyEarned, questProgress, type BadgeId, type BadgeRecord, type MemberDays } from "./quests";
 import { create } from "zustand";
@@ -11,7 +14,10 @@ import {
   type MemberPerms, type SharedRewardRecord, type SharedRoomState,
   canExpand,
 } from "./sharedRoom";
-import { ECONOMY, ROOM_COLORS, STREAK_REWARDS, furnitureById, themeById, type Reward, type ThemeId } from "./catalog";
+import {
+  ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
+  furnitureById, themeById, type Reward, type ThemeId,
+} from "./catalog";
 
 export const dateKey = (d: Date = new Date()) => {
   const y = d.getFullYear();
@@ -125,7 +131,10 @@ const genCode = () => {
   return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
 };
 
-const basePlacements = (): Placement[] => [
+export const FIXED_FURNITURE_IDS = ["bed", "desk", "chair"] as const;
+export const isFixedFurniture = (id: string): boolean => (FIXED_FURNITURE_IDS as readonly string[]).includes(id);
+
+export const basePlacements = (): Placement[] => [
   { uid: "p-bed", furnitureId: "bed", x: -2.12, z: -1.7, rot: 0 },
   { uid: "p-desk", furnitureId: "desk", x: 1.6, z: -2.35, rot: 0 },
   { uid: "p-chair", furnitureId: "chair", x: 1.6, z: -1.35, rot: Math.PI },
@@ -136,32 +145,39 @@ export const chairFor = (desk: Placement): Placement => ({
   x: desk.x + Math.sin(desk.rot) * 1.0, z: desk.z + Math.cos(desk.rot) * 1.0,
 });
 
-function seed() {
-  const placements1 = [...basePlacements(), { uid: "p-shelf", furnitureId: "bookshelf", x: -0.4, z: -2.55, rot: 0 }];
-  const placements2 = [...placements1, { uid: "p-rug", furnitureId: "rug", x: 0.3, z: 0.6, rot: 0 }];
-  const d = (n: number, h: number, score: number, text: string, emotion: EmotionId, kw: string[], sel: string[], summary: string): Diary => {
-    const date = daysAgo(n);
-    date.setHours(h, 0, 0, 0);
-    return { id: uid(), date: dateKey(date), createdAt: date.getTime(), score, text, emotion, keywords: kw, selectedKeywords: sel, summary, analysisSource: "sample" };
-  };
-  const diaries: Diary[] = [
-    d(9, 21, 6, "오랜만에 비가 와서 창문 열고 음악을 들었다.", "calm", ["비", "음악"], ["비", "음악"], "잔잔하고 편안한 마음이 느껴져요."),
-    d(5, 23, 3, "시험 공부 때문에 너무 피곤하다. 졸려…", "tired", ["시험", "공부", "피곤함", "졸림"], ["시험", "피곤함"], "많이 지친 하루였어요. 푹 쉬어요."),
-    d(2, 13, 8, "엄마랑 산책하고 맛있는 국수를 먹었다.", "calm", ["가족", "산책", "맛집"], ["가족", "산책", "맛집"], "잔잔하고 편안한 마음이 느껴져요."),
-    d(1, 10, 9, "오늘 친구랑 카페에 갔는데 생각보다 너무 재미있었다.", "joy", ["친구", "카페", "즐거움"], ["친구", "카페"], "즐겁고 따뜻한 하루를 보낸 것 같아요."),
-    d(1, 22, 7, "저녁엔 영화 한 편 보고 하루 마무리.", "joy", ["영화"], ["영화"], "즐겁고 따뜻한 하루를 보낸 것 같아요."),
-  ];
-  const snapshots: Record<string, RoomSnapshot> = {
-    [dateKey(daysAgo(9))]: { date: dateKey(daysAgo(9)), theme: "basic", placements: basePlacements() },
-    [dateKey(daysAgo(5))]: { date: dateKey(daysAgo(5)), theme: "basic", placements: placements1 },
-    [dateKey(daysAgo(2))]: { date: dateKey(daysAgo(2)), theme: "basic", placements: placements2 },
-  };
-  return { diaries, snapshots, placements: placements2 };
+const SEED_DIARY_TEXTS = new Set([
+  "오랜만에 비가 와서 창문 열고 음악을 들었다.",
+  "시험 공부 때문에 너무 피곤하다. 졸려…",
+  "엄마랑 산책하고 맛있는 국수를 먹었다.",
+  "오늘 친구랑 카페에 갔는데 생각보다 너무 재미있었다.",
+  "저녁엔 영화 한 편 보고 하루 마무리.",
+]);
+
+export const isSeedDiary = (d: Diary): boolean =>
+  d.analysisSource === "sample" && SEED_DIARY_TEXTS.has(d.text.trim());
+
+/** Filters diaries eligible for the v9 reward policy (excludes pre-epoch diaries preserved from before the reset). */
+export const eligibleDiaries = (diaries: Diary[], rewardEpochAt?: number): Diary[] =>
+  rewardEpochAt ? diaries.filter((d) => d.createdAt >= rewardEpochAt && !isSeedDiary(d)) : diaries.filter((d) => !isSeedDiary(d));
+
+export interface AddDiaryResult {
+  diary: Diary;
+  earned: number;
+  rewards: { days: number; rewards: Reward[] }[];
+  ticketRewards?: { count: number; tickets: number }[];
+  streak?: number;
+  totalDiaryDays?: number;
 }
 
 interface State {
   clovers: number;
   tickets: number;
+  /** True once the one-time initial 150 clovers + 1 theme ticket have been granted for this account. */
+  initialGrantClaimed: boolean;
+  /** Timestamp marking when the v9 personal reward policy started; diaries created before this are kept for reading only. */
+  rewardEpochAt?: number | undefined;
+  /** True once the one-time v14 dev/test personal economy initialization has run. */
+  personalEconomyV14Initialized?: boolean | undefined;
   diaries: Diary[];
   owned: string[];
   placements: Placement[];
@@ -171,7 +187,9 @@ interface State {
   basicRoomColor: string;
   snapshots: Record<string, RoomSnapshot>;
   claimedStreaks: number[];
-  /** KST dates whose first-diary reward was paid (survives diary deletion) */
+  /** Cumulative diary day milestones (7, 14, 21, 28) whose theme ticket was already granted. */
+  claimedTicketMilestones: number[];
+  /** Dates whose first-diary reward was paid under the active policy (survives diary deletion) */
   diaryRewardDates: string[];
   /** streak achievements whose fashion item is still owed (item not decided yet) — paid exactly once later */
   pendingStreakFashion: number[];
@@ -194,7 +212,7 @@ interface State {
   sharedRewards: SharedRewardRecord[];
   /** personal login-attendance records keyed by KST date (independent of diaries) */
   attendance: Record<string, AttendanceRecord>;
-  /** personal fashion random-draw tickets (draw feature not built yet) */
+  /** personal fashion random-draw tickets (preserved for character gacha) */
   fashionTickets: number;
   /** fashion random-draw history (one row per draw) */
   gachaHistory: GachaRecord[];
@@ -207,7 +225,7 @@ interface State {
   introSeen: boolean;
   hydrated: boolean;
 
-  addDiary: (d: Omit<Diary, "id" | "createdAt">) => { diary: Diary; earned: number; rewards: { days: number; rewards: Reward[] }[] };
+  addDiary: (d: Omit<Diary, "id" | "createdAt">) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
   /** edits a diary written today; returns false if the date is not today. Never grants rewards. */
   updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
@@ -239,7 +257,7 @@ interface State {
   setIntroSeen: () => void;
   resetDemo: () => void;
   /** grants today's (KST) attendance once into the personal wallet; returns the new record or null */
-  checkInToday: () => AttendanceRecord | null;
+  checkInToday: (dateOverride?: string) => AttendanceRecord | null;
   limitedClaims: Record<string, LimitedClaim>;
   markAttendancePopupSeen: (date: string) => void;
   /** one atomic draw paid with the chosen personal currency only */
@@ -261,21 +279,25 @@ const DEMO_DIRECTORY: SharedRoom[] = [
 ];
 
 const initial = () => {
-  const s = seed();
+  const placements = basePlacements();
   return {
     clovers: ECONOMY.startClovers,
     tickets: ECONOMY.startTickets,
-    diaries: s.diaries,
-    owned: ["bed", "desk", "chair", "bookshelf", "wardrobe", "rug", "vase"],
-    placements: s.placements,
+    initialGrantClaimed: true,
+    rewardEpochAt: undefined as number | undefined,
+    personalEconomyV14Initialized: true,
+    diaries: [] as Diary[],
+    owned: [...FIXED_FURNITURE_IDS] as string[],
+    placements,
     theme: "basic" as ThemeId,
     ownedThemes: ["basic"] as ThemeId[],
     characterLooks: { [ME.id]: DEFAULT_LOOK } as Record<string, CharacterLook>,
     ownedFashion: [] as string[],
     basicRoomColor: "white",
-    snapshots: s.snapshots,
+    snapshots: {} as Record<string, RoomSnapshot>,
     claimedStreaks: [] as number[],
-    diaryRewardDates: Array.from(new Set(s.diaries.map((d) => d.date))),
+    claimedTicketMilestones: [] as number[],
+    diaryRewardDates: [] as string[],
     pendingStreakFashion: [] as number[],
     streakTicketPaid: [] as number[],
     sharedRooms: [
@@ -314,14 +336,14 @@ const defaultStateCache: Record<string, SharedRoomState> = {};
 export const sharedStateOf = (s: Pick<State, "sharedRoomStates">, roomId: string): SharedRoomState =>
   s.sharedRoomStates?.[roomId] ?? (defaultStateCache[roomId] ??= defaultSharedState());
 
-export function computeStreak(diaries: Diary[]): number {
+export function computeStreak(diaries: Diary[], asOf?: string): number {
   const days = new Set(diaries.map((d) => d.date));
+  let cur = asOf ?? dateKey();
+  if (!asOf && !days.has(cur)) cur = shiftDateKey(cur, -1); // today not yet written — streak still alive if yesterday was written
   let n = 0;
-  const cur = new Date();
-  if (!days.has(dateKey(cur))) cur.setDate(cur.getDate() - 1); // today not yet written — streak still alive
-  while (days.has(dateKey(cur))) {
+  while (days.has(cur)) {
     n++;
-    cur.setDate(cur.getDate() - 1);
+    cur = shiftDateKey(cur, -1);
   }
   return n;
 }
@@ -336,36 +358,61 @@ export const useStore = create<State>()(
 
       addDiary: (input) => {
         const s = get();
-        const diary: Diary = { ...input, id: uid(), createdAt: Date.now() };
+        const now = Date.now();
+        const diary: Diary = { ...input, id: uid(), createdAt: now };
         const paid = s.diaryRewardDates ?? [];
-        const firstToday = !paid.includes(input.date) && !s.diaries.some((d) => d.date === input.date);
-        const earned = firstToday ? ECONOMY.firstDiaryOfDay : ECONOMY.extraDiary;
+        const eligPrev = eligibleDiaries(s.diaries, s.rewardEpochAt);
+        const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
         const diaries = [...s.diaries, diary];
-        const streak = computeStreak(diaries);
-        const newRewards = STREAK_REWARDS.filter((r) => streak >= r.days && !s.claimedStreaks.includes(r.days));
+        const eligNext = eligibleDiaries(diaries, s.rewardEpochAt);
+        const streak = computeStreak(eligNext, input.date);
+        const earned = firstToday ? diaryCloversForStreak(streak) : ECONOMY.extraDiary;
+
+        const claimedStreaks = s.claimedStreaks ?? [];
+        const newRewards = firstToday
+          ? STREAK_REWARDS.filter((r) => streak >= r.days && !claimedStreaks.includes(r.days))
+          : [];
+
+        const nextPaidDates = firstToday ? [...paid, input.date] : paid;
+        const totalDiaryDays = nextPaidDates.length;
+        const claimedTicketMilestones = s.claimedTicketMilestones ?? [];
+        const newTicketMilestones = firstToday
+          ? TICKET_MILESTONES.filter((m) => totalDiaryDays >= m.count && !claimedTicketMilestones.includes(m.count))
+          : [];
+
         let clovers = s.clovers + earned;
-        let tickets = s.tickets;
-        let fashionTickets = s.fashionTickets ?? 0;
+        let tickets = s.tickets + newTicketMilestones.reduce((acc, m) => acc + m.tickets, 0);
+        const fashionTickets = s.fashionTickets ?? 0;
         const streakTicketPaid = [...(s.streakTicketPaid ?? [])];
         const owned = [...s.owned];
         const ownedFashion = [...s.ownedFashion];
         const pendingStreakFashion = [...(s.pendingStreakFashion ?? [])];
+
         newRewards.forEach((r) =>
           r.rewards.forEach((rw) => {
             if (rw.kind === "clover") clovers += rw.amount;
             if (rw.kind === "ticket") tickets += rw.amount;
-            if (rw.kind === "fashionTicket" && !streakTicketPaid.includes(r.days)) { fashionTickets += rw.amount; streakTicketPaid.push(r.days); }
             if (rw.kind === "furniture" && !owned.includes(rw.id)) owned.push(rw.id);
-            if (rw.kind === "fashion") {
-              if (rw.id) { if (!ownedFashion.includes(rw.id)) ownedFashion.push(rw.id); }
-              else if (!pendingStreakFashion.includes(r.days)) pendingStreakFashion.push(r.days);
-            }
           }),
         );
+
         const snapshots = { ...s.snapshots };
         if (!snapshots[input.date]) snapshots[input.date] = { date: input.date, theme: s.theme, placements: s.placements };
-        set({ diaries, clovers, tickets, fashionTickets, streakTicketPaid, owned, ownedFashion, pendingStreakFashion, diaryRewardDates: firstToday ? [...paid, input.date] : paid, snapshots, claimedStreaks: [...s.claimedStreaks, ...newRewards.map((r) => r.days)] });
-        return { diary, earned, rewards: newRewards };
+        set({
+          diaries,
+          clovers,
+          tickets,
+          fashionTickets,
+          streakTicketPaid,
+          owned,
+          ownedFashion,
+          pendingStreakFashion,
+          diaryRewardDates: nextPaidDates,
+          snapshots,
+          claimedStreaks: [...claimedStreaks, ...newRewards.map((r) => r.days)],
+          claimedTicketMilestones: [...claimedTicketMilestones, ...newTicketMilestones.map((m) => m.count)],
+        });
+        return { diary, earned, rewards: newRewards, ticketRewards: newTicketMilestones, streak, totalDiaryDays };
       },
       updateDiary: (id, patch) => {
         const s = get();
@@ -376,14 +423,45 @@ export const useStore = create<State>()(
       },
       updateDiaryKeywords: (id, kws) =>
         set({ diaries: get().diaries.map((d) => (d.id === id ? { ...d, selectedKeywords: kws } : d)) }),
-      setPlacements: (placements) => {
+      setPlacements: (rawPlacements) => {
+        const cur = get().placements ?? [];
+        const base = basePlacements();
+        const seen = new Set<string>();
+        const deduped: Placement[] = [];
+        for (const p of rawPlacements) {
+          if (seen.has(p.furnitureId)) continue; // prevent duplicate placement of the same furnitureId
+          seen.add(p.furnitureId);
+          deduped.push(p);
+        }
+        // Essential starter items (bed, desk, chair) must always exist once in the personal room (keep moved/rotated coords)
+        const essential: Placement[] = [];
+        for (const fid of FIXED_FURNITURE_IDS) {
+          const fromNext = deduped.find((p) => p.furnitureId === fid);
+          if (fromNext) {
+            essential.push(fromNext);
+          } else {
+            const fromCur = cur.find((p) => p.furnitureId === fid) ?? base.find((p) => p.furnitureId === fid)!;
+            essential.push(fromCur);
+          }
+        }
+        const custom = deduped.filter((p) => !isFixedFurniture(p.furnitureId));
+        const merged = [...essential, ...custom];
+        const validUids = new Set(merged.map((p) => p.uid));
+        // If a cushion's host (bed or sofa) was removed or invalid, store the cushion back in inventory
+        const placements = merged.filter((p) => {
+          if (furnitureById(p.furnitureId)?.kind === "cushion") {
+            const host = p.on ? merged.find((h) => h.uid === p.on) : undefined;
+            return !!host && (host.furnitureId === "bed" || host.furnitureId === "sofa") && validUids.has(host.uid);
+          }
+          return true;
+        });
         const today = dateKey();
         set({ placements, snapshots: { ...get().snapshots, [today]: { date: today, theme: get().theme, placements } } });
       },
       buy: (id) => {
         const f = furnitureById(id);
         const s = get();
-        if (!f || s.owned.includes(id) || s.clovers < f.price) return false;
+        if (!f || f.fixed || f.price <= 0 || s.owned.includes(id) || s.clovers < f.price) return false;
         set({ clovers: s.clovers - f.price, owned: [...s.owned, id] });
         return true;
       },
@@ -542,10 +620,16 @@ export const useStore = create<State>()(
       },
       unlock: () => set({ unlocked: true }),
       setIntroSeen: () => set({ introSeen: true }),
-      checkInToday: () => {
+      checkInToday: (dateOverride?: string) => {
         const s = get();
         let attendance = { ...(s.attendance ?? {}) }, claims = { ...(s.limitedClaims ?? {}) };
         let tickets = s.tickets, fashionTickets = s.fashionTickets ?? 0, owned = s.owned, ownedFashion = s.ownedFashion ?? [], clovers = s.clovers;
+        let initialGrantClaimed = s.initialGrantClaimed ?? true;
+        if (!initialGrantClaimed) {
+          clovers += ECONOMY.startClovers;
+          tickets += ECONOMY.startTickets;
+          initialGrantClaimed = true;
+        }
         const now = Date.now();
         const give = (date: string, g: GrantedItem) => {
           if (g.kind === "themeTickets") tickets += g.amount;
@@ -562,13 +646,14 @@ export const useStore = create<State>()(
           const r = attendance[date]!;
           if (give(date, grant)) attendance[date] = { ...r, granted: [...r.granted, grant], pending: undefined, pendingRewardId: undefined };
         }
-        const rec = judgeAttendance(attendance, kstDateKey(), now, LIMITED_REWARDS, claims);
+        const targetDate = dateOverride ?? kstDateKey();
+        const rec = judgeAttendance(attendance, targetDate, now);
         if (rec) {
           rec.granted = rec.granted.filter((g) => give(rec.date, g));
           attendance[rec.date] = rec;
           clovers += rec.clovers;
         }
-        set({ attendance, limitedClaims: claims, clovers, tickets, fashionTickets, owned, ownedFashion });
+        set({ attendance, limitedClaims: claims, clovers, tickets, fashionTickets, owned, ownedFashion, initialGrantClaimed });
         return rec;
       },
       markAttendancePopupSeen: (date) => {
@@ -619,12 +704,12 @@ export const useStore = create<State>()(
         ids.forEach((id) => { const b = next[id]; if (b) next[id] = { ...b, notified: true }; });
         set({ sharedBadges: { ...s.sharedBadges, [roomId]: next } });
       },
-      resetDemo: () => set({ ...initial(), claimedStreaks: [] }),
+      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [] }),
     }),
     {
       name: "webpiending-v1",
       skipHydration: true,
-      version: 13,
+      version: 14,
       // v0 → v1: themes become permanently owned; the free theme and the currently applied one count as owned.
       migrate: (persisted, version) => {
         const st = (persisted ?? {}) as Partial<State>;
@@ -694,6 +779,41 @@ export const useStore = create<State>()(
           st.sharedBadges = st.sharedBadges ?? {};
           st.sharedMemberDays = st.sharedMemberDays ?? {};
         }
+        // v13 → v14: one-time transition to the v9 personal-room economy & 19-furniture system.
+        // Preserves character/fashion/fashionTickets, shared rooms/quests/badges, personal theme/PIN, limited items, and user-written diary texts.
+        if (version < 14 && !st.personalEconomyV14Initialized) {
+          try {
+            if (typeof window !== "undefined" && window.localStorage && !window.localStorage.getItem("webpiending-v1-backup-v13")) {
+              window.localStorage.setItem(
+                "webpiending-v1-backup-v13",
+                JSON.stringify({ backedUpAt: Date.now(), fromVersion: version, state: persisted }),
+              );
+            }
+          } catch {
+            // ignore storage quota errors on backup
+          }
+          const limitedOwned = (st.owned ?? []).filter((id) => furnitureById(id)?.limited);
+          const userDiaries = (st.diaries ?? []).filter((d) => !isSeedDiary(d));
+          const userDates = new Set(userDiaries.map((d) => d.date));
+          const preservedSnapshots: Record<string, RoomSnapshot> = {};
+          for (const [k, snap] of Object.entries(st.snapshots ?? {})) {
+            if (userDates.has(k)) preservedSnapshots[k] = snap;
+          }
+          st.clovers = ECONOMY.startClovers;
+          st.tickets = ECONOMY.startTickets;
+          st.initialGrantClaimed = true;
+          st.rewardEpochAt = Date.now() + 1;
+          st.personalEconomyV14Initialized = true;
+          st.owned = Array.from(new Set([...FIXED_FURNITURE_IDS, ...limitedOwned]));
+          st.placements = basePlacements();
+          st.diaries = userDiaries;
+          st.snapshots = preservedSnapshots;
+          st.attendance = {};
+          st.diaryRewardDates = [];
+          st.claimedStreaks = [];
+          st.claimedTicketMilestones = [];
+          st.pendingStreakFashion = [];
+        }
         return st as State;
       },
       partialize: ({ unlocked, introSeen, hydrated, ...rest }) => rest as unknown as State,
@@ -701,7 +821,9 @@ export const useStore = create<State>()(
   ),
 );
 
-export const useStreak = () => useStore((s) => computeStreak(s.diaries));
+export const useStreak = () => useStore((s) => computeStreak(eligibleDiaries(s.diaries, s.rewardEpochAt)));
+export const useAttendanceStreak = () => useStore((s) => computeAttendanceStreak(s.attendance ?? {}, kstDateKey()));
+export const useTotalDiaryDays = () => useStore((s) => (s.diaryRewardDates ?? []).length);
 
 export function snapshotFor(date: string, snapshots: Record<string, RoomSnapshot>): RoomSnapshot | null {
   const keys = Object.keys(snapshots).filter((k) => k <= date).sort();

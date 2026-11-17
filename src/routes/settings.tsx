@@ -41,14 +41,14 @@ function Settings() {
         </section>
 
         <section className="rounded-3xl bg-card p-6 shadow-soft">
-          <h2 className="font-display text-xl">🔥 연속 작성 보상 · 현재 {streak}일</h2>
-          <p className="mt-1 text-sm text-muted-foreground">하루라도 쓰지 않으면 처음부터 다시 시작해요.</p>
+          <h2 className="font-display text-xl">🔥 연속 작성 마일스톤 · 현재 {streak}일</h2>
+          <p className="mt-1 text-sm text-muted-foreground">연속 7·14·21·28일 달성 시 기본 작성 보상에 추가로 클로버를 받아요.</p>
           <div className="mt-4 flex flex-col gap-2">
             {STREAK_REWARDS.map((r) => (
               <div key={r.days} className={`flex items-center justify-between rounded-2xl p-3 ${claimed.includes(r.days) ? "bg-mint" : "bg-muted"}`}>
-                <span className="font-display">{r.days}일</span>
+                <span className="font-display">연속 {r.days}일</span>
                 <span className="text-sm">
-                  {r.rewards.map((x) => (x.kind === "clover" ? `🍀${x.amount}` : x.kind === "ticket" ? `🎟️${x.amount}` : x.kind === "fashionTicket" ? `🎰 패션 뽑기권${x.amount}` : x.kind === "fashion" ? "👒 패션(준비 중)" : furnitureById(x.id)?.emoji + " " + furnitureById(x.id)?.name)).join(" · ")}
+                  {r.rewards.map((x) => (x.kind === "clover" ? `🍀 +${x.amount}` : x.kind === "ticket" ? `🎟️ +${x.amount}` : x.kind === "furniture" ? `${furnitureById(x.id)?.emoji ?? ""} ${furnitureById(x.id)?.name ?? ""}` : "")).filter(Boolean).join(" · ")}
                 </span>
                 <span className="text-xs">{claimed.includes(r.days) ? "받음 ✓" : `${Math.max(0, r.days - streak)}일 남음`}</span>
               </div>
