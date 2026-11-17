@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "./database.types";
 
 declare global {
   interface ImportMetaEnv {
@@ -64,9 +65,9 @@ export function resolveSupabaseConfig(
  */
 export function createSupabaseBrowserClient(
   config: SupabaseEnvConfig | null = resolveSupabaseConfig(),
-): SupabaseClient | null {
+): SupabaseClient<Database> | null {
   if (!config) return null;
-  return createClient(config.url, config.anonKey, {
+  return createClient<Database>(config.url, config.anonKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
@@ -84,5 +85,5 @@ export const isSupabaseConfigured: boolean = activeConfig !== null;
  * Singleton Supabase client for the browser/app.
  * Null when environment variables are not yet configured, allowing existing local/demo features to keep working.
  */
-export const supabase: SupabaseClient | null = createSupabaseBrowserClient(activeConfig);
+export const supabase: SupabaseClient<Database> | null = createSupabaseBrowserClient(activeConfig);
 
