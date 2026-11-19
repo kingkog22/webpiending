@@ -1,7 +1,10 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { shiftDateKey } from "./attendance";
-import { PERSONAL_FURNITURE, PERSONAL_SHOP_FURNITURE, furnitureById } from "./catalog";
+import {
+  LEGACY_THEMES, PERSONAL_FURNITURE, PERSONAL_SHOP_FURNITURE, ROOM_COLORS, THEMES,
+  furnitureById, isAvailableTheme, themeById, type ThemeId,
+} from "./catalog";
 import { movePlacement, placeCushionOn, removePlacement, rotatePlacement } from "./placement";
 import { dateKey, useStore } from "./store";
 
@@ -273,6 +276,85 @@ describe("personal room 19 furniture catalog, fixed 3 protection, and cushion sn
     expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
     expect(useStore.getState().placements.some((p) => p.furnitureId === "cushion")).toBe(false);
     expect(useStore.getState().owned).toContain("cushion");
+  });
+});
+
+describe("stage 1 theme cleanup — active vs legacy themes, purchase block, snapshot preservation & v15 migration", () => {
+  it("lists only 'basic' in active THEMES and blocks purchasing/applying retired or unregistered themes", () => {
+    expect(THEMES.map((t) => t.id)).toEqual(["basic"]);
+    expect(isAvailableTheme("basic")).toBe(true);
+    for (const retired of ["witch", "princess", "christmas", "spring", "summer", "autumn", "winter"]) {
+      expect(isAvailableTheme(retired)).toBe(false);
+    }
+
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 5, ownedThemes: ["basic", "witch"] });
+    for (const blocked of ["witch", "princess", "christmas", "spring", "summer", "autumn", "winter"] as ThemeId[]) {
+      expect(useStore.getState().changeTheme(blocked)).toBe(false);
+      expect(useStore.getState().theme).toBe("basic");
+      expect(useStore.getState().tickets).toBe(5);
+    }
+  });
+
+  it("preserves legacy theme definitions for past snapshots while falling back to basic for unknown theme ids", () => {
+    expect(LEGACY_THEMES.map((t) => t.id)).toEqual(["witch", "princess", "christmas"]);
+    expect(themeById("witch").id).toBe("witch");
+    expect(themeById("princess").id).toBe("princess");
+    expect(themeById("christmas").id).toBe("christmas");
+    // Unregistered seasonal or unknown theme IDs fall back to basic
+    expect(themeById("spring").id).toBe("basic");
+    expect(themeById("unknown-theme").id).toBe("basic");
+  });
+
+  it("supports all 6 free room colors on the basic theme", () => {
+    useStore.getState().resetDemo();
+    expect(ROOM_COLORS.map((c) => c.id)).toEqual(["white", "ivory", "pink", "lavender", "sky", "mint"]);
+    for (const c of ROOM_COLORS) {
+      useStore.getState().setBasicRoomColor(c.id);
+      expect(useStore.getState().basicRoomColor).toBe(c.id);
+    }
+  });
+
+  it("v15 migration switches retired active theme to 'basic' while preserving ownedThemes, snapshots, wallet, and furniture idempotently", () => {
+    const migrate = (st: object, ver = 14) =>
+      (useStore.persist.getOptions().migrate as (s: unknown, v: number) => any)(structuredClone(st), ver);
+
+    const v14State = {
+      clovers: 320,
+      tickets: 3,
+      personalEconomyV14Initialized: true,
+      theme: "witch" as ThemeId,
+      ownedThemes: ["basic", "witch", "princess"] as ThemeId[],
+      basicRoomColor: "lavender",
+      owned: ["bed", "desk", "chair", "sofa"],
+      placements: [
+        { uid: "p-bed", furnitureId: "bed", x: -1.8, z: -1.5, rot: Math.PI / 2 },
+        { uid: "p-desk", furnitureId: "desk", x: 1.6, z: -2.35, rot: 0 },
+        { uid: "p-chair", furnitureId: "chair", x: 1.6, z: -1.35, rot: Math.PI },
+        { uid: "my-sofa", furnitureId: "sofa", x: 0.5, z: 1.0, rot: 0 },
+      ],
+      snapshots: {
+        "2026-10-15": {
+          date: "2026-10-15",
+          theme: "witch" as ThemeId,
+          placements: [{ uid: "p-bed", furnitureId: "bed", x: -2.12, z: -1.7, rot: 0 }],
+        },
+      },
+    };
+
+    const once = migrate(v14State, 14);
+    expect(once.theme).toBe("basic");
+    expect(once.ownedThemes).toEqual(["basic", "witch", "princess"]);
+    expect(once.clovers).toBe(320);
+    expect(once.tickets).toBe(3);
+    expect(once.basicRoomColor).toBe("lavender");
+    expect(once.owned).toEqual(["bed", "desk", "chair", "sofa"]);
+    expect(once.placements).toEqual(v14State.placements);
+    expect(once.snapshots["2026-10-15"].theme).toBe("witch");
+
+    // Running migration again is completely idempotent (no data loss)
+    const twice = migrate(once, 14);
+    expect(twice).toEqual(once);
   });
 });
 

@@ -16,7 +16,7 @@ import {
 } from "./sharedRoom";
 import {
   ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
-  furnitureById, themeById, type Reward, type ThemeId,
+  furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
 
 export const dateKey = (d: Date = new Date()) => {
@@ -466,6 +466,7 @@ export const useStore = create<State>()(
         return true;
       },
       changeTheme: (t) => {
+        if (!isAvailableTheme(t)) return false;
         const s = get();
         if (t === s.theme) return true;
         const owned = s.ownedThemes.includes(t);
@@ -709,7 +710,7 @@ export const useStore = create<State>()(
     {
       name: "webpiending-v1",
       skipHydration: true,
-      version: 14,
+      version: 15,
       // v0 → v1: themes become permanently owned; the free theme and the currently applied one count as owned.
       migrate: (persisted, version) => {
         const st = (persisted ?? {}) as Partial<State>;
@@ -813,6 +814,14 @@ export const useStore = create<State>()(
           st.claimedStreaks = [];
           st.claimedTicketMilestones = [];
           st.pendingStreakFashion = [];
+        }
+        // v14 → v15: retire witch/princess/christmas from active personal room theme selection.
+        // Safely switches active theme to "basic" if a retired theme was applied; preserves ownedThemes history, snapshots, wallet, and furniture untouched.
+        if (version < 15) {
+          if (!isAvailableTheme(st.theme)) {
+            st.theme = "basic";
+          }
+          st.ownedThemes = Array.from(new Set<ThemeId>(["basic", ...(st.ownedThemes ?? [])]));
         }
         return st as State;
       },

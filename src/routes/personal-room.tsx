@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
-import { ROOM_COLORS, THEMES, themeById, furnitureById, type ThemeId } from "@/lib/catalog";
+import { ROOM_COLORS, THEMES, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import { findFreeSpot, isFixedPlacement, placeCushionOn, removePlacement, rotatePlacement } from "@/lib/placement";
 import { useStore } from "@/lib/store";
 
@@ -33,11 +33,12 @@ function PersonalRoom() {
   const [themeOpen, setThemeOpen] = useState(false);
   // Dev-only theme preview: in-memory only, never passed to changeTheme or persisted.
   const [devPreview, setDevPreview] = useState<ThemeId | null>(null);
-  const preview = DEV_PREVIEW_ENABLED ? devPreview : null;
-  const theme = themeById(preview ?? s.theme);
+  const preview = DEV_PREVIEW_ENABLED && devPreview && isAvailableTheme(devPreview) ? devPreview : null;
+  const activeThemeId: ThemeId = isAvailableTheme(s.theme) ? s.theme : "basic";
+  const theme = themeById(preview ?? activeThemeId);
   // 기본 테마 only: user-picked wall/floor colors (saved, restored when returning to 기본)
   const basicColor = ROOM_COLORS.find((r) => r.id === s.basicRoomColor);
-  const colors = !preview && s.theme === "basic" && basicColor ? { ...theme, ...basicColor } : theme;
+  const colors = !preview && activeThemeId === "basic" && basicColor ? { ...theme, ...basicColor } : theme;
   const placedIds = new Set(s.placements.map((p) => p.furnitureId));
 
   const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(null), 2200); };
@@ -65,7 +66,8 @@ function PersonalRoom() {
   const selHost = sel?.on ? s.placements.find((p) => p.uid === sel.on) : undefined;
 
   const applyTheme = (t: ThemeId) => {
-    if (t === s.theme) return;
+    if (!isAvailableTheme(t)) return;
+    if (t === activeThemeId) return;
     const cost = s.ownedThemes.includes(t) ? 0 : themeById(t).ticketCost;
     if (!s.changeTheme(t)) flash(`테마 변경권이 부족해요 (필요: 🎟️ ${cost})`);
     else flash(cost ? `${themeById(t).name} 테마를 구매했어요! 이제 언제든 무료로 바꿀 수 있어요 🎟️ -${cost}` : `${themeById(t).name} 테마로 바꿨어요!`);
@@ -156,9 +158,9 @@ function PersonalRoom() {
                 const own = s.ownedThemes.includes(t.id);
                 return (
                   <button key={t.id} onClick={() => applyTheme(t.id)}
-                    className={`flex w-28 flex-col items-center rounded-2xl p-3 text-sm transition ${s.theme === t.id ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-pink"}`}>
+                    className={`flex w-28 flex-col items-center rounded-2xl p-3 text-sm transition ${activeThemeId === t.id ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-pink"}`}>
                     <span className="text-2xl">{t.emoji}</span>{t.name}
-                    <span className="text-[11px] opacity-80">{s.theme === t.id ? "적용 중" : own ? "보유 · 무료 적용" : `🔒 🎟️ ${t.ticketCost}`}</span>
+                    <span className="text-[11px] opacity-80">{activeThemeId === t.id ? "적용 중" : own ? "보유 · 무료 적용" : `🔒 🎟️ ${t.ticketCost}`}</span>
                   </button>
                 );
               })}
@@ -177,7 +179,7 @@ function PersonalRoom() {
                 </div>
               </div>
             )}
-            {!preview && s.theme === "basic" && (
+            {!preview && activeThemeId === "basic" && (
               <div className="mt-4 flex items-center justify-center gap-3 border-t border-border pt-3">
                 <span className="text-sm text-muted-foreground">방 색상</span>
                 {ROOM_COLORS.map((r) => (

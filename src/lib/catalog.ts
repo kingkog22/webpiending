@@ -1,5 +1,7 @@
 // Static game data: furniture, themes, streak rewards, clover economy.
-export type ThemeId = "basic" | "witch" | "princess" | "christmas";
+export type SeasonalThemeId = "spring" | "summer" | "autumn" | "winter";
+export type LegacyThemeId = "witch" | "princess" | "christmas";
+export type ThemeId = "basic" | SeasonalThemeId | LegacyThemeId;
 
 /**
  * floor: stands on the floor and blocks space
@@ -126,13 +128,25 @@ export interface ThemeDef {
   bg: string;
 }
 
+/** Currently available themes for purchase & application in the personal room (seasonal themes will be added in the next stage). */
 export const THEMES: ThemeDef[] = [
   { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3" },
+];
+
+/** Legacy themes removed from new purchase/application, preserved only so past diary room snapshots render with their original look. */
+export const LEGACY_THEMES: ThemeDef[] = [
   { id: "witch", name: "마녀", emoji: "🧙", ticketCost: 1, wall: "#d9cdf0", wall2: "#c8b8e8", floor: "#9c87b8", bg: "#efe8fa" },
   { id: "princess", name: "공주", emoji: "👸", ticketCost: 1, wall: "#fbdbe6", wall2: "#f6c8d8", floor: "#f3e1c8", bg: "#fff0f5" },
   { id: "christmas", name: "크리스마스", emoji: "🎅", ticketCost: 1, wall: "#e0efe6", wall2: "#cfe6d8", floor: "#c9a882", bg: "#eef7f1" },
 ];
-export const themeById = (id: ThemeId) => THEMES.find((t) => t.id === id) ?? THEMES[0]!;
+
+/** Returns true only if `id` is registered in the active `THEMES` catalog and can be purchased/applied. */
+export const isAvailableTheme = (id: string | undefined | null): id is ThemeId =>
+  !!id && THEMES.some((t) => t.id === id);
+
+/** Resolves active or legacy snapshot theme definitions; falls back to "basic" only for unknown/unregistered theme ids. */
+export const themeById = (id: ThemeId | string): ThemeDef =>
+  THEMES.find((t) => t.id === id) ?? LEGACY_THEMES.find((t) => t.id === id) ?? THEMES[0]!;
 
 export const ROOM_COLORS = [
   { id: "white", name: "화이트", wall: "#ffffff", wall2: "#f5f5f5", floor: "#efe7dc" },
