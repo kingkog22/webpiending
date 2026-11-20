@@ -1,8 +1,11 @@
 import { useFrame } from "@react-three/fiber";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
 import type { RoomBounds } from "@/lib/placement";
-import { getThemeBackdrop, isPersonalThemeId, type ThemeOceanConfig } from "./themeSystem";
+import { AUTUMN_LEAF_COLORS, buildForestLayout, type ForestInstance } from "./forestLayout";
+import { PumpkinPatch, Scarecrow, WheatField } from "./AutumnVillageProps";
+import { drawMapleLeaf } from "./mapleLeaf";
+import { getThemeBackdrop, isPersonalThemeId, type ThemeForestConfig, type ThemeOceanConfig } from "./themeSystem";
 
 /**
  * Immersive per-theme surroundings drawn OUTSIDE the room shell (sky dome + particles + fog).
@@ -19,6 +22,7 @@ interface Backdrop {
   glow?: { color: string; intensity: number; pulse?: string };
   sun?: { color: string; opacity: number; size: number };
   ocean?: ThemeOceanConfig;
+  forest?: ThemeForestConfig;
 }
 
 const BACKDROPS: Record<string, Backdrop> = {
@@ -876,6 +880,416 @@ function OceanScenery({ cfg, B, still }: { cfg: ThemeOceanConfig; B: RoomBounds;
   );
 }
 
+/* ---------- Autumn maple forest exterior (7-1-4): warm brown soil floor, rooted tree groves, layered leaves & decorations ---------- */
+
+/** Applies a list of instance transforms/colours to one InstancedMesh (single draw call, set once). */
+function Inst({ items, children }: { items: ForestInstance[]; children: ReactNode }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  useEffect(() => {
+    const m = ref.current;
+    if (!m) return;
+    const o = new THREE.Object3D();
+    const col = new THREE.Color();
+    items.forEach((it, i) => {
+      o.position.set(it.p[0], it.p[1], it.p[2]);
+      o.rotation.set(it.r[0], it.r[1], it.r[2]);
+      o.scale.set(it.s[0], it.s[1], it.s[2]);
+      o.updateMatrix();
+      m.setMatrixAt(i, o.matrix);
+      if (it.c) m.setColorAt(i, col.set(it.c));
+    });
+    m.count = items.length;
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }, [items]);
+  if (items.length === 0) return null;
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, items.length]} raycast={noRay} frustumCulled={false}>
+      {children}
+    </instancedMesh>
+  );
+}
+
+/** Sunlit autumn maple forest exterior. All objects sit on one connected forest floor outside the room footprint. */
+function AutumnForest({ cfg, B, still }: { cfg: ThemeForestConfig; B: RoomBounds; still: boolean }) {
+  const cx = (B.minX + B.maxX) / 2;
+  const cz = (B.minZ + B.maxZ) / 2;
+  const small = isSmallScreen();
+
+  // Unified maple leaf texture (alpha silhouette + subtle veins), tinted per instance. Shared by every leaf instance.
+  const leafTex = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const g = c.getContext("2d")!;
+    drawMapleLeaf(g, 64, 70, 56, 0, { fill: "#ffffff", vein: "#d2c8c0", stem: "#b9a898" });
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, []);
+  useEffect(() => () => leafTex?.dispose(), [leafTex]);
+
+  const layout = useMemo(
+    () => buildForestLayout(B, cfg.groundY, {
+      treeCount: cfg.treeCount,
+      scatterLeaves: Math.round(cfg.fallenLeafCount * (small ? 0.5 : 1)),
+      small,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [B.minX, B.maxX, B.minZ, B.maxZ, cfg.groundY, cfg.treeCount, cfg.fallenLeafCount, small],
+  );
+
+  // Stage 7-1-8 Layer 1: Natural mixed autumn terrain — domain-warped organic golden-olive grass clusters
+  // coexisting with warm brown earth clearings, plus painterly short grass-blade strokes inside & along grass edges
+  // so grass and soil read as distinct tactile materials (zero Voronoi stone cracks, zero grid/dot/carpet patterns).
+  const grassTex = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const S = small ? 256 : 512;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    const img = g.createImageData(S, S);
+    const data = img.data;
+
+    const hash = (ix: number, iy: number, period: number, seed: number) => {
+      const x = ((ix % period) + period) % period;
+      const y = ((iy % period) + period) % period;
+      let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const vnoise = (u: number, v: number, period: number, seed: number) => {
+      const fx = u * period, fy = v * period;
+      const ix = Math.floor(fx), iy = Math.floor(fy);
+      const tx = fx - ix, ty = fy - iy;
+      const sx = tx * tx * (3 - 2 * tx);
+      const sy = ty * ty * (3 - 2 * ty);
+      const a = hash(ix, iy, period, seed);
+      const b = hash(ix + 1, iy, period, seed);
+      const d = hash(ix, iy + 1, period, seed);
+      const e = hash(ix + 1, iy + 1, period, seed);
+      return (a + (b - a) * sx) + ((d + (e - d) * sx) - (a + (b - a) * sx)) * sy;
+    };
+    const fbm = (u: number, v: number, seed: number) =>
+      vnoise(u, v, 3, seed) * 0.48 +
+      vnoise(u, v, 6, seed + 17) * 0.28 +
+      vnoise(u, v, 12, seed + 37) * 0.15 +
+      vnoise(u, v, 24, seed + 71) * 0.09;
+
+    // Albedo-calibrated palette for warm #FFF0D4 overhead lighting
+    const earthDark: [number, number, number] = [122, 91, 63];   // rich warm forest soil
+    const earthWarm: [number, number, number] = [146, 114, 80];  // warm light brown soil
+    const oliveGrass: [number, number, number] = [120, 126, 65]; // calm olive grass
+    const autumnGrass: [number, number, number] = [145, 144, 75];// golden-olive autumn grass
+    const goldenGrass: [number, number, number] = [171, 156, 96];// sunlit dry golden grass
+
+    const lerp3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+    const smooth = (a: number, b: number, x: number) => {
+      const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Store grass mask so we can paint short painterly grass-blade strokes strictly on grass zones & edges
+    const grassMask = new Float32Array(S * S);
+
+    for (let y = 0; y < S; y++) {
+      const v = y / S;
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        // Domain-warped biome mask: organic, non-circular patches of grass & exposed warm brown earth
+        const wx = (fbm(u + 0.13, v + 0.47, 19) - 0.5) * 0.18;
+        const wy = (fbm(u + 0.71, v + 0.23, 31) - 0.5) * 0.18;
+        const rawBiome = fbm(u + wx, v + wy, 11);
+        const gM = smooth(0.36, 0.58, rawBiome); // ~42% exposed warm earth, ~58% varied grass clusters
+        grassMask[y * S + x] = gM;
+
+        const detail = fbm(u + 0.37, v + 0.61, 53);
+        const soilCol = lerp3(earthDark, earthWarm, detail);
+        const baseGrass = detail < 0.5
+          ? lerp3(oliveGrass, autumnGrass, detail * 2)
+          : lerp3(autumnGrass, goldenGrass, (detail - 0.5) * 2);
+        const col = lerp3(soilCol, baseGrass, gM);
+
+        const idx = (y * S + x) * 4;
+        data[idx] = col[0];
+        data[idx + 1] = col[1];
+        data[idx + 2] = col[2];
+        data[idx + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+
+    // Paint subtle short organic grass-blade tufts inside & along the frayed edge of grass clusters
+    // (visually differentiates fluffy grass texture from smooth matte brown earth without creating dots/grids)
+    let sd = 0x73c9a1d5;
+    const rand = () => {
+      sd = (sd + 0x6d2b79f5) | 0;
+      let t = Math.imul(sd ^ (sd >>> 15), 1 | sd);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const scale = S / 512;
+    g.lineCap = "round";
+    g.lineWidth = Math.max(1, 1.35 * scale);
+    const bladeCols = ["rgba(182,168,104,0.34)", "rgba(128,136,70,0.34)", "rgba(162,154,84,0.32)", "rgba(104,112,56,0.28)"];
+    const tuftCount = small ? 220 : 480;
+    for (let i = 0; i < tuftCount; i++) {
+      const gx = rand() * S;
+      const gy = rand() * S;
+      const m = grassMask[Math.min(S - 1, Math.floor(gy)) * S + Math.min(S - 1, Math.floor(gx))]!;
+      if (m < 0.38) continue; // keep exposed brown earth smooth & distinct
+      const blades = 3 + Math.floor(rand() * 2);
+      const col = bladeCols[i % bladeCols.length]!;
+      g.strokeStyle = col;
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          const bx = gx + ox, by = gy + oy;
+          if (bx < -16 || bx > S + 16 || by < -16 || by > S + 16) continue;
+          for (let b = 0; b < blades; b++) {
+            const ang = -Math.PI / 2 + (rand() - 0.5) * 1.45;
+            const len = (4.5 + rand() * 5.5) * scale;
+            const sx0 = bx + (b - 1) * 1.8 * scale;
+            g.beginPath();
+            g.moveTo(sx0, by);
+            g.lineTo(sx0 + Math.cos(ang) * len, by + Math.sin(ang) * len);
+            g.stroke();
+          }
+        }
+      }
+    }
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(5, 5); // ~23m per seamless warped biome tile
+    t.anisotropy = 4;
+    return t;
+  }, [small]);
+  useEffect(() => () => grassTex?.dispose(), [grassTex]);
+
+  // Stage 7-1-8 Layer 2: Non-repeating world-space overlay (48m x 48m) for irregular grass/earth pockets around
+  // the room & trees, soft dappled canopy shading, and warm brown cultivated soil under wheat & pumpkin plots.
+  const macroTex = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const S = small ? 512 : 1024;
+    const W = 48;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    g.clearRect(0, 0, S, S);
+
+    let sd = 0x51a7b3c9;
+    const rand = () => {
+      sd = (sd + 0x6d2b79f5) | 0;
+      let t = Math.imul(sd ^ (sd >>> 15), 1 | sd);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const px = (x: number) => ((x - cx) / W + 0.5) * S;
+    const pz = (z: number) => ((z - cz) / W + 0.5) * S;
+
+    const blob = (x: number, y: number, rx: number, ry: number, ang: number, rgb: string, a: number) => {
+      g.save();
+      g.translate(x, y);
+      g.rotate(ang);
+      g.scale(1, ry / rx);
+      const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+      gr.addColorStop(0, `rgba(${rgb},${a})`);
+      gr.addColorStop(0.55, `rgba(${rgb},${a * 0.45})`);
+      gr.addColorStop(1, `rgba(${rgb},0)`);
+      g.fillStyle = gr;
+      g.fillRect(-rx, -rx, rx * 2, rx * 2);
+      g.restore();
+    };
+
+    // 1. Broad irregular earth & golden-olive grass variations across the 48m landscape (breaks any macro repetition)
+    const landscapeSweeps = ["132,100,68", "124,132,68", "164,148,88", "142,110,76", "146,144,76"];
+    for (let i = 0; i < 40; i++) {
+      const rx = S * (0.05 + rand() * 0.12);
+      blob(rand() * S, rand() * S, rx, rx * (0.52 + rand() * 0.45), rand() * Math.PI, landscapeSweeps[i % landscapeSweeps.length]!, 0.24 + rand() * 0.14);
+    }
+
+    // 2. Soft dappled canopy shadow + natural soil/olive blend around each maple tree
+    for (const t of layout.trees) {
+      const R = 1.35 * t.sc + 0.45;
+      const rPx = (R / W) * S;
+      blob(px(t.x - 0.65 * t.sc), pz(t.z - 0.75 * t.sc), rPx * 1.25, rPx * 1.05, 0.35, "76,68,42", 0.28);
+    }
+
+    // 3. Warm brown cultivated soil (#96734D calibrated) under wheat & pumpkin plots with soft feathered edges
+    for (const fz of layout.farmZones) {
+      const rxPx = (fz.rx / W) * S;
+      const rzPx = (fz.rz / W) * S;
+      const isPumpkin = fz.kind === "pumpkin";
+      blob(px(fz.x), pz(fz.z), rxPx * 1.38, rzPx * 1.38, 0.06, "128,98,64", isPumpkin ? 0.80 : 0.66);
+      for (let j = 0; j < 6; j++) {
+        const ox = (rand() - 0.5) * fz.rx * 0.52;
+        const oz = (rand() - 0.5) * fz.rz * 0.52;
+        blob(
+          px(fz.x + ox),
+          pz(fz.z + oz),
+          rxPx * (0.78 + rand() * 0.3),
+          rzPx * (0.78 + rand() * 0.3),
+          rand() * Math.PI,
+          j % 2 === 0 ? "110,82,52" : "126,96,64",
+          isPumpkin ? 0.74 : 0.58,
+        );
+      }
+    }
+
+    // Soft radial fade at outer edge of the 48m overlay so it blends invisibly into the 116m base terrain
+    g.globalCompositeOperation = "destination-in";
+    const fade = g.createRadialGradient(S / 2, S / 2, S * 0.36, S / 2, S / 2, S * 0.5);
+    fade.addColorStop(0, "rgba(255,255,255,1)");
+    fade.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = fade;
+    g.fillRect(0, 0, S, S);
+    g.globalCompositeOperation = "source-over";
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  }, [layout, cx, cz, small]);
+  useEffect(() => () => macroTex?.dispose(), [macroTex]);
+
+  // Gently tumbling falling maple leaves in the air (single InstancedMesh, strictly outside the room)
+  const fallingCount = Math.max(12, Math.round(cfg.fallingLeafCount * (small ? 0.5 : 1)));
+  const fallingRef = useRef<THREE.InstancedMesh>(null);
+  const tmp = useMemo(() => new THREE.Object3D(), []);
+  const fallingData = useMemo(() => {
+    const pos = new Float32Array(fallingCount * 3);
+    const rot = new Float32Array(fallingCount * 3);
+    const spin = new Float32Array(fallingCount * 3);
+    const fall = new Float32Array(fallingCount);
+    const phase = new Float32Array(fallingCount);
+    const scale = new Float32Array(fallingCount);
+    for (let i = 0; i < fallingCount; i++) {
+      samplePos(B, 0.2, 6.2, pos, i);
+      for (let k = 0; k < 3; k++) {
+        rot[i * 3 + k] = Math.random() * Math.PI * 2;
+        spin[i * 3 + k] = (Math.random() - 0.5) * 2.0;
+      }
+      fall[i] = 0.26 + Math.random() * 0.28;
+      phase[i] = Math.random() * 20;
+      scale[i] = 0.24 + Math.random() * 0.18;
+    }
+    return { pos, rot, spin, fall, phase, scale };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fallingCount, B.minX, B.maxX, B.minZ, B.maxZ]);
+
+  useEffect(() => {
+    const m = fallingRef.current;
+    if (!m) return;
+    const c = new THREE.Color();
+    for (let i = 0; i < fallingCount; i++) {
+      tmp.position.set(fallingData.pos[i * 3]!, fallingData.pos[i * 3 + 1]!, fallingData.pos[i * 3 + 2]!);
+      tmp.rotation.set(fallingData.rot[i * 3]!, fallingData.rot[i * 3 + 1]!, fallingData.rot[i * 3 + 2]!);
+      const sc = fallingData.scale[i]!;
+      tmp.scale.set(sc, sc, sc);
+      tmp.updateMatrix();
+      m.setMatrixAt(i, tmp.matrix);
+      m.setColorAt(i, c.set(AUTUMN_LEAF_COLORS[i % AUTUMN_LEAF_COLORS.length]!));
+    }
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fallingData, fallingCount]);
+
+  useFrame((state, raw) => {
+    const m = fallingRef.current;
+    if (still || !m) return;
+    const dt = Math.min(raw, 0.05);
+    const t = state.clock.elapsedTime;
+    for (let i = 0; i < fallingCount; i++) {
+      const ph = fallingData.phase[i]!;
+      const j = i * 3;
+      fallingData.pos[j] = fallingData.pos[j]! + (Math.sin(t * 0.55 + ph) * 0.32 + 0.1) * dt;
+      fallingData.pos[j + 1] = fallingData.pos[j + 1]! - fallingData.fall[i]! * dt;
+      fallingData.pos[j + 2] = fallingData.pos[j + 2]! + Math.cos(t * 0.45 + ph) * 0.18 * dt;
+      fallingData.rot[j] = fallingData.rot[j]! + fallingData.spin[j]! * dt;
+      fallingData.rot[j + 1] = fallingData.rot[j + 1]! + fallingData.spin[j + 1]! * dt;
+      fallingData.rot[j + 2] = fallingData.rot[j + 2]! + fallingData.spin[j + 2]! * dt;
+      if (fallingData.pos[j + 1]! < cfg.groundY + 0.05) samplePos(B, 5.8, 6.6, fallingData.pos, i);
+      tmp.position.set(fallingData.pos[j]!, fallingData.pos[j + 1]!, fallingData.pos[j + 2]!);
+      tmp.rotation.set(fallingData.rot[j]!, fallingData.rot[j + 1]!, fallingData.rot[j + 2]!);
+      const sc = fallingData.scale[i]!;
+      tmp.scale.set(sc, sc, sc);
+      tmp.updateMatrix();
+      m.setMatrixAt(i, tmp.matrix);
+    }
+    m.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <group>
+      {/* Layer 1: Smooth warm storybook autumn grass meadow (no stone cracks, no grid/carpet) */}
+      <mesh position={[cx, cfg.groundY, cz]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRay} renderOrder={-6}>
+        <planeGeometry args={[116, 116]} />
+        <meshStandardMaterial map={grassTex} roughness={0.98} envMapIntensity={0.35} />
+      </mesh>
+      {/* Layer 2: Non-repeating world-space meadow variation, tree shading & farm cultivated soil */}
+      <mesh position={[cx, cfg.groundY + 0.006, cz]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRay} renderOrder={-5}>
+        <planeGeometry args={[48, 48]} />
+        <meshStandardMaterial map={macroTex} transparent depthWrite={false} roughness={0.98} envMapIntensity={0.35} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} />
+      </mesh>
+
+      {/* Layered fallen maple leaves clustered around trees and scattered across the forest floor */}
+      <Inst items={layout.leaves}>
+        <planeGeometry args={[1, 1]} />
+        <meshStandardMaterial map={leafTex} color="#ffffff" alphaTest={0.4} roughness={0.9} side={THREE.DoubleSide} />
+      </Inst>
+
+      {/* Maple tree groves: uniform brown trunks + soft organic roots + plump foliage (no mound/pedestal veil) */}
+      <Inst items={layout.trunks}>
+        <cylinderGeometry args={[0.14, 0.27, 2.12, 12]} />
+        <meshStandardMaterial color="#8F6243" roughness={0.92} />
+      </Inst>
+      <Inst items={layout.roots}>
+        <sphereGeometry args={[1, 10, 8]} />
+        <meshStandardMaterial color="#8F6243" roughness={0.92} />
+      </Inst>
+      <Inst items={layout.foliage}>
+        <sphereGeometry args={[1, 20, 14]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.9} />
+      </Inst>
+
+      {/* Stage 7-1-5: Golden wheat field, pumpkin patch with vines, cute scarecrow & partial wooden fences */}
+      <WheatField stalks={layout.wheat} groundY={cfg.groundY} still={still} />
+      <PumpkinPatch pumpkins={layout.patchPumpkins} vines={layout.patchVines} leaves={layout.patchLeaves} groundY={cfg.groundY} />
+      <Scarecrow position={[layout.scarecrow.x, cfg.groundY, layout.scarecrow.z]} rotY={layout.scarecrow.rotY} />
+      <Inst items={layout.fencePosts}>
+        <cylinderGeometry args={[0.92, 1.0, 1, 10]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.92} />
+      </Inst>
+      <Inst items={layout.fenceRails}>
+        <cylinderGeometry args={[1, 1, 1, 8]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.92} />
+      </Inst>
+
+      {/* Miniature decorations */}
+      <Inst items={layout.acornNuts}><sphereGeometry args={[1, 10, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.acornCaps}><sphereGeometry args={[1, 10, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.mushroomStems}><cylinderGeometry args={[0.045, 0.06, 0.16, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.mushroomCaps}><sphereGeometry args={[1, 12, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.pumpkins}><sphereGeometry args={[1, 14, 10]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.pumpkinStems}><cylinderGeometry args={[0.02, 0.032, 0.08, 6]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.stones}><sphereGeometry args={[1, 10, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.95} /></Inst>
+      <Inst items={layout.grass}><coneGeometry args={[0.03, 1, 5]} /><meshStandardMaterial color="#ffffff" roughness={0.95} side={THREE.DoubleSide} /></Inst>
+
+      {/* Gently tumbling falling maple leaves in the air (1 draw call) */}
+      <instancedMesh ref={fallingRef} args={[undefined, undefined, fallingCount]} raycast={noRay} frustumCulled={false}>
+        <planeGeometry args={[1, 1]} />
+        <meshBasicMaterial map={leafTex} color="#ffffff" side={THREE.DoubleSide} transparent opacity={0.9} alphaTest={0.35} depthWrite={false} />
+      </instancedMesh>
+    </group>
+  );
+}
+
 export function ThemeBackdrop({ themeId, bounds }: { themeId?: string | undefined; bounds: RoomBounds }) {
   const bd: Backdrop = isPersonalThemeId(themeId)
     ? (getThemeBackdrop(themeId) as Backdrop)
@@ -887,10 +1301,11 @@ export function ThemeBackdrop({ themeId, bounds }: { themeId?: string | undefine
       <Sky top={bd.sky[0]} bottom={bd.sky[1]} />
       {bd.sun && <Sun {...bd.sun} B={bounds} tex={tex} />}
       {bd.ocean && <OceanScenery cfg={bd.ocean} B={bounds} still={still} />}
+      {bd.forest && <AutumnForest cfg={bd.forest} B={bounds} still={still} />}
       {bd.layers.map((l, i) => l.mode === "petal"
         ? <Petals key={i} layer={l} B={bounds} still={still} />
         : <Particles key={i} layer={l} B={bounds} tex={tex} still={still} />)}
-      {bd.fog && <Fog color={bd.fog} B={bounds} tex={tex} still={still} opacityScale={bd.ocean ? 0.32 : 1} />}
+      {bd.fog && <Fog color={bd.fog} B={bounds} tex={tex} still={still} opacityScale={bd.ocean ? 0.32 : bd.forest ? 0.45 : 1} />}
       {bd.glow && <Glow {...bd.glow} B={bounds} still={still} />}
     </group>
   );

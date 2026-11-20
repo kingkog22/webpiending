@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Sparkles } from "@react-three/drei";
+import { MAPLE_STEM, MAPLE_VEINS, traceMapleOutline } from "./mapleLeaf";
 import { getThemeDesignSpec, getThemeFurnitureTokens, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 
 /** Theme-aware furniture color tokens — basic room look now, extensible for spring/summer/autumn/winter. */
@@ -338,7 +339,7 @@ function PastelRug() {
   );
 }
 
-export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string; shell?: string }
+export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string; shell?: string; maple?: string }
 
 export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefined; look?: DiaryLook | undefined }) {
   const cover = useRef<THREE.Group>(null);
@@ -381,7 +382,9 @@ export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefine
           ? <Blossom color={K.blossom} center="#FCE8A6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0.4]} scale={2.6} />
           : K.shell
             ? <ShellOrnament color={K.shell} accent="#FFF5E6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={2.4} />
-            : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
+            : K.maple
+              ? <MapleOrnament color={K.maple} stem="#8B6240" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={1.35} />
+              : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
         {/* decorative clasp strap on the right edge */}
         <RBox p={[0.48, 0.044, 0]} s={[0.045, 0.036, 0.1]} c={S.cream} rad={0.008} r={0.85} />
       </group>
@@ -483,6 +486,51 @@ export function StarfishOrnament({ color, center = "#FFF5E6", position, rotation
   );
 }
 
+const MAPLE_U = 0.062;
+let mapleOrnamentGeo: THREE.ExtrudeGeometry | null = null;
+/** Cached extruded 7-lobe maple leaf (same outline as the wallpaper & 3D leaf texture). */
+function getMapleOrnamentGeo(): THREE.ExtrudeGeometry {
+  if (!mapleOrnamentGeo) {
+    const sh = new THREE.Shape();
+    traceMapleOutline(sh, MAPLE_U, false);
+    mapleOrnamentGeo = new THREE.ExtrudeGeometry(sh, { depth: 0.012, bevelEnabled: false });
+    mapleOrnamentGeo.translate(0, 0, -0.006);
+  }
+  return mapleOrnamentGeo;
+}
+
+/** Tiny 3D seven-lobed maple leaf ornament with stem and veins (faces +z). Used for autumn door & clock accents. */
+export function MapleOrnament({ color = "#D98B50", stem = "#AC7955", position, rotation, scale = 1 }: {
+  color?: string; stem?: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: number;
+}) {
+  const veinColor = new THREE.Color(color).multiplyScalar(0.72);
+  const seg = (s: [number, number, number, number]) => {
+    const [x1, y1, x2, y2] = s.map((v) => v * MAPLE_U) as [number, number, number, number];
+    return { mx: (x1 + x2) / 2, my: (y1 + y2) / 2, len: Math.hypot(x2 - x1, y2 - y1), ang: Math.atan2(y2 - y1, x2 - x1) };
+  };
+  const st = seg(MAPLE_STEM);
+  return (
+    <group position={position} rotation={rotation ?? [0, 0, 0]} scale={scale}>
+      <mesh geometry={getMapleOrnamentGeo()}>
+        <meshStandardMaterial color={color} roughness={0.86} />
+      </mesh>
+      {MAPLE_VEINS.map((v, i) => {
+        const s = seg(v);
+        return (
+          <mesh key={i} position={[s.mx, s.my, 0.0076]} rotation={[0, 0, s.ang]}>
+            <boxGeometry args={[s.len, 0.0035, 0.0026]} />
+            <meshStandardMaterial color={veinColor} roughness={0.88} />
+          </mesh>
+        );
+      })}
+      <mesh position={[st.mx, st.my, 0]} rotation={[0, 0, st.ang]}>
+        <boxGeometry args={[st.len, 0.006, 0.006]} />
+        <meshStandardMaterial color={stem} roughness={0.86} />
+      </mesh>
+    </group>
+  );
+}
+
 export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
   const L = {
     body: "#ffb3c1", hourHand: "#5b4636", minuteHand: "#8a6f5a", secondHand: "#ff8fa3", center: "#ff8fa3",
@@ -530,6 +578,7 @@ export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
           <StarfishOrnament color={L.starfish} position={[0.31, 0.31, 0.056]} rotation={[0, 0, -0.3]} scale={1.25} />
         </>
       )}
+      {L.maple && <MapleOrnament color={L.maple} position={[0.31, 0.31, 0.056]} rotation={[0, 0, -0.35]} scale={1.3} />}
     </group>
   );
 }
@@ -569,6 +618,7 @@ export function Door({ onClick, look }: { onClick?: (() => void) | undefined; lo
         <Box p={[0.045, 0.6, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
         {L.blossom && <Blossom color={L.blossom} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2} />}
         {L.shell && <ShellOrnament color={L.shell} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.1} />}
+        {L.maple && <MapleOrnament color={L.maple} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.2} />}
         <mesh position={[0.08, 1.0, 0.77]}>
           <sphereGeometry args={[0.06, 16, 16]} />
           <Mat color={L.knob} rough={0.3} />

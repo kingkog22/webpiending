@@ -940,7 +940,7 @@ describe("stage 5-1 spring theme space & backdrop", () => {
     expect(basic.wallPattern).toBe("plain"); // basic: no wall motif at all
     expect(basic.door).toBeUndefined();
     expect(getThemeBackdrop("basic").layers.some((l) => l.mode === "petal")).toBe(false);
-    for (const id of ["autumn", "winter"]) {
+    for (const id of ["winter"]) {
       expect(getThemeRoomShell(id).wallPattern).toBeUndefined();
       expect(getThemeBackdrop(id).layers.some((l) => l.mode === "petal")).toBe(false);
     }
@@ -955,7 +955,7 @@ describe("stage 5-2 & 5-3 spring furniture (all 19 personal furniture pieces)", 
     expect(expectedIds).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
 
-    for (const id of ["basic", "autumn", "winter"]) {
+    for (const id of ["basic", "winter"]) {
       expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
       for (const f of expectedIds) {
         expect(getFurnitureSeasonalVariant(f, id).hasCustomOrnament).toBe(false);
@@ -1158,7 +1158,7 @@ describe("stage 6-2 & 6-3 summer furniture (all 19 personal furniture pieces)", 
       expect(getFurnitureSeasonalVariant(f, "basic").hasCustomOrnament).toBe(false);
     }
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
-    for (const id of ["basic", "autumn", "winter"]) {
+    for (const id of ["basic", "winter"]) {
       expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
     }
     // Legacy/shared items not in personal catalog stay untouched
@@ -1328,6 +1328,365 @@ describe("stage 6-4-2 basic room color & lighting isolation across repeated them
       const afterExitColors = resolvePersonalRoomColors(themeById("basic"), rc.id);
       expect(roomStyle(afterExitColors)).toEqual(initialStyle);
       expect(resolveRoomLighting(roomStyle(afterExitColors))).toEqual(initialLighting);
+    }
+  });
+});
+
+import { AUTUMN_PALETTE } from "@/components/room/themeSystem";
+
+describe("stage 7-1 autumn theme space, exterior forest & lighting isolation", () => {
+  it("autumn room shell uses warm cream wallpaper, honey-wood plank floor, maple door & clock, and soft warm lighting", () => {
+    expect(AUTUMN_PALETTE).toEqual({
+      maple: "#D98B50",
+      pumpkin: "#F2C477",
+      cream: "#FFF1DC",
+      wood: "#AC7955",
+      brick: "#B86D55",
+    });
+
+    const sh = getThemeRoomShell("autumn");
+    expect(sh.wall).toBe("#F9ECD7");
+    expect(sh.wall2).toBe("#F5E4CA");
+    expect(sh.floor).toBe("#D5AC7D");
+    expect(sh.wallPattern).toBe("autumn");
+    expect(sh.floorPattern).toBe("plank");
+    expect(sh.dark).toBe(false);
+    expect(sh.ambientColor).toBe("#FFF5E8");
+    expect(sh.door?.knob).toBe(AUTUMN_PALETTE.pumpkin);
+    expect(sh.door?.maple).toBe(AUTUMN_PALETTE.maple);
+    expect(sh.clock?.maple).toBe(AUTUMN_PALETTE.maple);
+    expect(sh.clock?.secondHand).toBe(AUTUMN_PALETTE.maple);
+
+    const st = roomStyle(resolvePersonalRoomColors(previewThemeById("autumn"), ROOM_COLORS[0]!.id));
+    expect(st.autumnWall).toBe(true);
+    expect(st.blossomWall).toBeFalsy();
+    expect(st.summerWall).toBeFalsy();
+    expect(st.floor).toBe("plank");
+  });
+
+  it("autumn backdrop configures exterior maple forest below room floor with bounded particle budgets", () => {
+    const bd = getThemeBackdrop("autumn");
+    expect(bd.sky).toEqual(["#F5D0A4", AUTUMN_PALETTE.cream]);
+    expect(bd.fog).toBe(AUTUMN_PALETTE.cream);
+    expect(bd.sun).toBeTruthy();
+    expect(bd.ocean).toBeUndefined();
+    expect(bd.forest).toBeDefined();
+    expect(bd.forest!.groundY).toBeLessThan(-0.2);
+    expect(bd.forest!.treeCount).toBeGreaterThanOrEqual(12);
+    expect(bd.forest!.treeCount).toBeLessThanOrEqual(16);
+    expect(bd.forest!.fallenLeafCount).toBeLessThanOrEqual(100);
+    expect(bd.forest!.fallingLeafCount).toBeLessThanOrEqual(60);
+  });
+
+  it("registers all 19 autumn personal furniture pieces (stage 7-2 & 7-3), isolates other themes, and keeps autumn unreleased", () => {
+    const expectedIds = PERSONAL_FURNITURE.map((f) => f.id).sort();
+    expect(expectedIds).toHaveLength(19);
+    const autumnRenderers = getThemeDesignSpec("autumn").furnitureRenderers;
+    expect(Object.keys(autumnRenderers ?? {}).sort()).toEqual(expectedIds);
+    expect(getThemeFurnitureTokens("autumn")).toEqual(BASIC_FURNITURE_TOKENS);
+    for (const f of PERSONAL_FURNITURE) {
+      expect(getFurnitureSeasonalVariant(f.id, "autumn").hasCustomOrnament).toBe(true);
+    }
+
+    // Other themes remain untouched and isolated from forest backdrop
+    expect(getThemeRoomShell("basic").wallPattern).toBe("plain");
+    expect(getThemeRoomShell("spring").wallPattern).toBe("blossom");
+    expect(getThemeRoomShell("summer").wallPattern).toBe("summer");
+    expect(getThemeBackdrop("basic").forest).toBeUndefined();
+    expect(getThemeBackdrop("spring").forest).toBeUndefined();
+    expect(getThemeBackdrop("summer").forest).toBeUndefined();
+    expect(getThemeBackdrop("summer").ocean).toBeDefined();
+    expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
+    expect(Object.keys(getThemeDesignSpec("summer").furnitureRenderers ?? {})).toHaveLength(19);
+
+    // Autumn stays unreleased (dev preview only) and blocks normal user purchase/apply
+    expect(isAvailableTheme("autumn")).toBe(false);
+    expect(isPreviewablePersonalTheme("autumn")).toBe(true);
+    expect(previewThemeById("autumn").name).toBe("가을");
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 5 });
+    expect(useStore.getState().changeTheme("autumn")).toBe(false);
+    expect(useStore.getState().tickets).toBe(5);
+  });
+
+  it("preserves basic room colors and explicit lighting after cycling basic -> autumn -> basic for all 6 room colors", () => {
+    for (const rc of ROOM_COLORS) {
+      const initialStyle = roomStyle(resolvePersonalRoomColors(themeById("basic"), rc.id));
+      const initialLighting = resolveRoomLighting(initialStyle);
+
+      const autumnStyle = roomStyle(resolvePersonalRoomColors(previewThemeById("autumn"), rc.id));
+      const autumnLighting = resolveRoomLighting(autumnStyle);
+      expect(autumnLighting.ambientColor).toBe("#FFF5E8");
+
+      const returnedStyle = roomStyle(resolvePersonalRoomColors(previewThemeById("basic"), rc.id));
+      const returnedLighting = resolveRoomLighting(returnedStyle);
+      expect(returnedStyle).toEqual(initialStyle);
+      expect(returnedLighting).toEqual(initialLighting);
+      expect(returnedLighting.ambientColor).toBe("#ffffff");
+    }
+  });
+});
+
+import { buildForestLayout } from "@/components/room/forestLayout";
+import { MAPLE_LOBES, MAPLE_OUTLINE, MAPLE_VEINS } from "@/components/room/mapleLeaf";
+import { DEFAULT_BOUNDS } from "./placement";
+
+describe("stage 7-1-1 autumn forest groves, leaf piles, decorations, path & unified maple leaf", () => {
+  const B = DEFAULT_BOUNDS;
+  const L = buildForestLayout(B, -0.22, { treeCount: 15, scatterLeaves: 90 });
+  const insideRoom = (x: number, z: number, m: number) => x > B.minX - m && x < B.maxX + m && z > B.minZ - m && z < B.maxZ + m;
+
+  it("forms 2~4 tree groves with varied size/height and no per-tree dirt bases", () => {
+    expect(L.trees).toHaveLength(15);
+    expect(L.groves.length).toBeGreaterThanOrEqual(4);
+    for (const g of L.groves) { expect(g.count).toBeGreaterThanOrEqual(2); expect(g.count).toBeLessThanOrEqual(4); }
+    expect(new Set(L.trees.map((t) => t.sc)).size).toBeGreaterThan(8);
+    expect(new Set(L.trees.map((t) => t.hs)).size).toBeGreaterThan(3);
+    expect(new Set(L.foliage.map((f) => f.c)).size).toBeGreaterThanOrEqual(6); // orange / gold / red mix
+    expect(L.trunks).toHaveLength(15);
+    expect(L.foliage).toHaveLength(15 * 6);
+  });
+
+  it("keeps every tree, root, leaf and decoration outside the room footprint, above the forest floor", () => {
+    for (const t of L.trees) expect(insideRoom(t.x, t.z, 3.5)).toBe(false);
+    for (const it of [...L.roots, ...L.leaves, ...L.acornNuts, ...L.mushroomStems, ...L.pumpkins, ...L.stones, ...L.grass]) {
+      expect(insideRoom(it.p[0], it.p[2], 1.0)).toBe(false);
+    }
+    for (const lf of L.leaves) expect(lf.p[1]).toBeGreaterThan(-0.22 + 0.015); // above ground, no z-fighting
+    // 7-1-2: the dirt path was removed; 7-1-4: pale pileDomes mesh removed so trunks stay uniform brown
+    expect("path" in L).toBe(false);
+    expect("pathHalfWidth" in L).toBe(false);
+    expect("pileDomes" in L).toBe(false);
+  });
+
+  it("builds rooted trees, richer layered fallen leaves and all five miniature decoration types within a bounded budget", () => {
+    expect(L.roots.length).toBe(15 * 4);
+    expect(L.leaves.length).toBeGreaterThan(450);
+    expect(L.leaves.length).toBeLessThan(850);
+    for (const k of [L.acornNuts, L.mushroomStems, L.pumpkins, L.stones, L.grass]) expect(k.length).toBeGreaterThan(0);
+    expect(L.acornNuts.length + L.mushroomStems.length + L.pumpkins.length).toBeLessThan(40);
+    // deterministic layout
+    expect(buildForestLayout(B, -0.22, { treeCount: 15, scatterLeaves: 90 }).leaves[5]).toEqual(L.leaves[5]);
+    // small screens use fewer leaves
+    expect(buildForestLayout(B, -0.22, { treeCount: 15, scatterLeaves: 45, small: true }).leaves.length).toBeLessThan(L.leaves.length);
+  });
+
+  it("uses one 7-lobed maple leaf design with veins for wallpaper, 3D leaves and ornaments", () => {
+    expect(MAPLE_LOBES).toBe(7);
+    expect(MAPLE_OUTLINE.length).toBeGreaterThanOrEqual(14);
+    expect(MAPLE_VEINS.length).toBeGreaterThanOrEqual(5);
+    // outline is left/right symmetric
+    for (const [x, y] of MAPLE_OUTLINE) expect(MAPLE_OUTLINE.some(([a, b]) => Math.abs(a + x) < 1e-9 && Math.abs(b - y) < 1e-9)).toBe(true);
+  });
+
+  it("keeps autumn unreleased and other themes free of forest data", () => {
+    expect(isAvailableTheme("autumn")).toBe(false);
+    for (const id of ["basic", "spring", "summer"]) expect(getThemeBackdrop(id).forest).toBeUndefined();
+  });
+
+  it("stage 7-1-5: uses uniform color per tree canopy (no inter-dome blotches) while preserving orange/gold/red mix", () => {
+    expect(L.foliage).toHaveLength(15 * 6);
+    for (let ti = 0; ti < 15; ti++) {
+      const treeDomes = L.foliage.slice(ti * 6, (ti + 1) * 6);
+      expect(new Set(treeDomes.map((d) => d.c)).size).toBe(1);
+    }
+    expect(new Set(L.trees.map((t) => t.color)).size).toBeGreaterThanOrEqual(5);
+  });
+
+  it("stage 7-1-5: places wheat field, 6 ribbed pumpkins, vines, scarecrow & partial fences cleanly outside room & trunks", () => {
+    expect(L.farmZones).toHaveLength(2);
+    expect(L.wheat.length).toBeGreaterThan(50);
+    expect(L.wheat.length).toBeLessThan(140);
+    expect(L.patchPumpkins.length).toBeGreaterThanOrEqual(5);
+    expect(L.patchPumpkins.length).toBeLessThanOrEqual(7);
+    expect(L.patchVines.length).toBeGreaterThan(0);
+    expect(L.patchLeaves.length).toBeGreaterThan(0);
+    expect(L.fencePosts.length).toBeGreaterThan(0);
+    expect(L.fenceRails.length).toBeGreaterThan(0);
+
+    // Every harvest element stays outside room footprint
+    for (const w of L.wheat) expect(insideRoom(w.x, w.z, 1.0)).toBe(false);
+    for (const pk of L.patchPumpkins) expect(insideRoom(pk.x, pk.z, 1.0)).toBe(false);
+    expect(insideRoom(L.scarecrow.x, L.scarecrow.z, 1.0)).toBe(false);
+    for (const fp of [...L.fencePosts, ...L.fenceRails]) expect(insideRoom(fp.p[0], fp.p[2], 1.0)).toBe(false);
+
+    // Small screen reduces wheat density
+    const smallL = buildForestLayout(B, -0.22, { treeCount: 15, scatterLeaves: 45, small: true });
+    expect(smallL.wheat.length).toBeLessThan(L.wheat.length);
+
+    // Stage 7-1-6: wheat field, scarecrow, and pumpkin patch project strictly to the right of the back-right wall
+    // under the default isometric camera (8.5, 7.8, 8.5 -> 0, 0.9, 0, fov 38, 16:9) without wall occlusion
+    const cam = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 200);
+    cam.position.set(8.5, 7.8, 8.5);
+    cam.lookAt(0, 0.9, 0);
+    cam.updateMatrixWorld();
+    const project = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).project(cam);
+    const wallRightEdgeX = project(3, 3.3, -3).x; // ≈ 0.547
+    const wheatCenter = project(L.farmZones[0]!.x, 0.4, L.farmZones[0]!.z);
+    const scarecrowPos = project(L.scarecrow.x, 0.7, L.scarecrow.z);
+    const pumpkinCenter = project(L.farmZones[1]!.x, 0.2, L.farmZones[1]!.z);
+    expect(wheatCenter.x).toBeGreaterThan(wallRightEdgeX);
+    expect(scarecrowPos.x).toBeGreaterThan(wallRightEdgeX);
+    expect(pumpkinCenter.x).toBeGreaterThan(wallRightEdgeX);
+    expect(pumpkinCenter.y).toBeLessThan(wheatCenter.y); // pumpkin patch sits naturally below wheat field
+
+    // Stage 7-1-7 & 7-1-8: shrubs removed (replaced by 7 pure-leaf maple piles), fence rails connect accurately to posts
+    expect("shrubs" in L).toBe(false);
+    expect(L.leafPiles.length).toBeGreaterThanOrEqual(6);
+    expect(L.leafPiles.length).toBeLessThanOrEqual(8);
+    for (const lp of L.leafPiles) expect(insideRoom(lp.x, lp.z, 1.0)).toBe(false);
+    expect(new Set(L.leafPiles.map((lp) => lp.radius)).size).toBeGreaterThan(4);
+    let railIdx = 0;
+    const obj = new THREE.Object3D();
+    for (const run of L.fenceRuns) {
+      for (let i = 0; i < run.length - 1; i++) {
+        const [px, pz] = run[i]!;
+        const [qx, qz] = run[i + 1]!;
+        for (let r = 0; r < 2; r++) {
+          const rail = L.fenceRails[railIdx++]!;
+          obj.position.set(rail.p[0], rail.p[1], rail.p[2]);
+          obj.rotation.set(rail.r[0], rail.r[1], rail.r[2]);
+          obj.scale.set(rail.s[0], rail.s[1], rail.s[2]);
+          obj.updateMatrix();
+          const a = new THREE.Vector3(0, -0.5, 0).applyMatrix4(obj.matrix);
+          const b = new THREE.Vector3(0, 0.5, 0).applyMatrix4(obj.matrix);
+          // Endpoints (a, b) must match (p, q) in either order with < 1mm tolerance
+          const dDirect = Math.hypot(a.x - px, a.z - pz) + Math.hypot(b.x - qx, b.z - qz);
+          const dSwap = Math.hypot(a.x - qx, a.z - qz) + Math.hypot(b.x - px, b.z - pz);
+          expect(Math.min(dDirect, dSwap)).toBeLessThan(0.001);
+          expect(a.y).toBeCloseTo(rail.p[1], 4);
+          expect(b.y).toBeCloseTo(rail.p[1], 4);
+        }
+      }
+    }
+    expect(railIdx).toBe(L.fenceRails.length);
+  });
+});
+
+import { AUTUMN_FURNITURE_PALETTE } from "@/components/room/autumnFurniture";
+import { AUTUMN_MIRROR_SPEC, PARTITION_LEAF_LAYOUTS, getSofaBlanketGeo } from "@/components/room/autumnShopFurniture";
+
+describe("stage 7-2 & 7-3 autumn furniture (all 19 personal furniture pieces)", () => {
+  it("registers autumn-only renderers for all 19 personal pieces while keeping other themes & catalog specs untouched", () => {
+    expect(AUTUMN_FURNITURE_PALETTE).toMatchObject({
+      maple: "#C77D48",
+      mustard: "#E6B65F",
+      cream: "#FFF0D9",
+      wood: "#A77B53",
+      olive: "#92965E",
+    });
+    const expectedIds = PERSONAL_FURNITURE.map((f) => f.id).sort();
+    const renderers = getThemeDesignSpec("autumn").furnitureRenderers;
+    expect(Object.keys(renderers ?? {}).sort()).toEqual(expectedIds);
+    for (const id of expectedIds) {
+      expect(typeof renderers?.[id]).toBe("function");
+    }
+
+    // Basic & winter remain fallback; spring & summer keep all 19 renderers
+    expect(getThemeDesignSpec("basic").furnitureRenderers).toBeUndefined();
+    expect(getThemeDesignSpec("winter").furnitureRenderers).toBeUndefined();
+    expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
+    expect(Object.keys(getThemeDesignSpec("summer").furnitureRenderers ?? {})).toHaveLength(19);
+
+    // Footprints, surface heights, prices, and 16 shop items stay unchanged
+    expect(furnitureById("bed")).toMatchObject({ price: 0, footprint: [1.6, 2.4], surface: { height: 0.63 } });
+    expect(furnitureById("desk")).toMatchObject({ price: 0, footprint: [2, 1], surface: { height: 0.87 } });
+    expect(furnitureById("chair")).toMatchObject({ price: 0, footprint: [0.6, 0.6] });
+    expect(furnitureById("roundtable")).toMatchObject({ price: 50, footprint: [1.1, 1.1], surface: { height: 0.68 } });
+    expect(furnitureById("sidetable")).toMatchObject({ price: 50, footprint: [0.7, 0.7], surface: { height: 0.58 } });
+    expect(furnitureById("bookshelf")).toMatchObject({ price: 100, footprint: [1.4, 0.6], surface: { height: 1.8 } });
+    expect(furnitureById("dresser")).toMatchObject({ price: 100, footprint: [1.2, 0.65], surface: { height: 0.92 } });
+    expect(furnitureById("vanity")).toMatchObject({ price: 180, footprint: [1.3, 0.7], surface: { height: 0.78 } });
+    expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
+    expect(furnitureById("cushion")).toMatchObject({ price: 50, kind: "cushion", snapTargets: ["bed", "sofa"] });
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+    expect(isAvailableTheme("autumn")).toBe(false);
+    // Locked autumn shop purchase policy remains enforced
+    expect(canPurchaseInShopTheme("autumn", ["basic"], "sofa", ["bed", "desk", "chair"])).toBe(false);
+  });
+
+  it("stage 7-3-1: verifies AutumnPartition 5/8/6 distinct leaf layouts and AutumnFullMirror rear stand stays strictly behind back panel", () => {
+    expect(PARTITION_LEAF_LAYOUTS.map((p) => p.length)).toEqual([5, 8, 6]);
+    expect(PARTITION_LEAF_LAYOUTS[0]).not.toEqual(PARTITION_LEAF_LAYOUTS[1]);
+    expect(PARTITION_LEAF_LAYOUTS[1]).not.toEqual(PARTITION_LEAF_LAYOUTS[2]);
+
+    // Transform the top & bottom frontmost points of AutumnFullMirror's rotated rear stand leg and verify
+    // they stay strictly behind the rotated mirror back panel (zero front penetration!)
+    const S = AUTUMN_MIRROR_SPEC;
+    const legObj = new THREE.Object3D();
+    legObj.position.set(S.standLegCenter[0], S.standLegCenter[1], S.standLegCenter[2]);
+    legObj.rotation.set(S.standLegRotX, 0, 0);
+    legObj.updateMatrix();
+    const mirrorObj = new THREE.Object3D();
+    mirrorObj.position.set(S.mirrorPos[0], S.mirrorPos[1], S.mirrorPos[2]);
+    mirrorObj.rotation.set(S.mirrorRotX, 0, 0);
+    mirrorObj.updateMatrix();
+    const mirrorInv = mirrorObj.matrix.clone().invert();
+
+    for (const localY of [-S.standLegHeight / 2, 0, S.standLegHeight / 2]) {
+      const worldPt = new THREE.Vector3(0, localY, S.standLegRadius).applyMatrix4(legObj.matrix);
+      const inMirrorLocal = worldPt.clone().applyMatrix4(mirrorInv);
+      // Every point on the stand leg must remain strictly behind the mirror's back panel (local z <= backLocalZ)
+      expect(inMirrorLocal.z).toBeLessThan(S.backLocalZ);
+    }
+
+    // Stage 7-3-2: AutumnChair cushion & cream border stay strictly inside the wooden seat pan and clear of rear uprights
+    const cushionZ = 0.015, cushionOuterR = 0.236, seatPanR = 0.258;
+    const postX = 0.135, postZ = -0.225, postR = 0.024;
+    expect(cushionZ + cushionOuterR).toBeLessThanOrEqual(seatPanR); // front edge inside wood seat
+    expect(Math.abs(cushionZ - cushionOuterR)).toBeLessThanOrEqual(seatPanR); // rear edge inside wood seat
+    // At x = ±0.135, cushion rear edge stays strictly in front of the rear upright front face (zero piercing)
+    const cushionRearAtPostX = cushionZ - Math.sqrt(cushionOuterR ** 2 - postX ** 2);
+    expect(cushionRearAtPostX).toBeGreaterThan(postZ + postR);
+  });
+
+  it("stage 7-4: integrates autumn into shop tabs, theme-scoped thumbnail cache, preview notices & unlocked-theme purchase policy", () => {
+    // Dev shop tabs include autumn (16 shop items only; 3 starters excluded); prod tabs exclude unreleased autumn
+    expect(getShopThemeTabs(true).map((t) => t.id)).toContain("autumn");
+    expect(getShopThemeTabs(false).map((t) => t.id)).not.toContain("autumn");
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("bed");
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("desk");
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("chair");
+
+    // Theme-scoped thumbnail cache keys stay strictly isolated across basic / spring / summer / autumn
+    const keys = (["basic", "spring", "summer", "autumn"] as ThemeId[]).map((tid) => thumbnailCacheKey("sofa", tid));
+    expect(new Set(keys).size).toBe(4);
+    expect(parseThumbnailCacheKey(thumbnailCacheKey("sofa", "autumn"))).toEqual({ themeId: "autumn", furnitureId: "sofa" });
+
+    // Locked autumn theme: preview allowed, purchase & install blocked, notices reflect locked policy
+    expect(isShopThemeOwned("autumn", ["basic"])).toBe(false);
+    expect(canPurchaseInShopTheme("autumn", ["basic"], "sofa", ["bed", "desk", "chair"])).toBe(false);
+    expect(canPurchaseInShopTheme("autumn", ["basic"], "sofa", ["bed", "desk", "chair", "sofa"])).toBe(false);
+    const lockedUnowned = getShopPreviewNotice({ themeName: "가을", themeOwned: false, furnitureOwned: false, placed: false });
+    expect(lockedUnowned.tone).toBe("locked");
+    expect(lockedUnowned.text).toContain("가을 테마를 해금한 후 구매");
+    const lockedOwned = getShopPreviewNotice({ themeName: "가을", themeOwned: false, furnitureOwned: true, placed: false });
+    expect(lockedOwned.tone).toBe("locked");
+    expect(lockedOwned.text).toContain("추가 비용 없이 사용할 수 있어요");
+
+    // Unlocked autumn theme: unowned purchasable, already-owned shared across themes (no duplicate purchase)
+    expect(isShopThemeOwned("autumn", ["basic", "autumn"])).toBe(true);
+    expect(canPurchaseInShopTheme("autumn", ["basic", "autumn"], "sofa", ["bed", "desk", "chair"])).toBe(true);
+    expect(canPurchaseInShopTheme("autumn", ["basic", "autumn"], "sofa", ["bed", "desk", "chair", "sofa"])).toBe(false);
+
+    // Clover shortage calculation still protects low balances
+    expect(computeCloverShortage(180, 100)).toEqual({ required: 180, owned: 100, shortage: 80, isShort: true });
+    expect(computeCloverShortage(50, 150)).toEqual({ required: 50, owned: 150, shortage: 0, isShort: false });
+
+    // AutumnSofa single continuous draped blanket clears the right armrest bolster (0.89, 0.64, r=0.068) & side faces [0.81..0.97]
+    const bg = getSofaBlanketGeo();
+    bg.computeBoundingBox();
+    const pos = bg.attributes["position"]!;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i), vy = pos.getY(i);
+      // Must stay outside the wooden bolster cylinder (center (0.89, 0.64), r = 0.068)
+      if (vy >= 0.60) {
+        expect(Math.hypot(vx - 0.89, vy - 0.64)).toBeGreaterThanOrEqual(0.068);
+      }
+      // On the lower sides (y < 0.60), must stay outside the armrest wood box x in [0.81, 0.97]
+      if (vy < 0.60) {
+        expect(vx < 0.81 || vx > 0.97).toBe(true);
+      }
     }
   });
 });

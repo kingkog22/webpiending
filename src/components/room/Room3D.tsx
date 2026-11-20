@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
 import { ThemeBackdrop } from "./ThemeBackdrop";
+import { drawMapleLeaf } from "./mapleLeaf";
 import { getThemeRoomShell, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 import {
   arePlacementsEqual,
@@ -40,9 +41,10 @@ interface RoomStyle {
   motifColor: string;
   sparkle?: { color: string; size: number; speed: number };
   candles?: boolean;
-  /** optional per-theme extras (spring / summer etc.); undefined = original look */
+  /** optional per-theme extras (spring / summer / autumn etc.); undefined = original look */
   blossomWall?: boolean;
   summerWall?: boolean;
+  autumnWall?: boolean;
   /** true = no wall motif at all (basic personal room) */
   plainWall?: boolean;
   ambientIntensity?: number;
@@ -65,6 +67,7 @@ function shellStyle(id: string): RoomStyle {
     ...(sh.candles ? { candles: true } : {}),
     ...(sh.wallPattern === "blossom" ? { blossomWall: true } : {}),
     ...(sh.wallPattern === "summer" ? { summerWall: true } : {}),
+    ...(sh.wallPattern === "autumn" ? { autumnWall: true } : {}),
     ...(sh.wallPattern === "plain" ? { plainWall: true } : {}),
     ambientIntensity: sh.ambientIntensity,
     directionalIntensity: sh.directionalIntensity,
@@ -299,6 +302,53 @@ function drawSandFloor(c: CanvasRenderingContext2D, base: string) {
     const r = 0.7 + rand() * 0.9;
     c.fillStyle = i % 2 === 0 ? "rgba(255,252,244,0.36)" : "rgba(196,166,126,0.22)";
     c.fillRect(x, y, r, r);
+  }
+}
+
+/** Subtle tile-safe autumn wallpaper (orange/gold/brick maple leaves & cute acorns) on warm cream-beige. */
+function drawAutumnWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  // Unified 7-lobe maple leaf (soft edges, small stem, subtle centre & branch veins) shared with the 3D leaves
+  const maple = (x: number, y: number, r: number, rot: number, col: string) =>
+    drawMapleLeaf(c, x, y, r * 1.1, rot, { fill: col, vein: "rgba(140,72,46,0.4)", stem: "rgba(172,121,85,0.55)" });
+
+  const acorn = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    // Warm honey nut body
+    c.fillStyle = "rgba(222,175,116,0.52)";
+    c.beginPath();
+    c.ellipse(0, r * 0.18, r * 0.56, r * 0.66, 0, 0, Math.PI * 2);
+    c.fill();
+    // Textured brown cap
+    c.fillStyle = "rgba(172,121,85,0.55)";
+    c.beginPath();
+    c.ellipse(0, -r * 0.28, r * 0.68, r * 0.34, 0, Math.PI, Math.PI * 2);
+    c.closePath();
+    c.fill();
+    // Tiny top stem
+    c.strokeStyle = "rgba(145,98,66,0.55)";
+    c.lineWidth = 1.4;
+    c.beginPath(); c.moveTo(0, -r * 0.6); c.lineTo(0, -r * 0.95); c.stroke();
+    c.restore();
+  };
+
+  const leafColors = [
+    "rgba(217,139,80,0.46)",  // maple orange
+    "rgba(235,186,98,0.48)",  // pumpkin gold
+    "rgba(184,109,85,0.42)",  // brick red
+  ];
+  // Generous spacing (10 motifs per tile) so wallpaper stays cozy and uncluttered
+  for (let i = 0; i < 10; i++) {
+    const fx = (i * 93 + seed * 43) % 256;
+    const fy = (i * 71 + seed * 31 + (i % 3) * 29) % 256;
+    const rot = ((i * 1.1 + seed) % 1.0) - 0.5;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      if (i % 4 === 3) acorn(fx + ox, fy + oy, 7.2, rot);
+      else maple(fx + ox, fy + oy, 8.6, rot, leafColors[i % leafColors.length]!);
+    }
   }
 }
 
@@ -754,19 +804,21 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const wallTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
     if (st.summerWall) { drawSummerWall(c, p.wall, "#D2ECFA", 7); return; }
+    if (st.autumnWall) { drawAutumnWall(c, p.wall, "#F4E1C5", 7); return; }
     c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
     if (plainWall) return; // basic: clean solid wall, no motif at any room color
     c.fillStyle = st.motifColor;
     c.font = "20px serif";
     for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
-  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, plainWall]);
+  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, plainWall]);
   wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
-  // side (left) wall: matches back wall pattern for blossom & summer themes, otherwise a flat wall2 fill
+  // side (left) wall: matches back wall pattern for seasonal themes, otherwise a flat wall2 fill
   const sideTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall2, "#F8DADD", st.motifColor, 3); return; }
     if (st.summerWall) { drawSummerWall(c, p.wall2, "#D2ECFA", 3); return; }
+    if (st.autumnWall) { drawAutumnWall(c, p.wall2, "#F0D9BA", 3); return; }
     c.fillStyle = p.wall2; c.fillRect(0, 0, 256, 256);
-  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall]);
+  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall]);
   sideTex.repeat.set((D + 0.3) / 4, 3.4 / 4);
   const S = Math.max(W, D) / 2 + 1;
   const lighting = resolveRoomLighting(st);

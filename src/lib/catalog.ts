@@ -135,7 +135,7 @@ export const PERSONAL_THEME_CATALOG: ThemeDef[] = [
   { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: true },
   { id: "spring", name: "봄", emoji: "🌸", ticketCost: 1, wall: "#FFF3E1", wall2: "#FAE3E7", floor: "#EBDCC2", bg: "#FBE3E9", released: false },
   { id: "summer", name: "여름", emoji: "🌊", ticketCost: 1, wall: "#B8DFF5", wall2: "#B8DFF5", floor: "#EFE1C8", bg: "#D8EFFA", released: false },
-  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
+  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#F9ECD7", wall2: "#F5E4CA", floor: "#D5AC7D", bg: "#F8E3C6", released: false },
   { id: "winter", name: "겨울", emoji: "❄️", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
 ];
 

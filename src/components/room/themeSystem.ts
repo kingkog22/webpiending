@@ -1,4 +1,23 @@
 import { createElement, type ReactNode } from "react";
+import { AutumnBed, AutumnChair, AutumnDesk } from "./autumnFurniture";
+import {
+  AutumnBookshelf,
+  AutumnCushion,
+  AutumnDresser,
+  AutumnFrame,
+  AutumnFullMirror,
+  AutumnIndoorTree,
+  AutumnLamp,
+  AutumnPartition,
+  AutumnPlant,
+  AutumnRoundTable,
+  AutumnRug,
+  AutumnSideTable,
+  AutumnSofa,
+  AutumnTvStand,
+  AutumnVanity,
+  AutumnWardrobe,
+} from "./autumnShopFurniture";
 import {
   SpringBed,
   SpringBookshelf,
@@ -90,8 +109,8 @@ export interface ThemeRoomShellConfig {
   directionalIntensity: number;
   sparkle?: { color: string; size: number; speed: number } | undefined;
   candles?: boolean | undefined;
-  /** "blossom" draws cherry blossoms, "summer" draws shells/starfish/droplets, "plain" draws solid wall */
-  wallPattern?: "text" | "blossom" | "summer" | "plain" | undefined;
+  /** "blossom" draws cherry blossoms, "summer" draws shells/starfish/droplets, "autumn" draws maple leaves/acorns, "plain" draws solid wall */
+  wallPattern?: "text" | "blossom" | "summer" | "autumn" | "plain" | undefined;
   /** warm tint of the ambient light (default: white) */
   ambientColor?: string | undefined;
   /** key light position relative to the room center (default [5, 9, 6]) */
@@ -111,6 +130,8 @@ export interface ThemeDoorLook {
   blossom?: string;
   /** small seashell motif ornament on the door panel (summer) */
   shell?: string;
+  /** small 3D maple leaf ornament on the door panel (autumn) */
+  maple?: string;
 }
 /** Optional per-theme wall-clock colors (defaults = the original basic clock). */
 export interface ThemeClockLook {
@@ -119,6 +140,8 @@ export interface ThemeClockLook {
   blossom?: string;
   /** small starfish ornament on the clock rim (summer) */
   starfish?: string;
+  /** small 3D maple leaf ornament on the clock rim (autumn) */
+  maple?: string;
 }
 
 export interface ThemeParticleLayer {
@@ -150,6 +173,17 @@ export interface ThemeOceanConfig {
   palmCount: number;
 }
 
+export interface ThemeForestConfig {
+  /** Forest ground Y height (kept cleanly below room floor bottom at y = -0.20) */
+  groundY: number;
+  /** Number of exterior miniature maple trees around the outer perimeter */
+  treeCount: number;
+  /** Number of fallen maple leaves scattered on the forest ground (InstancedMesh) */
+  fallenLeafCount: number;
+  /** Number of gently tumbling falling maple leaves in the air (InstancedMesh) */
+  fallingLeafCount: number;
+}
+
 /**
  * Per-theme exterior backdrop (sky dome gradient, seasonal particles, fog, ambient glow) configuration.
  */
@@ -160,8 +194,10 @@ export interface ThemeBackdropConfig {
   glow?: { color: string; intensity: number; pulse?: string | undefined } | undefined;
   /** soft sun disc glowing behind the room (sprite, never blocks the view) */
   sun?: { color: string; opacity: number; size: number } | undefined;
-  /** optional seaside ocean + clouds + sand islands exterior (summer) */
+  /** optional seaside ocean + clouds + sand beach exterior (summer) */
   ocean?: ThemeOceanConfig | undefined;
+  /** optional autumn maple forest + fallen/falling leaves exterior (autumn) */
+  forest?: ThemeForestConfig | undefined;
 }
 
 /**
@@ -359,6 +395,68 @@ const SUMMER_BACKDROP: ThemeBackdropConfig = {
   },
 };
 
+/** Autumn palette (7-1): maple orange #D98B50, pumpkin yellow #F2C477, warm cream #FFF1DC, wood brown #AC7955, brick red #B86D55. */
+export const AUTUMN_PALETTE = {
+  maple: "#D98B50",
+  pumpkin: "#F2C477",
+  cream: "#FFF1DC",
+  wood: "#AC7955",
+  brick: "#B86D55",
+} as const;
+
+const AUTUMN_ROOM_SHELL: ThemeRoomShellConfig = {
+  wall: "#F9ECD7",
+  wall2: "#F5E4CA",
+  floor: "#D5AC7D",
+  trim: "#FFF5E4",
+  bg: "#F8E3C6",
+  light: "#FFF0D4",
+  dark: false,
+  floorPattern: "plank",
+  motif: "🍁",
+  motifColor: "rgba(217,139,80,0.52)",
+  wallPattern: "autumn",
+  ambientIntensity: 0.65,
+  directionalIntensity: 1.52,
+  ambientColor: "#FFF5E8",
+  lightOffset: [5, 9, 6],
+  shadowRadius: 4,
+  door: {
+    frame: "#C4956D",
+    doorway: "#6E4D3A",
+    panel: "#E6C6A4",
+    panelHover: "#EED3B6",
+    inset: "#D9A886",
+    knob: AUTUMN_PALETTE.pumpkin,
+    maple: AUTUMN_PALETTE.maple,
+  },
+  clock: {
+    body: "#B8845E",
+    hourHand: "#5D3E2B",
+    minuteHand: "#7D5840",
+    secondHand: AUTUMN_PALETTE.maple,
+    center: AUTUMN_PALETTE.maple,
+    maple: AUTUMN_PALETTE.maple,
+  },
+};
+
+const AUTUMN_BACKDROP: ThemeBackdropConfig = {
+  sky: ["#F5D0A4", AUTUMN_PALETTE.cream],
+  layers: [
+    // warm golden autumn sunlight motes outside the room
+    { mode: "float", color: AUTUMN_PALETTE.pumpkin, count: 24, size: 0.14, speed: 0.08, opacity: 0.52 },
+  ],
+  fog: AUTUMN_PALETTE.cream,
+  glow: { color: "#FFD99B", intensity: 0.38 },
+  sun: { color: "#FFE6A8", opacity: 0.58, size: 24 },
+  forest: {
+    groundY: -0.22,
+    treeCount: 15,
+    fallenLeafCount: 90,
+    fallingLeafCount: 42,
+  },
+};
+
 /**
  * Central registry of the 5 personal-room themes (basic + 4 seasons).
  * In Stage 4-2, seasonal entries inherit the safe baseline structure so each season (spring, summer, autumn, winter)
@@ -430,8 +528,30 @@ export const PERSONAL_THEME_SYSTEM: Record<PersonalThemeId, PersonalThemeDesignS
   autumn: {
     id: "autumn",
     furniture: { ...BASIC_FURNITURE_TOKENS },
-    roomShell: { ...BASIC_ROOM_SHELL, motif: "🍁" },
-    backdrop: { ...BASIC_BACKDROP },
+    roomShell: AUTUMN_ROOM_SHELL,
+    backdrop: AUTUMN_BACKDROP,
+    // 7-2 & 7-3: autumn-only designs for all 19 personal-room furniture pieces
+    furnitureRenderers: {
+      bed: () => createElement(AutumnBed),
+      desk: ({ onDiaryClick }) => createElement(AutumnDesk, { onDiaryClick }),
+      chair: () => createElement(AutumnChair),
+      sofa: () => createElement(AutumnSofa),
+      roundtable: () => createElement(AutumnRoundTable),
+      sidetable: () => createElement(AutumnSideTable),
+      bookshelf: () => createElement(AutumnBookshelf),
+      wardrobe: () => createElement(AutumnWardrobe),
+      dresser: () => createElement(AutumnDresser),
+      lamp: () => createElement(AutumnLamp),
+      rug: () => createElement(AutumnRug),
+      plant: () => createElement(AutumnPlant),
+      partition: () => createElement(AutumnPartition),
+      frame: () => createElement(AutumnFrame),
+      fullmirror: () => createElement(AutumnFullMirror),
+      vanity: () => createElement(AutumnVanity),
+      indoortree: () => createElement(AutumnIndoorTree),
+      tvstand: () => createElement(AutumnTvStand),
+      cushion: () => createElement(AutumnCushion),
+    },
   },
   winter: {
     id: "winter",
