@@ -224,6 +224,8 @@ interface State {
   unlocked: boolean;
   introSeen: boolean;
   hydrated: boolean;
+  /** One-time session-only furniture install request from the shop (never persisted to localStorage). */
+  pendingInstallId: string | null;
 
   addDiary: (d: Omit<Diary, "id" | "createdAt">) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
@@ -231,6 +233,10 @@ interface State {
   updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
+  /** Requests a one-time furniture installation transition to the personal room without deducting clovers or mutating placements yet. */
+  requestInstallFurniture: (furnitureId: string) => boolean;
+  /** Consumes and clears the one-time furniture installation request so refresh or re-entry never duplicates installation. */
+  consumePendingInstall: () => string | null;
   changeTheme: (t: ThemeId) => boolean;
   setBasicRoomColor: (c: string) => void;
   createSharedRoom: (name: string) => SharedRoom;
@@ -355,6 +361,7 @@ export const useStore = create<State>()(
       unlocked: false,
       introSeen: false,
       hydrated: false,
+      pendingInstallId: null,
 
       addDiary: (input) => {
         const s = get();
@@ -464,6 +471,19 @@ export const useStore = create<State>()(
         if (!f || f.fixed || f.price <= 0 || s.owned.includes(id) || s.clovers < f.price) return false;
         set({ clovers: s.clovers - f.price, owned: [...s.owned, id] });
         return true;
+      },
+      requestInstallFurniture: (id) => {
+        const f = furnitureById(id);
+        const s = get();
+        if (!f || f.fixed || !s.owned.includes(id) || s.placements.some((p) => p.furnitureId === id)) return false;
+        set({ pendingInstallId: id });
+        return true;
+      },
+      consumePendingInstall: () => {
+        const id = get().pendingInstallId;
+        if (!id) return null;
+        set({ pendingInstallId: null });
+        return id;
       },
       changeTheme: (t) => {
         if (!isAvailableTheme(t)) return false;
@@ -705,7 +725,7 @@ export const useStore = create<State>()(
         ids.forEach((id) => { const b = next[id]; if (b) next[id] = { ...b, notified: true }; });
         set({ sharedBadges: { ...s.sharedBadges, [roomId]: next } });
       },
-      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [] }),
+      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null }),
     }),
     {
       name: "webpiending-v1",
@@ -825,7 +845,7 @@ export const useStore = create<State>()(
         }
         return st as State;
       },
-      partialize: ({ unlocked, introSeen, hydrated, ...rest }) => rest as unknown as State,
+      partialize: ({ unlocked, introSeen, hydrated, pendingInstallId, ...rest }) => rest as unknown as State,
     },
   ),
 );

@@ -5,7 +5,15 @@ import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
 import { ThemeBackdrop } from "./ThemeBackdrop";
-import { DEFAULT_BOUNDS, isMovablePlacement, movePlacement, type RoomBounds } from "@/lib/placement";
+import {
+  arePlacementsEqual,
+  clonePlacements,
+  DEFAULT_BOUNDS,
+  isMovablePlacement,
+  movePlacement,
+  placeCushionOn,
+  type RoomBounds,
+} from "@/lib/placement";
 import type { Member, Placement } from "@/lib/store";
 import { Character, Clock, Door, FurnitureModel } from "./Models";
 import type { CharacterLook, CharacterPose } from "./Character";
@@ -60,13 +68,35 @@ function useCanvasTex(draw: (c: CanvasRenderingContext2D) => void, deps: unknown
   return tex;
 }
 
+export interface SelectedFurnitureScreenPos {
+  uid: string;
+  /** Horizontal center of the selected furniture in viewport pixels */
+  x: number;
+  /** Bottom anchor of the selected furniture in viewport pixels */
+  bottomY: number;
+  /** Top anchor of the selected furniture in viewport pixels */
+  topY: number;
+  /** Canvas viewport width in pixels */
+  viewportW: number;
+  /** Canvas viewport height in pixels */
+  viewportH: number;
+  /** True while the user is actively dragging a furniture piece */
+  dragging: boolean;
+}
+
 export interface Room3DProps {
   colors: RoomColors;
   placements: Placement[];
   editable?: boolean;
   selected?: string | null;
+  /** UID of a newly installing furniture item being actively positioned by the user */
+  placingUid?: string | null | undefined;
   onSelect?: (uid: string | null) => void;
   onPlacementsChange?: (p: Placement[]) => void;
+  /** Records the pre-change placement snapshot once per atomic user action (e.g. start of a drag gesture). */
+  onRecordUndo?: ((snapshot: Placement[]) => void) | undefined;
+  /** Emits the 2D screen projection of the currently selected furniture for positioning the floating action popup. */
+  onSelectedScreenPos?: ((pos: SelectedFurnitureScreenPos | null) => void) | undefined;
   onDiaryClick?: () => void;
   onDoorClick?: () => void;
   showCharacter?: boolean;
@@ -317,7 +347,16 @@ function NameTag({ text }: { text: string }) {
   return <group ref={holder} />;
 }
 
-interface DragState { id: string; sx: number; sy: number; ox: number; oz: number; moved: boolean }
+interface DragState {
+  id: string;
+  sx: number;
+  sy: number;
+  ox: number;
+  oz: number;
+  moved: boolean;
+  startPlacements: Placement[];
+  recordedUndo: boolean;
+}
 
 function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const { colors, placements, editable, selected, onSelect, onPlacementsChange, members, myId, onMemberMove, setOrbit } = props;
@@ -340,6 +379,60 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     if (editable) issue({ kind: "stop" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editable]);
+
+  const lastScreenPosKey = useRef<string>("");
+  useFrame(({ camera, size }) => {
+    if (!props.onSelectedScreenPos) return;
+    if (!editable || !selected) {
+      if (lastScreenPosKey.current !== "null") {
+        lastScreenPosKey.current = "null";
+        props.onSelectedScreenPos(null);
+      }
+      return;
+    }
+    const p = localP.current.find((q) => q.uid === selected);
+    if (!p) {
+      if (lastScreenPosKey.current !== "null") {
+        lastScreenPosKey.current = "null";
+        props.onSelectedScreenPos(null);
+      }
+      return;
+    }
+    const def = furnitureById(p.furnitureId);
+    const [fw, fd] = def?.footprint ?? [1, 1];
+    const radius = Math.max(fw, fd) * 0.5;
+    const baseY = p.y ?? 0;
+    const approxH =
+      def?.kind === "flat"
+        ? 0.05
+        : def?.kind === "cushion"
+          ? 0.22
+          : def?.surface?.height ?? 1.0;
+
+    const centerV = new THREE.Vector3(p.x, baseY + approxH * 0.35, p.z).project(camera);
+    const bottomV = new THREE.Vector3(p.x + radius * 0.35, baseY, p.z + radius * 0.35).project(camera);
+    const topV = new THREE.Vector3(p.x - radius * 0.2, baseY + approxH, p.z - radius * 0.2).project(camera);
+
+    const x = Math.round((centerV.x * 0.5 + 0.5) * size.width);
+    const yCenter = Math.round((-centerV.y * 0.5 + 0.5) * size.height);
+    const bottomY = Math.round(Math.max(yCenter + 22, (-bottomV.y * 0.5 + 0.5) * size.height + 14));
+    const topY = Math.round(Math.min(yCenter - 22, (-topV.y * 0.5 + 0.5) * size.height - 14));
+    const dragging = !!drag.current?.moved;
+
+    const key = `${p.uid}:${x}:${bottomY}:${topY}:${size.width}:${size.height}:${dragging}`;
+    if (key !== lastScreenPosKey.current) {
+      lastScreenPosKey.current = key;
+      props.onSelectedScreenPos({
+        uid: p.uid,
+        x,
+        bottomY,
+        topY,
+        viewportW: size.width,
+        viewportH: size.height,
+        dragging,
+      });
+    }
+  });
 
   useEffect(() => {
     // Each new gesture starts with no floor press; the floor sets it only if nothing above it took the event.
@@ -372,7 +465,11 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     ray.origin.z -= d.oz;
     const next = movePlacement(localP.current, d.id, ray, B);
     setBlocked(!next);
-    if (next) {
+    if (next && !arePlacementsEqual(localP.current, next)) {
+      if (!d.recordedUndo && !arePlacementsEqual(d.startPlacements, next)) {
+        props.onRecordUndo?.(d.startPlacements);
+        d.recordedUndo = true;
+      }
       localP.current = next;
       onPlacementsChange?.(next);
     }
@@ -475,6 +572,18 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
         onClick={(e) => {
           const d = floorDown.current;
           if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return; // furniture press or orbit drag
+          if (editable && props.placingUid) {
+            const before = clonePlacements(localP.current);
+            const next = movePlacement(localP.current, props.placingUid, e.ray, B);
+            setBlocked(!next);
+            if (next && !arePlacementsEqual(before, next)) {
+              props.onRecordUndo?.(before);
+              localP.current = next;
+              onPlacementsChange?.(next);
+            }
+            onSelect?.(props.placingUid);
+            return;
+          }
           onSelect?.(null);
           if (hasAvatar) issue({ kind: "go", x: e.point.x, z: e.point.z });
         }}
@@ -502,6 +611,35 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             e.stopPropagation();
             pressAt.current = { x: e.clientX, y: e.clientY };
             if (!editable) return;
+            if (props.placingUid && p.uid !== props.placingUid) {
+              const placingItem = localP.current.find((q) => q.uid === props.placingUid);
+              const placingDef = placingItem ? furnitureById(placingItem.furnitureId) : undefined;
+              const clickedDef = furnitureById(p.furnitureId);
+              if (placingDef?.kind === "cushion" && (p.furnitureId === "bed" || p.furnitureId === "sofa")) {
+                const before = clonePlacements(localP.current);
+                const next = placeCushionOn(localP.current, p.uid, props.placingUid);
+                setBlocked(!next);
+                if (next && !arePlacementsEqual(before, next)) {
+                  props.onRecordUndo?.(before);
+                  localP.current = next;
+                  onPlacementsChange?.(next);
+                }
+                onSelect?.(props.placingUid);
+                return;
+              }
+              if ((placingDef?.kind === "top" && clickedDef?.surface) || clickedDef?.kind === "flat") {
+                const before = clonePlacements(localP.current);
+                const next = movePlacement(localP.current, props.placingUid, e.ray, B);
+                setBlocked(!next);
+                if (next && !arePlacementsEqual(before, next)) {
+                  props.onRecordUndo?.(before);
+                  localP.current = next;
+                  onPlacementsChange?.(next);
+                }
+                onSelect?.(props.placingUid);
+                return;
+              }
+            }
             onSelect?.(p.uid);
             if (!isMovablePlacement(p)) return;
             const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(p.y ?? 0));
@@ -509,7 +647,16 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             // Small props & cushions follow the cursor directly
             const kind = furnitureById(p.furnitureId)?.kind;
             const top = kind === "top" || kind === "cushion";
-            drag.current = { id: p.uid, sx: e.clientX, sy: e.clientY, ox: hit && !top ? hit.x - p.x : 0, oz: hit && !top ? hit.z - p.z : 0, moved: false };
+            drag.current = {
+              id: p.uid,
+              sx: e.clientX,
+              sy: e.clientY,
+              ox: hit && !top ? hit.x - p.x : 0,
+              oz: hit && !top ? hit.z - p.z : 0,
+              moved: false,
+              startPlacements: clonePlacements(localP.current),
+              recordedUndo: false,
+            };
             setOrbit(false);
           }}
           onClick={(e) => {
@@ -525,7 +672,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
           }}
           onPointerOut={() => { if (!drag.current) document.body.style.cursor = ""; }}
         >
-          <FurnitureModel id={p.furnitureId} themeId={colors.id} onDiaryClick={props.onDiaryClick} />
+          <FurnitureModel id={p.furnitureId} themeId={colors.id} shared={!!members} onDiaryClick={props.onDiaryClick} />
           {editable && selected === p.uid && (
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} scale={p.furnitureId === "rug" ? [2.0 * 0.53, 1.6 * 0.53, 1] : Math.max(...(furnitureById(p.furnitureId)?.footprint ?? [1, 1])) * 0.62}>
               <ringGeometry args={[0.9, 1.0, 40]} />

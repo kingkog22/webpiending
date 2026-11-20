@@ -126,6 +126,11 @@ export function isFixedPlacement(p: Pick<Placement, "uid" | "furnitureId">): boo
   return p.uid === "p-bed" || p.uid === "p-desk" || p.uid === "p-chair" || !!furnitureById(p.furnitureId)?.fixed;
 }
 
+/** Finds the active placement row in the room for a given `furnitureId` (both starter and purchased items). */
+export function findPlacementByFurnitureId(all: Placement[], furnitureId: string): Placement | null {
+  return all.find((p) => p.furnitureId === furnitureId) ?? null;
+}
+
 /** Whether a placement can be moved and rotated in decorating mode (true for bed/desk/chair and regular furniture). */
 export function isMovablePlacement(p: Pick<Placement, "uid" | "furnitureId">): boolean {
   const def = furnitureById(p.furnitureId);
@@ -204,8 +209,69 @@ export function movePlacement(all: Placement[], uid: string, ray: THREE.Ray, bou
   });
 }
 
+/**
+ * Finds a guaranteed non-colliding placement spot for a furniture item (or snaps to sofa/bed for cushion).
+ * Returns `null` if the item is already placed or if no free spot exists in the room.
+ */
+export function findFreePlacementSpot(all: Placement[], furnitureId: string, bounds: RoomBounds = DEFAULT_BOUNDS): Placement | null {
+  const def = furnitureById(furnitureId);
+  if (!def || def.fixed) return null;
+  if (all.some((p) => p.furnitureId === furnitureId)) return null;
+
+  if (def.kind === "cushion") {
+    const host = all.find((p) => p.furnitureId === "sofa") ?? all.find((p) => p.furnitureId === "bed");
+    if (!host) return null;
+    return snapCushionToHost(host, `cushion-${Math.random().toString(36).slice(2, 8)}`);
+  }
+
+  const uid = `${furnitureId}-${Math.random().toString(36).slice(2, 8)}`;
+  const base: Placement = { uid, furnitureId, x: 0.5, z: 0.8, rot: 0, y: 0 };
+
+  // 1. Search radial rings around room center first
+  for (let r = 0; r <= 2.6; r += 0.35) {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+      for (const rot of [0, Math.PI / 2]) {
+        const rotBase = { ...base, rot };
+        const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, footRect(rotBase), bounds);
+        const c: Placement = { ...rotBase, x, z };
+        if (isFree(c, all)) return c;
+      }
+      if (r === 0) break;
+    }
+  }
+
+  // 2. Full-room fine grid scan across bounds
+  for (const rot of [0, Math.PI / 2]) {
+    const rotBase = { ...base, rot };
+    const rect = footRect(rotBase);
+    const minX = bounds.minX + rect.w / 2 + 0.08;
+    const maxX = bounds.maxX - rect.w / 2 - 0.08;
+    const minZ = bounds.minZ + rect.d / 2 + 0.08;
+    const maxZ = bounds.maxZ - rect.d / 2 - 0.08;
+    for (let z = minZ; z <= maxZ + 1e-4; z += 0.25) {
+      for (let x = minX; x <= maxX + 1e-4; x += 0.25) {
+        const c: Placement = { ...rotBase, x: Math.min(x, maxX), z: Math.min(z, maxZ) };
+        if (isFree(c, all)) return c;
+      }
+    }
+  }
+
+  // 3. For "top" props (lamp, plant, frame), check available tabletop surfaces if floor is full
+  if (def.kind === "top") {
+    for (const s of surfaces(all, uid)) {
+      const c: Placement = { ...base, x: s.rect.x, z: s.rect.z, y: s.height, on: s.uid };
+      const onSurf = nearestOnSurface(c, s, all);
+      if (onSurf) return onSurf;
+    }
+  }
+
+  return null;
+}
+
 /** Find a free floor spot near the room centre for a newly placed item (or snap to bed/sofa if cushion). */
 export function findFreeSpot(all: Placement[], furnitureId: string, bounds: RoomBounds = DEFAULT_BOUNDS): Placement {
+  const found = findFreePlacementSpot(all, furnitureId, bounds);
+  if (found) return found;
   const def = furnitureById(furnitureId);
   if (def?.kind === "cushion") {
     const host = all.find((p) => p.furnitureId === "bed") ?? all.find((p) => p.furnitureId === "sofa");
@@ -214,16 +280,7 @@ export function findFreeSpot(all: Placement[], furnitureId: string, bounds: Room
       if (snapped) return snapped;
     }
   }
-  const base: Placement = { uid: Math.random().toString(36).slice(2), furnitureId, x: 0.5, z: 0.8, rot: 0, y: 0 };
-  for (let r = 0; r <= 2.6; r += 0.4) {
-    for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
-      const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, footRect(base), bounds);
-      const c = { ...base, x, z };
-      if (isFree(c, all)) return c;
-      if (r === 0) break;
-    }
-  }
-  return base;
+  return { uid: Math.random().toString(36).slice(2), furnitureId, x: 0.5, z: 0.8, rot: 0, y: 0 };
 }
 
 /** Rotating a surface item re-checks space and clamps to room bounds; props drop to floor if needed, while a cushion stays snapped to its rotated host. */
@@ -253,4 +310,280 @@ export function removePlacement(all: Placement[], uid: string): Placement[] {
   return all
     .filter((q) => q.uid !== uid && !(q.on === uid && furnitureById(q.furnitureId)?.kind === "cushion"))
     .map((q) => { if (q.on !== uid) return q; const k = { ...q, y: 0 }; delete k.on; return k; });
+}
+
+/** Deep-clones a placement list so undo snapshots are never mutated in place. */
+export function clonePlacements(list: Placement[]): Placement[] {
+  return list.map((p) => ({ ...p }));
+}
+
+/** Checks whether two placement lists represent the exact same room state (position, height, rotation, and support attachment). */
+export function arePlacementsEqual(a: Placement[], b: Placement[]): boolean {
+  if (a.length !== b.length) return false;
+  for (const pa of a) {
+    const pb = b.find((q) => q.uid === pa.uid && q.furnitureId === pa.furnitureId);
+    if (!pb) return false;
+    if (Math.abs(pa.x - pb.x) > 1e-5) return false;
+    if (Math.abs(pa.z - pb.z) > 1e-5) return false;
+    if (Math.abs((pa.y ?? 0) - (pb.y ?? 0)) > 1e-5) return false;
+    if (Math.abs(pa.rot - pb.rot) > 1e-5) return false;
+    if ((pa.on ?? null) !== (pb.on ?? null)) return false;
+  }
+  return true;
+}
+
+/**
+ * Applies a candidate placement change and updates the 1-step undo snapshot only when the change actually succeeds.
+ * Failed or no-op changes preserve the existing `prevUndo` snapshot untouched.
+ */
+export function applyPlacementChangeWithUndo(
+  current: Placement[],
+  next: Placement[] | null,
+  prevUndo: Placement[] | null,
+): { placements: Placement[]; undoSnapshot: Placement[] | null; changed: boolean } {
+  if (!next || arePlacementsEqual(current, next)) {
+    return { placements: current, undoSnapshot: prevUndo, changed: false };
+  }
+  return {
+    placements: clonePlacements(next),
+    undoSnapshot: clonePlacements(current),
+    changed: true,
+  };
+}
+
+/**
+ * Restores the 1-step undo snapshot once and clears the undo history to `null` so consecutive undos are prevented.
+ */
+export function performPlacementUndo(
+  current: Placement[],
+  undoSnapshot: Placement[] | null,
+): { placements: Placement[]; undoSnapshot: null; restored: boolean } {
+  if (!undoSnapshot) {
+    return { placements: current, undoSnapshot: null, restored: false };
+  }
+  return {
+    placements: clonePlacements(undoSnapshot),
+    undoSnapshot: null,
+    restored: true,
+  };
+}
+
+/**
+ * Checks whether the currently selected furniture `uid` is already identical to its initial state
+ * recorded when decorating mode started.
+ * - If the item was newly placed during this decorating session (not in `initialPlacements`), returns `false` (can be restored to unplaced).
+ * - If the item was present in `initialPlacements`, returns `true` only when `x, z, y, rot, on` match.
+ */
+export function isFurnitureAtInitialState(
+  currentPlacements: Placement[],
+  initialPlacements: Placement[],
+  uid: string,
+): boolean {
+  const cur = currentPlacements.find((p) => p.uid === uid);
+  if (!cur) return true;
+  const init = initialPlacements.find(
+    (p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId,
+  );
+  if (!init) return false; // newly placed after decorating started -> can be restored to unplaced
+  if (Math.abs(cur.x - init.x) > 1e-5) return false;
+  if (Math.abs(cur.z - init.z) > 1e-5) return false;
+  if (Math.abs((cur.y ?? 0) - (init.y ?? 0)) > 1e-5) return false;
+  if (Math.abs(cur.rot - init.rot) > 1e-5) return false;
+  if ((cur.on ?? null) !== (init.on ?? null)) return false;
+  return true;
+}
+
+export type RestoreInitialResult =
+  | { ok: true; placements: Placement[]; removed: boolean }
+  | { ok: false; reason: "unchanged" | "conflict"; message: string };
+
+/**
+ * Restores only the selected furniture `uid` back to its initial decorating-session state
+ * without affecting other furniture changes:
+ * - If newly placed after decorating mode started, restores it to unplaced state (`removed: true`).
+ * - If present at the start of decorating mode, restores its initial position, rotation, and surface/cushion attachment.
+ * - If another furniture piece now occupies the initial spot, aborts and returns `reason: "conflict"`.
+ */
+export function restoreFurnitureToInitial(
+  currentPlacements: Placement[],
+  initialPlacements: Placement[],
+  uid: string,
+): RestoreInitialResult {
+  const cur = currentPlacements.find((p) => p.uid === uid);
+  if (!cur || isFurnitureAtInitialState(currentPlacements, initialPlacements, uid)) {
+    return { ok: false, reason: "unchanged", message: "이미 최초 배치 상태예요." };
+  }
+
+  const init = initialPlacements.find(
+    (p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId,
+  );
+
+  // 1. Newly placed during this decorating session -> restore to unplaced (inventory) state
+  if (!init) {
+    if (isFixedPlacement(cur)) {
+      return { ok: false, reason: "unchanged", message: "기본 제공 가구는 보관할 수 없어요." };
+    }
+    return {
+      ok: true,
+      placements: removePlacement(currentPlacements, cur.uid),
+      removed: true,
+    };
+  }
+
+  const def = furnitureById(cur.furnitureId);
+
+  // 2. Cushion: restore to its initial host (bed or sofa)
+  if (def?.kind === "cushion") {
+    const initHost = init.on ? initialPlacements.find((p) => p.uid === init.on) : undefined;
+    const curHost = currentPlacements.find(
+      (p) => p.uid === init.on || (initHost && p.furnitureId === initHost.furnitureId),
+    );
+    if (!curHost || (curHost.furnitureId !== "bed" && curHost.furnitureId !== "sofa")) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "최초 위치의 가구가 현재 배치되어 있지 않아 되돌릴 수 없어요!",
+      };
+    }
+    const next = placeCushionOn(currentPlacements, curHost.uid, cur.uid);
+    if (!next) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "최초 위치로 쿠션을 되돌릴 수 없어요!",
+      };
+    }
+    return { ok: true, placements: next, removed: false };
+  }
+
+  // 3. Tabletop prop ("top") that was initially sitting on a parent surface furniture
+  if (def?.kind === "top" && init.on) {
+    const initParent = initialPlacements.find((p) => p.uid === init.on);
+    const curParent = currentPlacements.find(
+      (p) => p.uid === init.on || (initParent && p.furnitureId === initParent.furnitureId),
+    );
+    if (!curParent) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "최초에 올려두었던 가구가 현재 배치되어 있지 않아 되돌릴 수 없어요!",
+      };
+    }
+    const dRot = initParent ? curParent.rot - initParent.rot : 0;
+    const relX = initParent ? init.x - initParent.x : 0;
+    const relZ = initParent ? init.z - initParent.z : 0;
+    const [rotRelX, rotRelZ] = rotate(relX, relZ, dRot);
+    const surfDef = furnitureById(curParent.furnitureId)?.surface;
+    const restoredY = (curParent.y ?? 0) + (surfDef?.height ?? init.y ?? 0);
+    const cand: Placement = {
+      uid: cur.uid,
+      furnitureId: cur.furnitureId,
+      x: initParent ? curParent.x + rotRelX : init.x,
+      z: initParent ? curParent.z + rotRelZ : init.z,
+      y: restoredY,
+      rot: init.rot + dRot,
+      on: curParent.uid,
+    };
+    const others = currentPlacements.filter((p) => p.uid !== cur.uid);
+    if (!isFree(cand, others)) {
+      return {
+        ok: false,
+        reason: "conflict",
+        message: "최초 위치에 다른 가구가 배치되어 있어 되돌릴 수 없어요!",
+      };
+    }
+    return {
+      ok: true,
+      placements: currentPlacements.map((p) => (p.uid === cur.uid ? cand : p)),
+      removed: false,
+    };
+  }
+
+  // 4. Floor / flat / floor-placed top furniture
+  const cand: Placement = {
+    uid: cur.uid,
+    furnitureId: cur.furnitureId,
+    x: init.x,
+    z: init.z,
+    y: init.y ?? 0,
+    rot: init.rot,
+  };
+  const others = currentPlacements.filter((p) => p.uid !== cur.uid && p.on !== cur.uid);
+  if (!isFree(cand, others)) {
+    return {
+      ok: false,
+      reason: "conflict",
+      message: "최초 위치에 다른 가구가 배치되어 있어 되돌릴 수 없어요!",
+    };
+  }
+
+  const dRot = cand.rot - cur.rot;
+  const dy = (cand.y ?? 0) - (cur.y ?? 0);
+  const nextPlacements = currentPlacements.map((q) => {
+    if (q.uid === cur.uid) return cand;
+    if (q.on === cur.uid) {
+      if (furnitureById(q.furnitureId)?.kind === "cushion") {
+        return snapCushionToHost(cand, q.uid) ?? q;
+      }
+      const [rx, rz] = rotate(q.x - cur.x, q.z - cur.z, dRot);
+      return {
+        ...q,
+        x: cand.x + rx,
+        z: cand.z + rz,
+        y: (q.y ?? 0) + dy,
+        rot: q.rot + dRot,
+      };
+    }
+    return q;
+  });
+
+  return { ok: true, placements: nextPlacements, removed: false };
+}
+
+export interface FloatingPopupLayoutInput {
+  x: number;
+  bottomY: number;
+  topY: number;
+  viewportW: number;
+  viewportH: number;
+  invOpen: boolean;
+  popupWidth?: number;
+  popupHeight?: number;
+}
+
+/**
+ * Computes screen coordinates for the selected-furniture floating action popup,
+ * clamping away from viewport edges, TopBar, bottom action buttons, and the open inventory drawer.
+ */
+export function computeFloatingPopupPosition(input: FloatingPopupLayoutInput): {
+  left: number;
+  top: number;
+  placement: "below" | "above";
+} {
+  const popupW = input.popupWidth ?? 248;
+  const popupH = input.popupHeight ?? 52;
+  const halfW = popupW / 2;
+  const marginX = 16;
+  const minTop = 86; // below TopBar
+  const bottomReserved = input.invOpen ? 344 : 96; // above bottom action bar & open inventory drawer
+  const maxTop = Math.max(minTop, input.viewportH - bottomReserved - popupH);
+
+  const minLeft = Math.min(halfW + marginX, input.viewportW / 2);
+  const maxLeft = Math.max(minLeft, input.viewportW - halfW - marginX);
+  const left = THREE.MathUtils.clamp(input.x, minLeft, maxLeft);
+
+  const desiredBelow = input.bottomY + 10;
+  if (desiredBelow <= maxTop) {
+    return {
+      left,
+      top: Math.max(minTop, desiredBelow),
+      placement: "below",
+    };
+  }
+  const desiredAbove = input.topY - popupH - 10;
+  return {
+    left,
+    top: THREE.MathUtils.clamp(desiredAbove, minTop, maxTop),
+    placement: "above",
+  };
 }

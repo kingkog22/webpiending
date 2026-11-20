@@ -1,3 +1,5 @@
+import { computeAutoFitCamera, measureFurnitureBoundingBox } from "@/components/room/FurniturePreview";
+import { STARTER_PALETTE } from "@/components/room/Models";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { shiftDateKey } from "./attendance";
@@ -5,7 +7,21 @@ import {
   LEGACY_THEMES, PERSONAL_FURNITURE, PERSONAL_SHOP_FURNITURE, ROOM_COLORS, THEMES,
   furnitureById, isAvailableTheme, themeById, type ThemeId,
 } from "./catalog";
-import { movePlacement, placeCushionOn, removePlacement, rotatePlacement } from "./placement";
+import {
+  applyPlacementChangeWithUndo,
+  arePlacementsEqual,
+  clonePlacements,
+  computeFloatingPopupPosition,
+  findFreePlacementSpot,
+  findPlacementByFurnitureId,
+  isFurnitureAtInitialState,
+  movePlacement,
+  performPlacementUndo,
+  placeCushionOn,
+  removePlacement,
+  restoreFurnitureToInitial,
+  rotatePlacement,
+} from "./placement";
 import { dateKey, useStore } from "./store";
 
 const base = { score: 5, text: "나의 일기", emotion: "joy" as const, keywords: [], selectedKeywords: [], summary: "", analysisSource: "sample" as const };
@@ -355,6 +371,481 @@ describe("stage 1 theme cleanup — active vs legacy themes, purchase block, sna
     // Running migration again is completely idempotent (no data loss)
     const twice = migrate(once, 14);
     expect(twice).toEqual(once);
+  });
+
+  it("matches PRD 2-4 starter palette and preserves bed (0.63m), desk (0.87m), and chair surface/footprint specs", () => {
+    expect(STARTER_PALETTE.ivory).toBe("#FFF5E6");
+    expect(STARTER_PALETTE.wood).toBe("#D6B38A");
+    expect(STARTER_PALETTE.cream).toBe("#EADCCB");
+    expect(STARTER_PALETTE.pink).toBe("#F4C5CC");
+    expect(STARTER_PALETTE.sage).toBe("#BDD3B1");
+    expect(STARTER_PALETTE.blue).toBe("#C5DCEB");
+    expect(STARTER_PALETTE.lavender).toBe("#DCD0ED");
+
+    const bed = furnitureById("bed")!;
+    const desk = furnitureById("desk")!;
+    const chair = furnitureById("chair")!;
+    expect(bed.surface?.height).toBe(0.63);
+    expect(bed.footprint).toEqual([1.6, 2.4]);
+    expect(desk.surface?.height).toBe(0.87);
+    expect(desk.footprint).toEqual([2, 1]);
+    expect(desk.surface?.reserved).toHaveLength(2);
+    expect(chair.footprint).toEqual([0.6, 0.6]);
+  });
+
+  it("preserves PRD 2-5 purchasable 16 furniture IDs, prices (total 1,440 clovers), footprints, and surface heights", () => {
+    const expected16: Array<{
+      id: string;
+      price: number;
+      footprint: [number, number];
+      surfaceHeight?: number;
+    }> = [
+      { id: "sofa", price: 50, footprint: [2, 0.9] },
+      { id: "roundtable", price: 50, footprint: [1.1, 1.1], surfaceHeight: 0.68 },
+      { id: "sidetable", price: 50, footprint: [0.7, 0.7], surfaceHeight: 0.58 },
+      { id: "bookshelf", price: 100, footprint: [1.4, 0.6], surfaceHeight: 1.8 },
+      { id: "wardrobe", price: 100, footprint: [1.4, 0.8] },
+      { id: "dresser", price: 100, footprint: [1.2, 0.65], surfaceHeight: 0.92 },
+      { id: "lamp", price: 50, footprint: [0.45, 0.45] },
+      { id: "rug", price: 50, footprint: [2.0, 1.6] },
+      { id: "plant", price: 50, footprint: [0.6, 0.6] },
+      { id: "partition", price: 100, footprint: [1.5, 0.25] },
+      { id: "frame", price: 50, footprint: [0.5, 0.35] },
+      { id: "fullmirror", price: 100, footprint: [0.75, 0.45] },
+      { id: "vanity", price: 180, footprint: [1.3, 0.7], surfaceHeight: 0.78 },
+      { id: "indoortree", price: 180, footprint: [1.1, 1.1] },
+      { id: "tvstand", price: 180, footprint: [1.8, 0.65], surfaceHeight: 0.52 },
+      { id: "cushion", price: 50, footprint: [0.42, 0.42] },
+    ];
+
+    let sum = 0;
+    for (const spec of expected16) {
+      const def = furnitureById(spec.id);
+      expect(def).toBeDefined();
+      expect(def!.price).toBe(spec.price);
+      expect(def!.footprint).toEqual(spec.footprint);
+      expect(def!.surface?.height).toBe(spec.surfaceHeight);
+      sum += def!.price;
+    }
+    expect(sum).toBe(1440);
+  });
+
+  it("auto-fits 3D preview camera from Bounding Box with 15~20% margin across 360° rotation for tall and small furniture", () => {
+    useStore.getState().resetDemo();
+    expect(PERSONAL_FURNITURE).toHaveLength(19);
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+
+    // Verify tall furniture items (bookshelf, wardrobe, partition, fullmirror, lamp, indoortree) and small props never clip
+    const sampleBoxes: Array<{ id: string; size: [number, number, number] }> = [
+      { id: "bookshelf", size: [1.4, 1.8, 0.58] },
+      { id: "wardrobe", size: [1.44, 2.18, 0.8] },
+      { id: "partition", size: [1.48, 1.76, 0.25] },
+      { id: "fullmirror", size: [0.7, 1.7, 0.42] },
+      { id: "lamp", size: [0.52, 1.5, 0.52] },
+      { id: "indoortree", size: [1.18, 2.15, 1.18] },
+      { id: "cushion", size: [0.37, 0.19, 0.35] },
+      { id: "rug", size: [2.0, 0.02, 1.6] },
+    ];
+
+    const fovDeg = 36;
+    const tanHalfFovV = Math.tan((fovDeg * Math.PI) / 360);
+
+    for (const aspect of [0.75, 1.0, 1.35]) {
+      const tanHalfFovH = aspect * tanHalfFovV;
+      for (const item of sampleBoxes) {
+        const fit = computeAutoFitCamera(item.size, aspect, fovDeg, 0.18);
+        expect(fit.targetY).toBeCloseTo(item.size[1] / 2, 4);
+        expect(fit.minDistance).toBeLessThan(fit.distance);
+        expect(fit.maxDistance).toBeGreaterThan(fit.distance);
+
+        // Verify projected half-height and half-width at the front-most edge fit within <= 64.5% of the frustum (>= 17.5% margin each side)
+        const halfH = item.size[1] / 2;
+        const radiusXZ = Math.hypot(item.size[0], item.size[2]) / 2;
+        const projectedHalfV = halfH * Math.cos(fit.elevationRad) + radiusXZ * Math.sin(fit.elevationRad);
+        const projectedHalfH = radiusXZ;
+        const frontDepthOffset = halfH * Math.sin(fit.elevationRad) + radiusXZ * Math.cos(fit.elevationRad);
+
+        const distToFrontPlane = fit.distance - frontDepthOffset;
+        expect(distToFrontPlane).toBeGreaterThan(0);
+
+        const frustumHalfV = distToFrontPlane * tanHalfFovV;
+        const frustumHalfH = distToFrontPlane * tanHalfFovH;
+
+        expect(projectedHalfV / frustumHalfV).toBeLessThanOrEqual(0.645);
+        expect(projectedHalfH / frustumHalfH).toBeLessThanOrEqual(0.645);
+      }
+    }
+
+    // Verify measureFurnitureBoundingBox ignores lights and measures mesh geometry accurately
+    const group = new THREE.Group();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.1, 0.8));
+    mesh.position.set(0, 1.05, 0);
+    const light = new THREE.PointLight(0xffffff, 1, 3);
+    light.position.set(0, 5, 0);
+    group.add(mesh, light);
+
+    const measured = measureFurnitureBoundingBox(group);
+    const size = new THREE.Vector3();
+    measured.getSize(size);
+    expect(size.x).toBeCloseTo(1.4, 4);
+    expect(size.y).toBeCloseTo(2.1, 4);
+    expect(size.z).toBeCloseTo(0.8, 4);
+  });
+
+  it("supports shop direct install workflow: buy -> one-time install request -> stage/cancel/confirm -> store & re-install without extra clover deduction", () => {
+    useStore.getState().resetDemo();
+
+    // 1. Cannot request installation for unowned or fixed starter furniture
+    expect(useStore.getState().requestInstallFurniture("sofa")).toBe(false);
+    expect(useStore.getState().requestInstallFurniture("bed")).toBe(false);
+    expect(useStore.getState().pendingInstallId).toBeNull();
+
+    // 2. Buy sofa (50 clovers) -> owned = true, placed = false, clovers = 100
+    expect(useStore.getState().buy("sofa")).toBe(true);
+    expect(useStore.getState().clovers).toBe(100);
+    expect(useStore.getState().owned).toContain("sofa");
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+
+    // 3. Request installation from shop -> does not deduct clovers or auto-commit placement
+    expect(useStore.getState().requestInstallFurniture("sofa")).toBe(true);
+    expect(useStore.getState().clovers).toBe(100);
+    expect(useStore.getState().pendingInstallId).toBe("sofa");
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+
+    // 4. One-time consumption on entering personal room (subsequent refresh/re-entry returns null)
+    const consumed = useStore.getState().consumePendingInstall();
+    expect(consumed).toBe("sofa");
+    expect(useStore.getState().pendingInstallId).toBeNull();
+    expect(useStore.getState().consumePendingInstall()).toBeNull();
+
+    // 5. Stage initial free spot without mutating store placements (simulating cancel before confirm)
+    const staged = findFreePlacementSpot(useStore.getState().placements, "sofa");
+    expect(staged).not.toBeNull();
+    expect(staged!.furnitureId).toBe("sofa");
+    // If user cancels installation, store placements stay unchanged and ownership is preserved
+    expect(useStore.getState().owned).toContain("sofa");
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+    expect(useStore.getState().clovers).toBe(100);
+
+    // 6. User positions and confirms placement -> saved in placements, duplicate install blocked
+    useStore.getState().setPlacements([...useStore.getState().placements, staged!]);
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(true);
+    expect(useStore.getState().clovers).toBe(100);
+    expect(useStore.getState().requestInstallFurniture("sofa")).toBe(false);
+    expect(findFreePlacementSpot(useStore.getState().placements, "sofa")).toBeNull();
+
+    // 7. Storing (removing) the placed furniture restores '설치하기' availability while keeping ownership
+    const afterStore = removePlacement(useStore.getState().placements, staged!.uid);
+    useStore.getState().setPlacements(afterStore);
+    expect(useStore.getState().owned).toContain("sofa");
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+    expect(useStore.getState().requestInstallFurniture("sofa")).toBe(true);
+    expect(useStore.getState().consumePendingInstall()).toBe("sofa");
+    expect(useStore.getState().clovers).toBe(100);
+  });
+
+  it("resolves owned furniture list clicks: selects basic starter or already-placed furniture by uid, and places unplaced furniture once", () => {
+    useStore.getState().resetDemo();
+
+    // 1. Clicking basic starter furniture (bed, desk, chair) finds their active placement uids for selection
+    const bedP = findPlacementByFurnitureId(useStore.getState().placements, "bed");
+    const deskP = findPlacementByFurnitureId(useStore.getState().placements, "desk");
+    const chairP = findPlacementByFurnitureId(useStore.getState().placements, "chair");
+    expect(bedP?.uid).toBe("p-bed");
+    expect(deskP?.uid).toBe("p-desk");
+    expect(chairP?.uid).toBe("p-chair");
+
+    // 2. Unplaced purchased furniture returns null so inventory click places it first
+    expect(useStore.getState().buy("plant")).toBe(true);
+    expect(findPlacementByFurnitureId(useStore.getState().placements, "plant")).toBeNull();
+
+    const placedSpot = findFreePlacementSpot(useStore.getState().placements, "plant")!;
+    expect(placedSpot).not.toBeNull();
+    useStore.getState().setPlacements([...useStore.getState().placements, placedSpot]);
+
+    // 3. Once placed, clicking it in the owned furniture list resolves to its placed uid for selection (no duplicate placement)
+    const resolvedPlant = findPlacementByFurnitureId(useStore.getState().placements, "plant");
+    expect(resolvedPlant?.uid).toBe(placedSpot.uid);
+    expect(useStore.getState().placements.filter((p) => p.furnitureId === "plant")).toHaveLength(1);
+  });
+
+  it("stage 2-6 1-step undo: restores move, rotate, install, store, attached cushion/props, continuous drag start, and ignores failed attempts while preserving wallet/ownership", () => {
+    useStore.getState().resetDemo();
+    useStore.getState().buy("sofa");
+    useStore.getState().buy("cushion");
+    useStore.getState().buy("sidetable");
+    useStore.getState().buy("plant");
+
+    const cloversBefore = useStore.getState().clovers;
+    const ownedBefore = [...useStore.getState().owned];
+    let undoSnapshot: ReturnType<typeof clonePlacements> | null = null;
+
+    // 0. When undoSnapshot is null, performPlacementUndo does nothing
+    const noUndo = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    expect(noUndo.restored).toBe(false);
+    expect(noUndo.undoSnapshot).toBeNull();
+
+    // 1. Install sofa -> undo restores pre-install placements (without sofa), ownership & clovers unchanged
+    const sofaSpot = findFreePlacementSpot(useStore.getState().placements, "sofa")!;
+    let step = applyPlacementChangeWithUndo(
+      useStore.getState().placements,
+      [...useStore.getState().placements, sofaSpot],
+      undoSnapshot,
+    );
+    expect(step.changed).toBe(true);
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(true);
+
+    let undone = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    expect(undone.restored).toBe(true);
+    useStore.getState().setPlacements(undone.placements);
+    undoSnapshot = undone.undoSnapshot;
+    expect(undoSnapshot).toBeNull();
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+    expect(useStore.getState().owned).toEqual(ownedBefore);
+    expect(useStore.getState().clovers).toBe(cloversBefore);
+
+    // Consecutive undo is blocked once undoSnapshot is cleared
+    expect(performPlacementUndo(useStore.getState().placements, undoSnapshot).restored).toBe(false);
+
+    // 2. Re-install sofa + attach cushion + install sidetable with plant on top
+    step = applyPlacementChangeWithUndo(
+      useStore.getState().placements,
+      [...useStore.getState().placements, sofaSpot],
+      undoSnapshot,
+    );
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+
+    const withCushion = placeCushionOn(useStore.getState().placements, sofaSpot.uid)!;
+    step = applyPlacementChangeWithUndo(useStore.getState().placements, withCushion, undoSnapshot);
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+
+    const tableSpot: (typeof step.placements)[number] = {
+      uid: "p-sidetable",
+      furnitureId: "sidetable",
+      x: -1.8,
+      z: 1.8,
+      rot: 0,
+      y: 0,
+    };
+    const plantOnTable: (typeof step.placements)[number] = {
+      uid: "p-plant",
+      furnitureId: "plant",
+      x: -1.8,
+      z: 1.8,
+      y: 0.58,
+      rot: 0,
+      on: "p-sidetable",
+    };
+    step = applyPlacementChangeWithUndo(
+      useStore.getState().placements,
+      [...useStore.getState().placements, tableSpot, plantOnTable],
+      undoSnapshot,
+    );
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+
+    // 3. Continuous drag move of sofa (with attached cushion): intermediate drag points do not overwrite drag-start snapshot
+    const dragStartSnapshot = clonePlacements(useStore.getState().placements);
+    const sofaStart = dragStartSnapshot.find((p) => p.uid === sofaSpot.uid)!;
+    const cushionStart = dragStartSnapshot.find((p) => p.furnitureId === "cushion")!;
+
+    const midRay = new THREE.Ray(new THREE.Vector3(0.8, 5, 1.1), new THREE.Vector3(0, -1, 0));
+    const endRay = new THREE.Ray(new THREE.Vector3(1.1, 5, 1.5), new THREE.Vector3(0, -1, 0));
+    const midMove = movePlacement(useStore.getState().placements, sofaSpot.uid, midRay)!;
+    expect(midMove).not.toBeNull();
+    useStore.getState().setPlacements(midMove);
+    const endMove = movePlacement(useStore.getState().placements, sofaSpot.uid, endRay)!;
+    expect(endMove).not.toBeNull();
+    useStore.getState().setPlacements(endMove);
+    // Drag records the start snapshot once
+    undoSnapshot = dragStartSnapshot;
+
+    // Failed placement attempt (ray onto occupied bed at [-1.8, -1.5]) must NOT overwrite undoSnapshot
+    const blockedRay = new THREE.Ray(new THREE.Vector3(-1.8, 5, -1.5), new THREE.Vector3(0, -1, 0));
+    const failedMove = movePlacement(useStore.getState().placements, sofaSpot.uid, blockedRay);
+    const failedStep = applyPlacementChangeWithUndo(useStore.getState().placements, failedMove, undoSnapshot);
+    expect(failedStep.changed).toBe(false);
+    expect(failedStep.undoSnapshot).toBe(undoSnapshot);
+
+    // Undo after drag restores both sofa and attached cushion to dragStartSnapshot (not midMove!)
+    undone = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    expect(undone.restored).toBe(true);
+    useStore.getState().setPlacements(undone.placements);
+    undoSnapshot = undone.undoSnapshot;
+    const sofaRestored = useStore.getState().placements.find((p) => p.uid === sofaSpot.uid)!;
+    const cushionRestored = useStore.getState().placements.find((p) => p.furnitureId === "cushion")!;
+    expect(sofaRestored.x).toBeCloseTo(sofaStart.x, 4);
+    expect(sofaRestored.z).toBeCloseTo(sofaStart.z, 4);
+    expect(cushionRestored.x).toBeCloseTo(cushionStart.x, 4);
+    expect(cushionRestored.z).toBeCloseTo(cushionStart.z, 4);
+    expect(cushionRestored.on).toBe(sofaSpot.uid);
+
+    // 4. Move sidetable with plant on top -> undo restores both sidetable and plant on top
+    const tableRay = new THREE.Ray(new THREE.Vector3(-1.4, 5, 2.0), new THREE.Vector3(0, -1, 0));
+    const movedTable = movePlacement(useStore.getState().placements, "p-sidetable", tableRay)!;
+    step = applyPlacementChangeWithUndo(useStore.getState().placements, movedTable, undoSnapshot);
+    expect(step.changed).toBe(true);
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+    expect(useStore.getState().placements.find((p) => p.uid === "p-plant")!.x).toBeCloseTo(-1.4, 4);
+
+    undone = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    useStore.getState().setPlacements(undone.placements);
+    undoSnapshot = undone.undoSnapshot;
+    expect(useStore.getState().placements.find((p) => p.uid === "p-sidetable")!.x).toBeCloseTo(-1.8, 4);
+    expect(useStore.getState().placements.find((p) => p.uid === "p-plant")!.x).toBeCloseTo(-1.8, 4);
+    expect(useStore.getState().placements.find((p) => p.uid === "p-plant")!.on).toBe("p-sidetable");
+
+    // 5. Rotate basic starter furniture (chair) -> undo restores previous rotation
+    const chairBefore = useStore.getState().placements.find((p) => p.furnitureId === "chair")!;
+    const rotatedChair = rotatePlacement(useStore.getState().placements, chairBefore.uid);
+    step = applyPlacementChangeWithUndo(useStore.getState().placements, rotatedChair, undoSnapshot);
+    expect(step.changed).toBe(true);
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+    expect(useStore.getState().placements.find((p) => p.uid === chairBefore.uid)!.rot).toBeCloseTo(
+      chairBefore.rot + Math.PI / 2,
+      4,
+    );
+
+    undone = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    useStore.getState().setPlacements(undone.placements);
+    undoSnapshot = undone.undoSnapshot;
+    expect(useStore.getState().placements.find((p) => p.uid === chairBefore.uid)!.rot).toBeCloseTo(
+      chairBefore.rot,
+      4,
+    );
+
+    // 6. Store (remove) sofa with attached cushion -> undo restores both sofa and attached cushion at exact coordinates
+    const beforeRemoveSofa = clonePlacements(useStore.getState().placements);
+    const afterRemoveSofa = removePlacement(useStore.getState().placements, sofaSpot.uid);
+    step = applyPlacementChangeWithUndo(useStore.getState().placements, afterRemoveSofa, undoSnapshot);
+    expect(step.changed).toBe(true);
+    useStore.getState().setPlacements(step.placements);
+    undoSnapshot = step.undoSnapshot;
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "cushion")).toBe(false);
+
+    undone = performPlacementUndo(useStore.getState().placements, undoSnapshot);
+    useStore.getState().setPlacements(undone.placements);
+    undoSnapshot = undone.undoSnapshot;
+    expect(arePlacementsEqual(useStore.getState().placements, beforeRemoveSofa)).toBe(true);
+    expect(useStore.getState().owned).toEqual(ownedBefore);
+    expect(useStore.getState().clovers).toBe(cloversBefore);
+  });
+
+  it("stage 2-6 per-furniture initial state restoration & floating popup positioning", () => {
+    useStore.getState().resetDemo();
+    useStore.getState().buy("sofa");
+    useStore.getState().buy("plant");
+
+    // 1. Capture initial baseline when entering decorating mode
+    let initialBaseline = clonePlacements(useStore.getState().placements);
+    const initBed = initialBaseline.find((p) => p.furnitureId === "bed")!;
+    const initChair = initialBaseline.find((p) => p.furnitureId === "chair")!;
+
+    // Initially, all placed furniture is at its initial state (되돌리기 disabled)
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initBed.uid)).toBe(true);
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initChair.uid)).toBe(true);
+
+    // 2. Move chair 3 times and rotate it 2 times, AND also move bed
+    const ray1 = new THREE.Ray(new THREE.Vector3(0.4, 5, 0.4), new THREE.Vector3(0, -1, 0));
+    const ray2 = new THREE.Ray(new THREE.Vector3(-0.3, 5, 1.0), new THREE.Vector3(0, -1, 0));
+    const ray3 = new THREE.Ray(new THREE.Vector3(0.8, 5, 1.5), new THREE.Vector3(0, -1, 0));
+    useStore.getState().setPlacements(movePlacement(useStore.getState().placements, initChair.uid, ray1)!);
+    useStore.getState().setPlacements(movePlacement(useStore.getState().placements, initChair.uid, ray2)!);
+    useStore.getState().setPlacements(movePlacement(useStore.getState().placements, initChair.uid, ray3)!);
+    useStore.getState().setPlacements(rotatePlacement(useStore.getState().placements, initChair.uid));
+    useStore.getState().setPlacements(rotatePlacement(useStore.getState().placements, initChair.uid));
+
+    const bedMoveRay = new THREE.Ray(new THREE.Vector3(-1.8, 5, 1.4), new THREE.Vector3(0, -1, 0));
+    useStore.getState().setPlacements(movePlacement(useStore.getState().placements, initBed.uid, bedMoveRay)!);
+    const movedBedPos = useStore.getState().placements.find((p) => p.uid === initBed.uid)!;
+
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initChair.uid)).toBe(false);
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initBed.uid)).toBe(false);
+
+    // 3. Restore ONLY chair -> chair returns to its initial x, z, rot; bed keeps its moved position!
+    const chairRestore = restoreFurnitureToInitial(useStore.getState().placements, initialBaseline, initChair.uid);
+    expect(chairRestore.ok).toBe(true);
+    if (chairRestore.ok) {
+      expect(chairRestore.removed).toBe(false);
+      useStore.getState().setPlacements(chairRestore.placements);
+    }
+    const afterChairRestore = useStore.getState().placements.find((p) => p.uid === initChair.uid)!;
+    expect(afterChairRestore.x).toBeCloseTo(initChair.x, 4);
+    expect(afterChairRestore.z).toBeCloseTo(initChair.z, 4);
+    expect(afterChairRestore.rot).toBeCloseTo(initChair.rot, 4);
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initChair.uid)).toBe(true);
+
+    // Other furniture (bed) is unaffected
+    const bedStillMoved = useStore.getState().placements.find((p) => p.uid === initBed.uid)!;
+    expect(bedStillMoved.x).toBeCloseTo(movedBedPos.x, 4);
+    expect(bedStillMoved.z).toBeCloseTo(movedBedPos.z, 4);
+
+    // 4. Newly placed furniture during decorating mode -> '되돌리기' restores it to unplaced state while keeping ownership
+    const sofaSpot = findFreePlacementSpot(useStore.getState().placements, "sofa")!;
+    useStore.getState().setPlacements([...useStore.getState().placements, sofaSpot]);
+    // Move newly placed sofa around
+    const sofaRay = new THREE.Ray(new THREE.Vector3(1.0, 5, 1.6), new THREE.Vector3(0, -1, 0));
+    useStore.getState().setPlacements(movePlacement(useStore.getState().placements, sofaSpot.uid, sofaRay)!);
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, sofaSpot.uid)).toBe(false);
+
+    const sofaRestore = restoreFurnitureToInitial(useStore.getState().placements, initialBaseline, sofaSpot.uid);
+    expect(sofaRestore.ok).toBe(true);
+    if (sofaRestore.ok) {
+      expect(sofaRestore.removed).toBe(true);
+      useStore.getState().setPlacements(sofaRestore.placements);
+    }
+    expect(useStore.getState().placements.some((p) => p.furnitureId === "sofa")).toBe(false);
+    expect(useStore.getState().owned).toContain("sofa");
+
+    // 5. Conflict at initial spot: place sofa onto bed's initial position [-1.8, -1.5], then try to restore bed
+    const blockingSofa = { uid: "blocking-sofa", furnitureId: "sofa", x: initBed.x, z: initBed.z, rot: 0, y: 0 };
+    useStore.getState().setPlacements([...useStore.getState().placements, blockingSofa]);
+    const blockedBedRestore = restoreFurnitureToInitial(useStore.getState().placements, initialBaseline, initBed.uid);
+    expect(blockedBedRestore.ok).toBe(false);
+    if (!blockedBedRestore.ok) {
+      expect(blockedBedRestore.reason).toBe("conflict");
+    }
+
+    // Remove blocking sofa -> now bed can be restored to its initial spot
+    useStore.getState().setPlacements(removePlacement(useStore.getState().placements, "blocking-sofa"));
+    const unblockedBedRestore = restoreFurnitureToInitial(useStore.getState().placements, initialBaseline, initBed.uid);
+    expect(unblockedBedRestore.ok).toBe(true);
+
+    // 6. Completing decorating mode & re-entering sets the current placements as the new initial baseline
+    initialBaseline = clonePlacements(useStore.getState().placements);
+    expect(isFurnitureAtInitialState(useStore.getState().placements, initialBaseline, initBed.uid)).toBe(true);
+
+    // 7. Floating popup position clamping avoids screen edges, TopBar, and open inventory drawer
+    const normalPos = computeFloatingPopupPosition({
+      x: 500,
+      bottomY: 320,
+      topY: 220,
+      viewportW: 1024,
+      viewportH: 768,
+      invOpen: false,
+    });
+    expect(normalPos.placement).toBe("below");
+    expect(normalPos.top).toBe(330);
+
+    // Near bottom with open inventory drawer -> flips above furniture so it never overlaps the inventory list
+    const nearBottomWithInv = computeFloatingPopupPosition({
+      x: 40, // also near left edge
+      bottomY: 520,
+      topY: 360,
+      viewportW: 1024,
+      viewportH: 768,
+      invOpen: true,
+    });
+    expect(nearBottomWithInv.placement).toBe("above");
+    expect(nearBottomWithInv.left).toBeGreaterThanOrEqual(140);
+    expect(nearBottomWithInv.top).toBeLessThanOrEqual(768 - 344 - 52);
   });
 });
 
