@@ -44,7 +44,10 @@ export function resolveSupabaseConfig(
   rawUrl: string | undefined = import.meta.env.VITE_SUPABASE_URL,
   rawAnonKey: string | undefined = import.meta.env.VITE_SUPABASE_ANON_KEY,
 ): SupabaseEnvConfig | null {
-  const url = (rawUrl ?? "").trim();
+  const url = (rawUrl ?? "")
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, "")
+    .replace(/\/+$/, "");
   const anonKey = (rawAnonKey ?? "").trim();
 
   if (!url || !anonKey) return null;

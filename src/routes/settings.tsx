@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
+import { useAuthSession } from "@/lib/auth/client";
 import { STREAK_REWARDS, furnitureById } from "@/lib/catalog";
 import { useStore, useStreak } from "@/lib/store";
 
@@ -17,6 +18,7 @@ export const Route = createFileRoute("/settings")({
 });
 
 function Settings() {
+  const { user, nickname, loading, signOut } = useAuthSession();
   const pin = useStore((s) => s.pin);
   const setPin = useStore((s) => s.setPin);
   const claimed = useStore((s) => s.claimedStreaks);
@@ -24,11 +26,57 @@ function Settings() {
   const streak = useStreak();
   const [v, setV] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  const [authMsg, setAuthMsg] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const handleLogout = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    const r = await signOut();
+    setAuthBusy(false);
+    if (r.ok) {
+      useStore.setState({ unlocked: false });
+      setAuthMsg("로그아웃되었어요.");
+    } else {
+      setAuthMsg(r.message);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-28">
       <TopBar title="설정" />
       <div className="mx-auto flex max-w-2xl flex-col gap-5">
+        <section className="rounded-3xl bg-card p-6 shadow-soft">
+          <h2 className="font-display text-xl">👤 계정</h2>
+          {loading ? (
+            <p className="mt-2 text-sm text-muted-foreground">로그인 상태를 확인하고 있어요…</p>
+          ) : user ? (
+            <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-sm">
+                <div>이메일: <b>{user.email ?? "-"}</b></div>
+                <div className="mt-0.5 text-muted-foreground">
+                  닉네임: <b>{nickname ?? "미설정"}</b>
+                  {!nickname && (
+                    <Link to="/nickname" className="ml-2 text-xs font-display text-clover underline">
+                      닉네임 설정하기
+                    </Link>
+                  )}
+                </div>
+              </div>
+              <Btn variant="soft" disabled={authBusy} onClick={handleLogout}>로그아웃</Btn>
+            </div>
+          ) : (
+            <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-muted-foreground">현재 로그인되어 있지 않아요.</p>
+              <div className="flex gap-2">
+                <Link to="/login" className="rounded-2xl bg-primary px-5 py-2.5 font-display text-sm text-primary-foreground shadow-pop transition hover:-translate-y-0.5">로그인</Link>
+                <Link to="/signup" className="rounded-2xl border-2 border-border bg-secondary px-5 py-2.5 font-display text-sm text-secondary-foreground transition hover:bg-pink">회원가입</Link>
+              </div>
+            </div>
+          )}
+          {authMsg && <p className="mt-2 text-sm text-clover">{authMsg}</p>}
+        </section>
+
         <section className="rounded-3xl bg-card p-6 shadow-soft">
           <h2 className="font-display text-xl">🔒 2차 비밀번호 (PIN)</h2>
           <p className="mt-1 text-sm text-muted-foreground">설정하면 일기와 개인룸에 들어갈 때 PIN을 물어봐요. (이 기기에만 저장돼요)</p>

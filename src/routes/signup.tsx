@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn } from "@/components/ui-kit";
 import { AuthCard, Field, Notice } from "@/components/auth/AuthCard";
@@ -20,6 +20,7 @@ export const Route = createFileRoute("/signup")({
 });
 
 function Signup() {
+  const nav = useNavigate();
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
@@ -33,10 +34,21 @@ function Signup() {
     setErrors(next);
     if (next.email || next.pw || next.pw2) return;
     setBusy(true);
+    setNotice(null);
     const r = await authClient.signUp(email.trim(), pw);
+    if (!r.ok) {
+      setBusy(false);
+      setNotice(r.message);
+      return;
+    }
+    if (!r.data.needsEmailConfirm) {
+      const currentNick = await authClient.currentNickname();
+      setBusy(false);
+      await nav({ to: currentNick ? "/" : "/nickname", replace: true });
+      return;
+    }
     setBusy(false);
-    // when connected: show "check your email" and continue to /nickname after confirmation
-    setNotice(r.ok ? "인증 메일을 보냈어요. 메일의 링크를 누른 뒤 닉네임을 정해 주세요." : r.message);
+    setNotice("인증 메일을 보냈어요. 메일의 링크를 누른 뒤 닉네임을 정해 주세요.");
   };
 
   return (

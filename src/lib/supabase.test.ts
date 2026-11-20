@@ -40,8 +40,11 @@ describe("Supabase environment & client initialization", () => {
     expect(client).not.toBeNull();
     expect(typeof client?.auth.getSession).toBe("function");
 
-    // Also supports Supabase publishable key format (sb_publishable_*)
-    const pubCfg = resolveSupabaseConfig("https://example.supabase.co", "sb_publishable_abc123");
+    // Also supports Supabase publishable key format (sb_publishable_*) and strips trailing /rest/v1/
+    const pubCfg = resolveSupabaseConfig(
+      "https://example.supabase.co/rest/v1/",
+      "sb_publishable_abc123",
+    );
     expect(pubCfg).toEqual({
       url: "https://example.supabase.co",
       anonKey: "sb_publishable_abc123",

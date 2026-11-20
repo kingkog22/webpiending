@@ -10,26 +10,28 @@
 
 export type ConfirmedPersonalThemeId = "basic" | "spring" | "summer" | "autumn" | "winter";
 
-export interface ProfileRow {
+export type ProfileRow = {
   id: string;
   nickname: string | null;
   created_at: string;
   updated_at: string;
-}
+};
 
-export interface ProfileInsert {
+export type ProfileInsert = {
   id: string;
   nickname?: string | null;
   created_at?: string;
   updated_at?: string;
-}
+};
 
-export interface ProfileUpdate {
+export type ProfileUpdate = {
+  id?: string;
   nickname?: string | null;
+  created_at?: string;
   updated_at?: string;
-}
+};
 
-export interface Database {
+export type Database = {
   public: {
     Tables: {
       profiles: {
@@ -39,15 +41,20 @@ export interface Database {
         Relationships: [];
       };
     };
-    Views: Record<string, never>;
+    Views: {
+      [_ in never]: never;
+    };
     Functions: {
       check_nickname_available: {
         Args: { target_nickname: string };
         Returns: boolean;
       };
     };
-    Enums: Record<string, never>;
-    CompositeTypes: Record<string, never>;
+    Enums: {
+      [_ in never]: never;
+    };
+    CompositeTypes: {
+      [_ in never]: never;
+    };
   };
-}
-
+};

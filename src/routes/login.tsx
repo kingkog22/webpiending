@@ -1,9 +1,10 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn } from "@/components/ui-kit";
 import { AuthCard, Field, Notice } from "@/components/auth/AuthCard";
-import { authClient } from "@/lib/auth/client";
+import { authClient, useAuthSession } from "@/lib/auth/client";
 import { validateEmail } from "@/lib/auth/validation";
+import { useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -20,6 +21,8 @@ export const Route = createFileRoute("/login")({
 });
 
 function Login() {
+  const nav = useNavigate();
+  const { user, nickname, signOut } = useAuthSession();
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [show, setShow] = useState(false);
@@ -33,17 +36,62 @@ function Login() {
     setErrors(next);
     if (next.email || next.pw) return;
     setBusy(true);
+    setNotice(null);
     const r = await authClient.signIn(email.trim(), pw);
+    if (!r.ok) {
+      setBusy(false);
+      setNotice(r.message);
+      return;
+    }
+    const currentNick = await authClient.currentNickname();
     setBusy(false);
-    setNotice(r.ok ? null : r.message);
+    await nav({ to: currentNick ? "/" : "/nickname", replace: true });
   };
+
   const google = async () => {
     const r = await authClient.signInWithGoogle();
     setNotice(r.ok ? null : r.message);
   };
 
+  const handleSignOut = async () => {
+    setBusy(true);
+    const r = await signOut();
+    setBusy(false);
+    if (r.ok) {
+      useStore.setState({ unlocked: false });
+      setNotice("로그아웃되었어요.");
+    } else {
+      setNotice(r.message);
+    }
+  };
+
   return (
     <AuthCard title="로그인" subtitle="다시 만나서 반가워요!">
+      {user && (
+        <div className="mb-4 flex flex-col gap-2 rounded-2xl bg-mint/60 p-4 text-sm">
+          <div>
+            현재 <b>{nickname ?? user.email ?? "회원"}</b> 계정으로 로그인되어 있어요.
+          </div>
+          <div className="flex gap-2">
+            <Btn
+              type="button"
+              className="flex-1 !py-2 text-sm"
+              onClick={() => nav({ to: nickname ? "/" : "/nickname" })}
+            >
+              {nickname ? "처음으로 가기" : "닉네임 설정하기"}
+            </Btn>
+            <Btn
+              type="button"
+              variant="soft"
+              className="!py-2 text-sm"
+              disabled={busy}
+              onClick={handleSignOut}
+            >
+              로그아웃
+            </Btn>
+          </div>
+        </div>
+      )}
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label="이메일" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" error={errors.email} />
         <Field label="비밀번호" type={show ? "text" : "password"} autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} error={errors.pw}

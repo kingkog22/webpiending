@@ -176,3 +176,6 @@ ALTER FUNCTION public.check_nickname_available(text) OWNER TO postgres;
 -- Restrict RPC execution to authenticated users only
 REVOKE ALL ON FUNCTION public.check_nickname_available(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.check_nickname_available(text) TO authenticated;
+
+-- 6. Reload PostgREST schema cache immediately so the RPC endpoint is available right away
+NOTIFY pgrst, 'reload schema';
