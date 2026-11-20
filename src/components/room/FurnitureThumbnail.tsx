@@ -1,9 +1,24 @@
 import { ClientOnly } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import type { ThemeId } from "@/lib/catalog";
 
 const FurnitureThumbnailBaker = lazy(() => import("./FurnitureThumbnailBaker"));
 
-/** Shared in-memory cache of rendered 3D furniture thumbnail data URLs (furnitureId -> PNG dataUrl). */
+/** Builds a theme-scoped cache key so thumbnails from different themes never collide. */
+export function thumbnailCacheKey(furnitureId: string, themeId: ThemeId = "basic"): string {
+  return `${themeId}:${furnitureId}`;
+}
+
+export function parseThumbnailCacheKey(key: string): { themeId: ThemeId; furnitureId: string } {
+  const sep = key.indexOf(":");
+  if (sep === -1) return { themeId: "basic", furnitureId: key };
+  return {
+    themeId: key.slice(0, sep) as ThemeId,
+    furnitureId: key.slice(sep + 1),
+  };
+}
+
+/** Shared in-memory cache of rendered 3D furniture thumbnail data URLs (`themeId:furnitureId` -> PNG dataUrl). */
 const thumbnailCache = new Map<string, string>();
 const pendingQueue: string[] = [];
 const pendingSet = new Set<string>();
@@ -28,22 +43,22 @@ function subscribe(listener: () => void) {
   };
 }
 
-function enqueueThumbnail(furnitureId: string) {
-  if (thumbnailCache.has(furnitureId) || pendingSet.has(furnitureId)) return;
-  pendingSet.add(furnitureId);
-  pendingQueue.push(furnitureId);
+function enqueueThumbnail(cacheKey: string) {
+  if (thumbnailCache.has(cacheKey) || pendingSet.has(cacheKey)) return;
+  pendingSet.add(cacheKey);
+  pendingQueue.push(cacheKey);
   notifyListeners();
 }
 
-function completeThumbnail(furnitureId: string, dataUrl: string) {
-  thumbnailCache.set(furnitureId, dataUrl);
-  pendingSet.delete(furnitureId);
-  const idx = pendingQueue.indexOf(furnitureId);
+function completeThumbnail(cacheKey: string, dataUrl: string) {
+  thumbnailCache.set(cacheKey, dataUrl);
+  pendingSet.delete(cacheKey);
+  const idx = pendingQueue.indexOf(cacheKey);
   if (idx !== -1) pendingQueue.splice(idx, 1);
   notifyListeners();
 }
 
-function getNextPendingId(): string | null {
+function getNextPendingKey(): string | null {
   return pendingQueue[0] ?? null;
 }
 
@@ -52,13 +67,19 @@ function getNextPendingId(): string | null {
  * then unmounts completely so 0 WebGL contexts remain active on the shop page.
  */
 export function FurnitureThumbnailQueueHost() {
-  const nextId = useSyncExternalStore(subscribe, getNextPendingId, () => null);
-  if (!nextId) return null;
+  const nextKey = useSyncExternalStore(subscribe, getNextPendingKey, () => null);
+  if (!nextKey) return null;
+  const { themeId, furnitureId } = parseThumbnailCacheKey(nextKey);
 
   return (
     <ClientOnly fallback={null}>
       <Suspense fallback={null}>
-        <FurnitureThumbnailBaker targetId={nextId} onCapture={completeThumbnail} />
+        <FurnitureThumbnailBaker
+          targetKey={nextKey}
+          furnitureId={furnitureId}
+          themeId={themeId}
+          onCapture={completeThumbnail}
+        />
       </Suspense>
     </ClientOnly>
   );
@@ -70,27 +91,31 @@ export function FurnitureThumbnailQueueHost() {
  */
 export function FurnitureThumbnail({
   furnitureId,
+  themeId = "basic",
   name,
   emoji,
   size = "md",
 }: {
   furnitureId: string;
+  themeId?: ThemeId | undefined;
   name: string;
   emoji: string;
   size?: "sm" | "md" | undefined;
 }) {
+  const cacheKey = thumbnailCacheKey(furnitureId, themeId);
   const cachedUrl = useSyncExternalStore(
     subscribe,
-    () => thumbnailCache.get(furnitureId) ?? null,
+    () => thumbnailCache.get(cacheKey) ?? null,
     () => null,
   );
-  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgLoadedKey, setImgLoadedKey] = useState<string | null>(null);
+  const imgLoaded = imgLoadedKey === cacheKey;
 
   useEffect(() => {
-    if (!thumbnailCache.has(furnitureId)) {
-      enqueueThumbnail(furnitureId);
+    if (!thumbnailCache.has(cacheKey)) {
+      enqueueThumbnail(cacheKey);
     }
-  }, [furnitureId]);
+  }, [cacheKey]);
 
   const sizeClass = size === "sm" ? "h-14 w-14" : "h-20 w-20";
   const emojiClass = size === "sm" ? "text-2xl" : "text-3xl";
@@ -104,9 +129,10 @@ export function FurnitureThumbnail({
     >
       {cachedUrl ? (
         <img
+          key={cacheKey}
           src={cachedUrl}
           alt={name}
-          onLoad={() => setImgLoaded(true)}
+          onLoad={() => setImgLoadedKey(cacheKey)}
           className={`h-full w-full select-none object-contain p-1 transition-opacity duration-200 ${
             imgLoaded ? "opacity-100" : "opacity-90"
           }`}

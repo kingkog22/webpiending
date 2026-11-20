@@ -126,12 +126,28 @@ export interface ThemeDef {
   wall2: string;
   floor: string;
   bg: string;
+  /** false = design unfinished: hidden from purchase/apply for general users (dev preview only). */
+  released?: boolean | undefined;
 }
 
-/** Currently available themes for purchase & application in the personal room (seasonal themes will be added in the next stage). */
-export const THEMES: ThemeDef[] = [
-  { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3" },
+/** All 5 personal-room themes. Unfinished seasons are `released: false` until their design stage ships. */
+export const PERSONAL_THEME_CATALOG: ThemeDef[] = [
+  { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: true },
+  { id: "spring", name: "봄", emoji: "🌸", ticketCost: 1, wall: "#FFF3E1", wall2: "#FAE3E7", floor: "#EBDCC2", bg: "#FBE3E9", released: false },
+  { id: "summer", name: "여름", emoji: "🌊", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
+  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
+  { id: "winter", name: "겨울", emoji: "❄️", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
 ];
+
+/** Themes general users can purchase & apply (released only). */
+export const THEMES: ThemeDef[] = PERSONAL_THEME_CATALOG.filter((t) => t.released !== false);
+
+/** Dev-only: any registered personal theme (including unreleased seasons) can be previewed for design review. */
+export const isPreviewablePersonalTheme = (id: string | undefined | null): id is ThemeId =>
+  !!id && PERSONAL_THEME_CATALOG.some((t) => t.id === id);
+
+export const previewThemeById = (id: ThemeId | string): ThemeDef =>
+  PERSONAL_THEME_CATALOG.find((t) => t.id === id) ?? LEGACY_THEMES.find((t) => t.id === id) ?? PERSONAL_THEME_CATALOG[0]!;
 
 /** Legacy themes removed from new purchase/application, preserved only so past diary room snapshots render with their original look. */
 export const LEGACY_THEMES: ThemeDef[] = [

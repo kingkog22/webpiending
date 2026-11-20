@@ -3,8 +3,38 @@ import { useState } from "react";
 import { FurniturePreviewModal } from "@/components/room/FurniturePreviewModal";
 import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/room/FurnitureThumbnail";
 import { TopBar } from "@/components/ui-kit";
-import { furnitureById, PERSONAL_SHOP_FURNITURE } from "@/lib/catalog";
+import {
+  furnitureById,
+  PERSONAL_SHOP_FURNITURE,
+  PERSONAL_THEME_CATALOG,
+  THEMES,
+  type ThemeDef,
+  type ThemeId,
+} from "@/lib/catalog";
 import { useStore } from "@/lib/store";
+
+/** Dev-only: allows inspecting unreleased seasonal themes in the shop without exposing them to general users. */
+const DEV_PREVIEW_ENABLED = import.meta.env.DEV;
+
+export function getShopThemeTabs(isDev: boolean): ThemeDef[] {
+  return isDev ? PERSONAL_THEME_CATALOG : THEMES;
+}
+
+export function isShopThemeOwned(themeId: ThemeId, ownedThemes: ThemeId[]): boolean {
+  return themeId === "basic" || ownedThemes.includes(themeId);
+}
+
+/** Pure clover-shortage calculation used by all shop purchase entry points (cards + 3D preview modal). */
+export function computeCloverShortage(required: number, ownedClovers: number): {
+  required: number;
+  owned: number;
+  shortage: number;
+  isShort: boolean;
+} {
+  const safeOwned = Math.max(0, ownedClovers);
+  const shortage = Math.max(0, required - safeOwned);
+  return { required, owned: safeOwned, shortage, isShort: shortage > 0 };
+}
 
 export const Route = createFileRoute("/shop")({
   head: () => ({
@@ -29,13 +59,21 @@ const FILTERS: { id: PriceFilter; label: string }[] = [
 function Shop() {
   const nav = useNavigate();
   const owned = useStore((s) => s.owned);
+  const ownedThemes = useStore((s) => s.ownedThemes);
   const placements = useStore((s) => s.placements);
   const clovers = useStore((s) => s.clovers);
   const buy = useStore((s) => s.buy);
   const requestInstallFurniture = useStore((s) => s.requestInstallFurniture);
+  // Local shop theme selection only — completely separate from the personal room's active theme.
+  const [selectedTheme, setSelectedTheme] = useState<ThemeId>("basic");
   const [filter, setFilter] = useState<PriceFilter>("all");
   const [msg, setMsg] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [shortageInfo, setShortageInfo] = useState<{ required: number; owned: number; shortage: number } | null>(null);
+
+  const themeTabs = getShopThemeTabs(DEV_PREVIEW_ENABLED);
+  const activeTab = themeTabs.find((t) => t.id === selectedTheme) ?? themeTabs[0]!;
+  const themeOwned = isShopThemeOwned(activeTab.id, ownedThemes);
 
   const placedIds = new Set(placements.map((p) => p.furnitureId));
   const items = filter === "all" ? PERSONAL_SHOP_FURNITURE : PERSONAL_SHOP_FURNITURE.filter((f) => f.price === filter);
@@ -43,13 +81,23 @@ function Shop() {
 
   const handleBuy = (id: string) => {
     const def = furnitureById(id);
-    if (!def) return;
+    if (!def || owned.includes(id)) return;
+    const check = computeCloverShortage(def.price, clovers);
+    if (check.isShort) {
+      setShortageInfo({ required: check.required, owned: check.owned, shortage: check.shortage });
+      return;
+    }
     if (buy(id)) {
-      setMsg(`${def.name} 구매 완료! '설치하기'를 눌러 방에 바로 배치해 보세요 🎉`);
+      setMsg(
+        themeOwned
+          ? `${def.name} 구매 완료! '설치하기'를 눌러 방에 바로 배치해 보세요 🎉`
+          : `${def.name} 구매 완료! 기본룸에서 바로 설치할 수 있으며, ${activeTab.name} 테마 해금 시 추가 비용 없이 사용할 수 있어요 🎉`,
+      );
     }
   };
 
   const handleInstall = (id: string) => {
+    if (!themeOwned) return;
     if (requestInstallFurniture(id)) {
       setPreviewId(null);
       nav({ to: "/personal-room" });
@@ -61,6 +109,43 @@ function Shop() {
       <TopBar title="가구 상점" />
       <FurnitureThumbnailQueueHost />
       <div className="mx-auto max-w-4xl">
+        {/* Theme preview tabs (above price filters) */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="-mx-6 flex gap-2 overflow-x-auto px-6 pb-1 md:mx-0 md:overflow-visible md:px-0 md:pb-0">
+            {themeTabs.map((t) => {
+              const unlocked = isShopThemeOwned(t.id, ownedThemes);
+              const isSelected = activeTab.id === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedTheme(t.id)}
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-sm font-display transition ${
+                    isSelected
+                      ? "bg-primary text-primary-foreground shadow-soft"
+                      : "bg-card text-foreground shadow-soft hover:bg-pink"
+                  }`}
+                >
+                  <span>
+                    {t.emoji} {t.name}
+                  </span>
+                  {!unlocked && (
+                    <span aria-label="미보유 테마" className="text-xs opacity-85">
+                      🔒
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {!themeOwned && (
+            <span className="rounded-full bg-butter/70 px-3 py-1.5 text-xs text-foreground shadow-soft">
+              🔒 {activeTab.name} 테마 미리보기 · 해금 후 적용 가능
+            </span>
+          )}
+        </div>
+
+        {/* Price filters & summary */}
         <div className="mb-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div className="-mx-6 flex gap-2 overflow-x-auto px-6 pb-1 md:mx-0 md:overflow-visible md:px-0 md:pb-0">
             {FILTERS.map((t) => (
@@ -101,12 +186,34 @@ function Shop() {
                     setPreviewId(f.id);
                   }
                 }}
-                className="group flex cursor-pointer flex-col items-center gap-2 rounded-3xl bg-card p-4 shadow-soft transition hover:-translate-y-0.5 hover:ring-2 hover:ring-primary/30 md:p-5"
+                className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-3xl bg-card p-4 shadow-soft transition hover:-translate-y-0.5 hover:ring-2 hover:ring-primary/30 md:p-5"
               >
-                <div className="transition-transform duration-200 group-hover:scale-105">
-                  <FurnitureThumbnail furnitureId={f.id} name={f.name} emoji={f.emoji} />
+                {/* Thumbnail with unobtrusive top-right lock icon when viewing an unowned theme */}
+                <div className="relative transition-transform duration-200 group-hover:scale-105">
+                  <FurnitureThumbnail
+                    furnitureId={f.id}
+                    themeId={activeTab.id}
+                    name={f.name}
+                    emoji={f.emoji}
+                  />
+                  {!themeOwned && (
+                    <span
+                      title={`${activeTab.name} 테마 미보유`}
+                      aria-label={`${activeTab.name} 테마 미보유`}
+                      className="pointer-events-none absolute -right-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full border border-border bg-card/95 text-xs shadow-sm"
+                    >
+                      🔒
+                    </span>
+                  )}
                 </div>
-                <div className="break-keep text-center font-display text-base md:text-lg">{f.name}</div>
+                <div className="flex items-center gap-1.5">
+                  <div className="break-keep text-center font-display text-base md:text-lg">{f.name}</div>
+                  {!has && (
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                      미보유
+                    </span>
+                  )}
+                </div>
                 <div className="text-[11px] text-muted-foreground">
                   {f.kind === "cushion"
                     ? "침대·소파 전용 배치"
@@ -117,7 +224,16 @@ function Shop() {
                         : "바닥 배치"}
                 </div>
                 {has ? (
-                  isPlaced ? (
+                  !themeOwned ? (
+                    <button
+                      type="button"
+                      disabled
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-auto w-full whitespace-nowrap rounded-2xl bg-muted py-2 text-xs text-muted-foreground"
+                    >
+                      🔒 테마 해금 후 사용
+                    </button>
+                  ) : isPlaced ? (
                     <button
                       type="button"
                       disabled
@@ -141,12 +257,11 @@ function Shop() {
                 ) : (
                   <button
                     type="button"
-                    disabled={clovers < f.price}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleBuy(f.id);
                     }}
-                    className="mt-auto w-full whitespace-nowrap rounded-2xl bg-primary py-2 text-sm text-primary-foreground disabled:bg-muted disabled:text-muted-foreground"
+                    className="mt-auto w-full whitespace-nowrap rounded-2xl bg-primary py-2 font-display text-sm text-primary-foreground transition hover:opacity-95"
                   >
                     🍀 {f.price}
                   </button>
@@ -161,12 +276,61 @@ function Shop() {
         open={previewId !== null}
         onClose={() => setPreviewId(null)}
         furnitureId={previewId}
+        themeId={activeTab.id}
+        themeOwned={themeOwned}
         owned={previewId ? owned.includes(previewId) : false}
         placed={previewId ? placedIds.has(previewId) : false}
         clovers={clovers}
         onBuy={handleBuy}
         onInstall={handleInstall}
       />
+
+      {/* Service-native Clover Shortage Popup (sits above 3D preview modal without closing it) */}
+      {shortageInfo && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-sm"
+          onClick={() => setShortageInfo(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clover-shortage-title"
+            className="flex w-full max-w-sm flex-col items-center rounded-3xl border border-border bg-cream p-6 text-center shadow-soft animate-pop"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex h-14 w-14 items-center justify-center rounded-full bg-card text-3xl shadow-soft">
+              🍀
+            </div>
+            <h3 id="clover-shortage-title" className="font-display text-xl text-foreground">
+              클로버가 부족해요!
+            </h3>
+            <p className="mt-1.5 text-sm text-muted-foreground">
+              가구를 구매하기 위한 클로버가 부족해요.
+            </p>
+            <div className="mt-4 w-full space-y-2 rounded-2xl bg-card p-4 text-sm shadow-soft">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">필요한 클로버</span>
+                <span className="font-display text-foreground">{shortageInfo.required}개</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">보유 클로버</span>
+                <span className="font-display text-foreground">{shortageInfo.owned}개</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-border pt-2">
+                <span className="text-muted-foreground">부족한 클로버</span>
+                <span className="font-display text-rose-500">{shortageInfo.shortage}개</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShortageInfo(null)}
+              className="mt-5 w-full rounded-2xl bg-primary py-3 font-display text-sm text-primary-foreground transition hover:opacity-95"
+            >
+              확인
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

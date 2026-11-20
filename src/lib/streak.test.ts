@@ -849,3 +849,246 @@ describe("stage 1 theme cleanup — active vs legacy themes, purchase block, sna
   });
 });
 
+
+import {
+  PERSONAL_THEME_CATALOG, isPreviewablePersonalTheme, previewThemeById,
+} from "./catalog";
+import {
+  PERSONAL_THEME_SYSTEM, BASIC_FURNITURE_TOKENS, getThemeBackdrop, getThemeDesignSpec,
+  getThemeFurnitureTokens, getThemeRoomShell, getFurnitureSeasonalVariant,
+} from "@/components/room/themeSystem";
+
+describe("stage 4-2 seasonal common theme system", () => {
+  it("registers 5 personal themes with ticket prices; only basic is released", () => {
+    expect(PERSONAL_THEME_CATALOG.map((t) => [t.id, t.ticketCost])).toEqual([
+      ["basic", 0], ["spring", 1], ["summer", 1], ["autumn", 1], ["winter", 1],
+    ]);
+    expect(THEMES.map((t) => t.id)).toEqual(["basic"]);
+    for (const id of ["spring", "summer", "autumn", "winter"]) {
+      expect(isAvailableTheme(id)).toBe(false);
+      expect(isPreviewablePersonalTheme(id)).toBe(true);
+      expect(previewThemeById(id).id).toBe(id);
+    }
+    expect(previewThemeById("spring").name).toBe("봄");
+    expect(previewThemeById("summer").name).toBe("여름");
+    expect(previewThemeById("autumn").name).toBe("가을");
+    expect(previewThemeById("winter").name).toBe("겨울");
+    expect(isPreviewablePersonalTheme("witch")).toBe(false);
+  });
+
+  it("blocks unreleased seasons for users without spending tickets", () => {
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 5 });
+    expect(useStore.getState().changeTheme("spring")).toBe(false);
+    expect(useStore.getState().tickets).toBe(5);
+  });
+
+  it("theme design system resolves all 5 themes, falls back to basic, and basic tokens match the starter palette", () => {
+    for (const id of Object.keys(PERSONAL_THEME_SYSTEM)) {
+      expect(getThemeDesignSpec(id).id).toBe(id);
+      expect(getThemeRoomShell(id).wall).toBeTruthy();
+      expect(getThemeBackdrop(id).sky).toHaveLength(2);
+    }
+    expect(getThemeDesignSpec("witch").id).toBe("basic");
+    expect(getThemeDesignSpec(undefined).id).toBe("basic");
+    expect(getThemeFurnitureTokens("basic")).toBe(BASIC_FURNITURE_TOKENS);
+    for (const [k, v] of Object.entries(STARTER_PALETTE)) {
+      expect((BASIC_FURNITURE_TOKENS as unknown as Record<string, unknown>)[k]).toBe(v);
+    }
+    expect(getFurnitureSeasonalVariant("sofa", "basic").hasCustomOrnament).toBe(false);
+  });
+
+  it("basic room color selection keeps the theme id as basic", () => {
+    const theme = themeById("basic");
+    for (const rc of ROOM_COLORS) {
+      const colors = { ...theme, wall: rc.wall, wall2: rc.wall2, floor: rc.floor, roomColorId: rc.id, id: theme.id };
+      expect(colors.id).toBe("basic");
+      expect(colors.wall).toBe(rc.wall);
+      expect(colors.roomColorId).toBe(rc.id);
+    }
+  });
+});
+
+import { SPRING_PALETTE } from "@/components/room/themeSystem";
+
+describe("stage 5-1 spring theme space & backdrop", () => {
+  it("spring shell uses the spring palette, blossom wall, bright ivory plank floor and warm light", () => {
+    const sh = getThemeRoomShell("spring");
+    expect(sh.wall).toBe(SPRING_PALETTE.cream);
+    expect(sh.wallPattern).toBe("blossom");
+    expect(sh.floorPattern).toBe("plank");
+    expect(sh.dark).toBe(false);
+    expect(sh.door?.panel).toBe(SPRING_PALETTE.sakura);
+    expect(sh.door?.knob).toBe(SPRING_PALETTE.butter);
+    expect(sh.clock?.body).toBe(SPRING_PALETTE.sakura);
+    expect(sh.ambientColor).toBeTruthy();
+  });
+
+  it("spring backdrop has pastel sky, fog, sun, and a bounded petal layer with a sparse particle budget", () => {
+    const bd = getThemeBackdrop("spring");
+    expect(bd.sky).toEqual(["#F7CCDA", "#FFF3E1"]);
+    expect(bd.fog).toBeTruthy();
+    expect(bd.sun).toBeTruthy();
+    const petals = bd.layers.filter((l) => l.mode === "petal");
+    expect(petals).toHaveLength(1);
+    const total = bd.layers.reduce((n, l) => n + l.count, 0);
+    expect(total).toBeLessThanOrEqual(100);
+  });
+
+  it("does not change basic or other seasons, stays unreleased, and keeps furniture tokens identical", () => {
+    const basic = getThemeRoomShell("basic");
+    expect(basic.wallPattern).toBe("plain"); // basic: no wall motif at all
+    expect(basic.door).toBeUndefined();
+    expect(getThemeBackdrop("basic").layers.some((l) => l.mode === "petal")).toBe(false);
+    for (const id of ["summer", "autumn", "winter"]) {
+      expect(getThemeRoomShell(id).wallPattern).toBeUndefined();
+      expect(getThemeBackdrop(id).layers.some((l) => l.mode === "petal")).toBe(false);
+    }
+    expect(isAvailableTheme("spring")).toBe(false);
+    expect(getThemeFurnitureTokens("spring")).toEqual(BASIC_FURNITURE_TOKENS);
+  });
+});
+
+describe("stage 5-2 & 5-3 spring furniture (all 19 personal furniture pieces)", () => {
+  it("registers spring-only renderers for all 19 personal furniture pieces without affecting other themes", () => {
+    const expectedIds = PERSONAL_FURNITURE.map((f) => f.id).sort();
+    expect(expectedIds).toHaveLength(19);
+    expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
+
+    for (const id of ["basic", "summer", "autumn", "winter"]) {
+      expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
+      for (const f of expectedIds) {
+        expect(getFurnitureSeasonalVariant(f, id).hasCustomOrnament).toBe(false);
+      }
+    }
+    for (const f of expectedIds) {
+      expect(getFurnitureSeasonalVariant(f, "spring").hasCustomOrnament).toBe(true);
+    }
+  });
+
+  it("keeps catalog data (ids, prices, footprints, surfaces, snapTargets) of all 19 personal pieces unchanged", () => {
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+    expect(furnitureById("bed")).toMatchObject({ price: 0, footprint: [1.6, 2.4], surface: { height: 0.63 } });
+    expect(furnitureById("desk")).toMatchObject({ price: 0, footprint: [2, 1], surface: { height: 0.87 } });
+    expect(furnitureById("chair")).toMatchObject({ price: 0, footprint: [0.6, 0.6] });
+    expect(furnitureById("sofa")).toMatchObject({ price: 50, footprint: [2, 0.9] });
+    expect(furnitureById("roundtable")).toMatchObject({ price: 50, footprint: [1.1, 1.1], surface: { height: 0.68 } });
+    expect(furnitureById("sidetable")).toMatchObject({ price: 50, footprint: [0.7, 0.7], surface: { height: 0.58 } });
+    expect(furnitureById("bookshelf")).toMatchObject({ price: 100, footprint: [1.4, 0.6], surface: { height: 1.8 } });
+    expect(furnitureById("wardrobe")).toMatchObject({ price: 100, footprint: [1.4, 0.8] });
+    expect(furnitureById("dresser")).toMatchObject({ price: 100, footprint: [1.2, 0.65], surface: { height: 0.92 } });
+    expect(furnitureById("lamp")).toMatchObject({ price: 50, footprint: [0.45, 0.45], kind: "top" });
+    expect(furnitureById("rug")).toMatchObject({ price: 50, footprint: [2.0, 1.6], kind: "flat" });
+    expect(furnitureById("plant")).toMatchObject({ price: 50, footprint: [0.6, 0.6], kind: "top" });
+    expect(furnitureById("partition")).toMatchObject({ price: 100, footprint: [1.5, 0.25] });
+    expect(furnitureById("frame")).toMatchObject({ price: 50, footprint: [0.5, 0.35], kind: "top" });
+    expect(furnitureById("fullmirror")).toMatchObject({ price: 100, footprint: [0.75, 0.45] });
+    expect(furnitureById("vanity")).toMatchObject({ price: 180, footprint: [1.3, 0.7], surface: { height: 0.78 } });
+    expect(furnitureById("indoortree")).toMatchObject({ price: 180, footprint: [1.1, 1.1] });
+    expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
+    expect(furnitureById("cushion")).toMatchObject({ price: 50, footprint: [0.42, 0.42], kind: "cushion", snapTargets: ["bed", "sofa"] });
+    expect(isAvailableTheme("spring")).toBe(false);
+  });
+});
+
+import { thumbnailCacheKey, parseThumbnailCacheKey } from "@/components/room/FurnitureThumbnail";
+import { getShopPreviewNotice } from "@/components/room/FurniturePreviewModal";
+import { getShopThemeTabs, isShopThemeOwned } from "@/routes/shop";
+
+describe("stage 5-3 extra: shop theme preview & theme-scoped thumbnails", () => {
+  it("scopes thumbnail cache keys by themeId so different themes never mix", () => {
+    const basicKey = thumbnailCacheKey("sofa", "basic");
+    const springKey = thumbnailCacheKey("sofa", "spring");
+    expect(basicKey).toBe("basic:sofa");
+    expect(springKey).toBe("spring:sofa");
+    expect(basicKey).not.toBe(springKey);
+    expect(parseThumbnailCacheKey(springKey)).toEqual({ themeId: "spring", furnitureId: "sofa" });
+    expect(parseThumbnailCacheKey("sofa")).toEqual({ themeId: "basic", furnitureId: "sofa" });
+  });
+
+  it("exposes all 5 themes only in dev mode and only released themes to general users", () => {
+    expect(getShopThemeTabs(true).map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
+    expect(getShopThemeTabs(false).map((t) => t.id)).toEqual(["basic"]);
+    expect(isShopThemeOwned("basic", ["basic"])).toBe(true);
+    expect(isShopThemeOwned("spring", ["basic"])).toBe(false);
+    expect(isShopThemeOwned("spring", ["basic", "spring"])).toBe(true);
+  });
+
+  it("produces distinct preview notices for all theme/furniture ownership states", () => {
+    const lockedOwned = getShopPreviewNotice({ themeName: "봄", themeOwned: false, furnitureOwned: true, placed: false });
+    expect(lockedOwned.tone).toBe("locked");
+    expect(lockedOwned.text).toContain("이미 보유한 가구");
+
+    const lockedUnowned = getShopPreviewNotice({ themeName: "봄", themeOwned: false, furnitureOwned: false, placed: false });
+    expect(lockedUnowned.tone).toBe("locked");
+    expect(lockedUnowned.text).toContain("미리보기 전용");
+
+    const unlockedPlaced = getShopPreviewNotice({ themeName: "기본", themeOwned: true, furnitureOwned: true, placed: true });
+    expect(unlockedPlaced.tone).toBe("info");
+    expect(unlockedPlaced.text).toContain("배치된 가구");
+
+    const unlockedUnowned = getShopPreviewNotice({ themeName: "기본", themeOwned: true, furnitureOwned: false, placed: false });
+    expect(unlockedUnowned.tone).toBe("info");
+    expect(unlockedUnowned.text).toContain("클로버로 구매");
+  });
+
+  it("keeps starter 3 furniture out of shop and preserves shared furniture ownership without altering theme", () => {
+    const shopIds = PERSONAL_SHOP_FURNITURE.map((f) => f.id);
+    expect(shopIds).toHaveLength(16);
+    expect(shopIds).not.toContain("bed");
+    expect(shopIds).not.toContain("desk");
+    expect(shopIds).not.toContain("chair");
+
+    useStore.getState().resetDemo();
+    useStore.setState({ clovers: 200 });
+    expect(useStore.getState().buy("sofa")).toBe(true);
+    expect(useStore.getState().owned).toContain("sofa");
+    expect(useStore.getState().clovers).toBe(150);
+    expect(useStore.getState().theme).toBe("basic");
+    expect(useStore.getState().ownedThemes).toEqual(["basic"]);
+  });
+});
+
+import { computeCloverShortage } from "@/routes/shop";
+
+describe("stage 5-3-2 spring furniture refinements & clover shortage guidance", () => {
+  it("computes required, owned, and shortage clovers dynamically", () => {
+    expect(computeCloverShortage(180, 104)).toEqual({
+      required: 180,
+      owned: 104,
+      shortage: 76,
+      isShort: true,
+    });
+    expect(computeCloverShortage(50, 50)).toEqual({
+      required: 50,
+      owned: 50,
+      shortage: 0,
+      isShort: false,
+    });
+    expect(computeCloverShortage(50, 120)).toEqual({
+      required: 50,
+      owned: 120,
+      shortage: 0,
+      isShort: false,
+    });
+  });
+
+  it("blocks purchase without deducting clovers or mutating ownership when clovers are insufficient, and prevents duplicate purchase", () => {
+    useStore.getState().resetDemo();
+    useStore.setState({ clovers: 104 });
+
+    // Insufficient clovers for 180-clover vanity
+    expect(useStore.getState().buy("vanity")).toBe(false);
+    expect(useStore.getState().clovers).toBe(104);
+    expect(useStore.getState().owned).not.toContain("vanity");
+
+    // Sufficient clovers for 50-clover sofa
+    expect(useStore.getState().buy("sofa")).toBe(true);
+    expect(useStore.getState().clovers).toBe(54);
+    expect(useStore.getState().owned).toContain("sofa");
+
+    // Duplicate purchase of already-owned sofa is blocked
+    expect(useStore.getState().buy("sofa")).toBe(false);
+    expect(useStore.getState().clovers).toBe(54);
+  });
+});

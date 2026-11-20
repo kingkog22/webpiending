@@ -1,22 +1,27 @@
 import { Canvas, useFrame } from "@react-three/fiber";
 import { useRef } from "react";
 import * as THREE from "three";
+import type { ThemeId } from "@/lib/catalog";
 import { computeAutoFitCamera, measureFurnitureBoundingBox } from "./FurniturePreview";
 import { FurnitureModel, STARTER_PALETTE } from "./Models";
 
 function SnapshotStage({
+  targetKey,
   furnitureId,
+  themeId,
   onCapture,
 }: {
+  targetKey: string;
   furnitureId: string;
-  onCapture: (id: string, dataUrl: string) => void;
+  themeId: ThemeId;
+  onCapture: (key: string, dataUrl: string) => void;
 }) {
   const modelGroupRef = useRef<THREE.Group>(null);
   const pedestalRef = useRef<THREE.Mesh>(null);
-  const capturedIdRef = useRef<string | null>(null);
+  const capturedKeyRef = useRef<string | null>(null);
 
   useFrame(({ gl, scene, camera }) => {
-    if (capturedIdRef.current === furnitureId) return;
+    if (capturedKeyRef.current === targetKey) return;
     const group = modelGroupRef.current;
     if (!group || group.children.length === 0) return;
 
@@ -59,8 +64,8 @@ function SnapshotStage({
 
     gl.render(scene, camera);
     const dataUrl = gl.domElement.toDataURL("image/png");
-    capturedIdRef.current = furnitureId;
-    onCapture(furnitureId, dataUrl);
+    capturedKeyRef.current = targetKey;
+    onCapture(targetKey, dataUrl);
   });
 
   return (
@@ -76,8 +81,8 @@ function SnapshotStage({
         <meshStandardMaterial color={STARTER_PALETTE.cream} roughness={0.92} />
       </mesh>
 
-      <group key={furnitureId} ref={modelGroupRef}>
-        <FurnitureModel id={furnitureId} themeId="basic" />
+      <group key={targetKey} ref={modelGroupRef}>
+        <FurnitureModel id={furnitureId} themeId={themeId} />
       </group>
     </>
   );
@@ -85,15 +90,19 @@ function SnapshotStage({
 
 /**
  * Single shared offscreen 3D snapshot canvas.
- * Renders one FurnitureModel at a time into a cached PNG data URL and unmounts once all thumbnails are baked,
+ * Renders one FurnitureModel (for a given themeId) at a time into a cached PNG data URL and unmounts once all thumbnails are baked,
  * avoiding 16 simultaneous real-time WebGL canvases.
  */
 export default function FurnitureThumbnailBaker({
-  targetId,
+  targetKey,
+  furnitureId,
+  themeId,
   onCapture,
 }: {
-  targetId: string;
-  onCapture: (id: string, dataUrl: string) => void;
+  targetKey: string;
+  furnitureId: string;
+  themeId: ThemeId;
+  onCapture: (key: string, dataUrl: string) => void;
 }) {
   return (
     <div
@@ -105,7 +114,12 @@ export default function FurnitureThumbnailBaker({
         camera={{ position: [1.5, 1.2, 2.0], fov: 34 }}
         dpr={2}
       >
-        <SnapshotStage furnitureId={targetId} onCapture={onCapture} />
+        <SnapshotStage
+          targetKey={targetKey}
+          furnitureId={furnitureId}
+          themeId={themeId}
+          onCapture={onCapture}
+        />
       </Canvas>
     </div>
   );

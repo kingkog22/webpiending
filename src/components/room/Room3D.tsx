@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
 import { ThemeBackdrop } from "./ThemeBackdrop";
+import { getThemeRoomShell, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 import {
   arePlacementsEqual,
   clonePlacements,
@@ -25,6 +26,8 @@ export interface RoomColors {
   wall: string;
   wall2: string;
   floor: string;
+  /** basic-room wall/floor color preset id (kept separate from the theme id) */
+  roomColorId?: string | undefined;
 }
 
 /** Room shell palettes. basic/witch are source B's PALETTE values; princess/christmas follow the same system. */
@@ -37,19 +40,81 @@ interface RoomStyle {
   motifColor: string;
   sparkle?: { color: string; size: number; speed: number };
   candles?: boolean;
+  /** optional per-theme extras (spring etc.); undefined = original look */
+  blossomWall?: boolean;
+  /** true = no wall motif at all (basic personal room) */
+  plainWall?: boolean;
+  ambientIntensity?: number;
+  directionalIntensity?: number;
+  ambientColor?: string;
+  lightOffset?: [number, number, number];
+  shadowRadius?: number;
+  door?: ThemeDoorLook;
+  clock?: ThemeClockLook;
+}
+function shellStyle(id: string): RoomStyle {
+  const sh = getThemeRoomShell(id);
+  return {
+    p: { wall: sh.wall, wall2: sh.wall2, floor: sh.floor, trim: sh.trim, bg: sh.bg, light: sh.light },
+    dark: sh.dark,
+    floor: sh.floorPattern,
+    motif: sh.motif,
+    motifColor: sh.motifColor,
+    ...(sh.sparkle ? { sparkle: sh.sparkle } : {}),
+    ...(sh.candles ? { candles: true } : {}),
+    ...(sh.wallPattern === "blossom" ? { blossomWall: true } : {}),
+    ...(sh.wallPattern === "plain" ? { plainWall: true } : {}),
+    ambientIntensity: sh.ambientIntensity,
+    directionalIntensity: sh.directionalIntensity,
+    ...(sh.ambientColor ? { ambientColor: sh.ambientColor } : {}),
+    ...(sh.lightOffset ? { lightOffset: sh.lightOffset } : {}),
+    ...(sh.shadowRadius ? { shadowRadius: sh.shadowRadius } : {}),
+    ...(sh.door ? { door: sh.door } : {}),
+    ...(sh.clock ? { clock: sh.clock } : {}),
+  };
 }
 const THEME_STYLES: Record<string, RoomStyle> = {
-  basic: { p: { wall: "#f6e7d3", wall2: "#efd9bd", floor: "#c89a6b", trim: "#fffaf2", bg: "#fdf3e6", light: "#fff1dc" }, dark: false, floor: "plank", motif: "✿", motifColor: "rgba(255,255,255,0.35)" },
+  basic: shellStyle("basic"),
+  spring: shellStyle("spring"),
+  summer: shellStyle("summer"),
+  autumn: shellStyle("autumn"),
+  winter: shellStyle("winter"),
   witch: { p: { wall: "#3b3350", wall2: "#2f2942", floor: "#4b4a50", trim: "#7cc9a0", bg: "#1d1a28", light: "#c8b8ff" }, dark: true, floor: "tile", motif: "☾", motifColor: "rgba(255,230,150,0.35)", sparkle: { color: "#9ef0c0", size: 3, speed: 0.3 }, candles: true },
   princess: { p: { wall: "#f9dce6", wall2: "#f2c9d7", floor: "#e3b994", trim: "#fff7fa", bg: "#fff1f5", light: "#ffe8f0" }, dark: false, floor: "plank", motif: "♥", motifColor: "rgba(255,255,255,0.45)", sparkle: { color: "#ffd1e3", size: 2.5, speed: 0.25 } },
   christmas: { p: { wall: "#dfece2", wall2: "#cde0d2", floor: "#b8875c", trim: "#fff8ef", bg: "#f1f6ef", light: "#ffe9c9" }, dark: false, floor: "plank", motif: "❄", motifColor: "rgba(255,255,255,0.6)" },
 };
 /** Theme ids get their full style; custom wall/floor colors keep the user's colors on B's basic look. */
 function roomStyle(c: RoomColors): RoomStyle {
-  const t = c.id ? THEME_STYLES[c.id] : undefined;
+  const t = c.id && c.id !== "basic" ? THEME_STYLES[c.id] : undefined;
   if (t) return t;
   const b = THEME_STYLES["basic"]!;
+  // basic theme keeps id "basic"; its (optional) custom wall/floor colors are applied on top.
+  const custom = c.id === "basic" ? !!c.roomColorId : true;
+  if (!custom) return b;
   return { ...b, p: { ...b.p, wall: c.wall, wall2: c.wall2, floor: c.floor } };
+}
+
+/** Small five-petal cherry blossoms scattered on a soft cream→pink gradient (tile-safe: drawn with wrapped offsets). */
+function drawBlossomWall(c: CanvasRenderingContext2D, top: string, bottom: string, blossom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+  c.fillStyle = blossom;
+  const flower = (x: number, y: number, r: number, rot: number) => {
+    for (let k = 0; k < 5; k++) {
+      const a = rot + (k * Math.PI * 2) / 5;
+      c.beginPath();
+      c.ellipse(x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.8, r * 0.55, a, 0, Math.PI * 2);
+      c.fill();
+    }
+  };
+  for (let i = 0; i < 12; i++) {
+    const fx = ((i * 97 + seed * 41) % 256);
+    const fy = ((i * 61 + seed * 29 + (i % 3) * 37) % 256);
+    const r = 3 + ((i + seed) % 3);
+    const rot = (i * 1.3 + seed) % 6.28;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) flower(fx + ox, fy + oy, r, rot);
+  }
 }
 
 function useCanvasTex(draw: (c: CanvasRenderingContext2D) => void, deps: unknown[]) {
@@ -494,25 +559,38 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     }
   }, [p.floor, st.floor]);
   floorTex.repeat.set((W + 0.3) / 4, (D + 0.3) / 4);
+  // Both walls ALWAYS carry a texture map (solid fill when the theme has no pattern) so the material
+  // never toggles between map/no-map — a toggle left stale shader state when switching themes in place.
+  const plainWall = !!st.plainWall && !members;
   const wallTex = useCanvasTex((c) => {
+    if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
     c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
+    if (plainWall) return; // basic: clean solid wall, no motif at any room color
     c.fillStyle = st.motifColor;
     c.font = "20px serif";
     for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
-  }, [p.wall, st.motif, st.motifColor]);
+  }, [p.wall, st.motif, st.motifColor, st.blossomWall, plainWall]);
   wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
+  // side (left) wall: same blossom pattern for blossom themes, otherwise a flat wall2 fill
+  const sideTex = useCanvasTex((c) => {
+    if (st.blossomWall) { drawBlossomWall(c, p.wall2, "#F8DADD", st.motifColor, 3); return; }
+    c.fillStyle = p.wall2; c.fillRect(0, 0, 256, 256);
+  }, [p.wall2, st.motifColor, st.blossomWall]);
+  sideTex.repeat.set((D + 0.3) / 4, 3.4 / 4);
   const S = Math.max(W, D) / 2 + 1;
+  const lo = st.lightOffset ?? [5, 9, 6];
 
   return (
     <>
       <color attach="background" args={[p.bg]} />
-      <ambientLight intensity={st.dark ? 0.45 : 0.6} />
+      <ambientLight intensity={st.ambientIntensity ?? (st.dark ? 0.45 : 0.6)} {...(st.ambientColor ? { color: st.ambientColor } : {})} />
       <directionalLight
-        position={[CX + 5, 9, CZ + 6]}
-        intensity={st.dark ? 1 : 1.6}
+        position={[CX + lo[0], lo[1], CZ + lo[2]]}
+        intensity={st.directionalIntensity ?? (st.dark ? 1 : 1.6)}
         color={p.light}
         castShadow
         shadow-mapSize={[1024, 1024]}
+        shadow-radius={st.shadowRadius ?? 1}
         shadow-camera-left={-S}
         shadow-camera-right={S}
         shadow-camera-top={S}
@@ -534,7 +612,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
       {/* walls */}
       <mesh position={[B.minX - 0.075, 1.6, CZ - 0.075]} receiveShadow>
         <boxGeometry args={[0.15, 3.4, D + 0.3]} />
-        <meshStandardMaterial color={p.wall2} />
+        <meshStandardMaterial map={sideTex} />
       </mesh>
       <mesh position={[CX - 0.075, 1.6, B.minZ - 0.075]} receiveShadow>
         <boxGeometry args={[W + 0.3, 3.4, 0.15]} />
@@ -594,10 +672,10 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
 
       {/* fixed: door on left wall far-left, clock on right wall high & far-right */}
       <group position={[B.minX + 0.02, 0, 2.2]}>
-        <Door onClick={props.onDoorClick} />
+        <Door onClick={props.onDoorClick} look={st.door} />
       </group>
       <group position={[2.35, 2.55, B.minZ + 0.02]}>
-        <Clock />
+        <Clock look={st.clock} />
       </group>
 
       {placements.map((p) => (

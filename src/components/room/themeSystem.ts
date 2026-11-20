@@ -1,0 +1,350 @@
+import { createElement, type ReactNode } from "react";
+import {
+  SpringBed,
+  SpringBookshelf,
+  SpringChair,
+  SpringCushion,
+  SpringDesk,
+  SpringDresser,
+  SpringFrame,
+  SpringFullMirror,
+  SpringIndoorTree,
+  SpringLamp,
+  SpringPartition,
+  SpringPlant,
+  SpringRoundTable,
+  SpringRug,
+  SpringSideTable,
+  SpringSofa,
+  SpringTvStand,
+  SpringVanity,
+  SpringWardrobe,
+} from "./springFurniture";
+import type { SeasonalThemeId, ThemeId } from "@/lib/catalog";
+
+/** Active personal-room theme IDs (basic + 4 seasons). */
+export type PersonalThemeId = "basic" | SeasonalThemeId;
+
+/**
+ * Per-theme furniture color & material tokens.
+ * Controls wood tones, fabric tones, base/accent colors, and matte miniature surface roughness.
+ */
+export interface ThemeFurnitureTokens {
+  // Base & wood colors
+  ivory: string;
+  wood: string;
+  woodTrim: string;
+  woodEdge: string;
+  // Fabric & pastel accent colors
+  cream: string;
+  pink: string;
+  pinkDeep: string;
+  sage: string;
+  sageDeep: string;
+  blue: string;
+  lavender: string;
+  // Material & matte texture parameters
+  woodRough: number;
+  fabricRough: number;
+  ceramicRough: number;
+  metalRough: number;
+  accentMetalness: number;
+}
+
+/**
+ * Per-theme room shell (wallpaper, floor pattern, lighting, interior motif/sparkles) configuration.
+ */
+export interface ThemeRoomShellConfig {
+  wall: string;
+  wall2: string;
+  floor: string;
+  trim: string;
+  bg: string;
+  light: string;
+  dark: boolean;
+  floorPattern: "plank" | "tile";
+  motif: string;
+  motifColor: string;
+  ambientIntensity: number;
+  directionalIntensity: number;
+  sparkle?: { color: string; size: number; speed: number } | undefined;
+  candles?: boolean | undefined;
+  /** "blossom" draws a small cherry-blossom pattern on walls (default: text motif scatter) */
+  wallPattern?: "text" | "blossom" | "plain" | undefined;
+  /** warm tint of the ambient light (default: white) */
+  ambientColor?: string | undefined;
+  /** key light position relative to the room center (default [5, 9, 6]) */
+  lightOffset?: [number, number, number] | undefined;
+  /** shadow edge softness (default 1) */
+  shadowRadius?: number | undefined;
+  door?: ThemeDoorLook | undefined;
+  clock?: ThemeClockLook | undefined;
+}
+
+export type ThemeParticleMode = "float" | "snow" | "twinkle" | "petal";
+
+/** Optional per-theme door colors (defaults = the original basic door). */
+export interface ThemeDoorLook {
+  frame?: string; doorway?: string; panel?: string; panelHover?: string; inset?: string; knob?: string;
+  /** small blossom ornament on the door panel */
+  blossom?: string;
+}
+/** Optional per-theme wall-clock colors (defaults = the original basic clock). */
+export interface ThemeClockLook {
+  body?: string; hourHand?: string; minuteHand?: string; secondHand?: string; center?: string;
+  /** small blossom ornament on the clock rim */
+  blossom?: string;
+}
+
+export interface ThemeParticleLayer {
+  mode: ThemeParticleMode;
+  color: string;
+  count: number;
+  size: number;
+  speed: number;
+  opacity: number;
+}
+
+/**
+ * Per-theme exterior backdrop (sky dome gradient, seasonal particles, fog, ambient glow) configuration.
+ */
+export interface ThemeBackdropConfig {
+  sky: [string, string];
+  layers: ThemeParticleLayer[];
+  fog?: string | undefined;
+  glow?: { color: string; intensity: number; pulse?: string | undefined } | undefined;
+  /** soft sun disc glowing behind the room (sprite, never blocks the view) */
+  sun?: { color: string; opacity: number; size: number } | undefined;
+}
+
+/**
+ * Per-furniture seasonal variant descriptor allowing future seasonal stages (4-3 ~ 4-6)
+ * to customize decorations, materials, or sub-meshes per furniture item without changing catalog IDs or footprints.
+ */
+export interface FurnitureSeasonalVariant {
+  furnitureId: string;
+  themeId: PersonalThemeId;
+  tokens: ThemeFurnitureTokens;
+  hasCustomOrnament: boolean;
+}
+
+export type SeasonalFurnitureRenderer = (props: {
+  furnitureId: string;
+  themeId: PersonalThemeId;
+  tokens: ThemeFurnitureTokens;
+  onDiaryClick?: (() => void) | undefined;
+}) => ReactNode;
+
+export interface PersonalThemeDesignSpec {
+  id: PersonalThemeId;
+  furniture: ThemeFurnitureTokens;
+  roomShell: ThemeRoomShellConfig;
+  backdrop: ThemeBackdropConfig;
+  /** Optional per-furniture full model override renderers for this season */
+  furnitureRenderers?: Partial<Record<string, SeasonalFurnitureRenderer>> | undefined;
+  /** Optional per-furniture additive seasonal ornament renderers (e.g. sofa backrest motif, desk prop) */
+  furnitureOrnaments?: Partial<Record<string, SeasonalFurnitureRenderer>> | undefined;
+}
+
+/** Base starter palette tokens (PRD v1.0 Section 4.2) used by the basic theme and as the baseline for seasonal extensions. */
+export const BASIC_FURNITURE_TOKENS: ThemeFurnitureTokens = {
+  ivory: "#FFF5E6",
+  wood: "#D6B38A",
+  woodTrim: "#C4A077",
+  woodEdge: "#C4A077",
+  cream: "#EADCCB",
+  pink: "#F4C5CC",
+  pinkDeep: "#E4ABB5",
+  sage: "#BDD3B1",
+  sageDeep: "#9AB88C",
+  blue: "#C5DCEB",
+  lavender: "#DCD0ED",
+  woodRough: 0.78,
+  fabricRough: 0.9,
+  ceramicRough: 0.82,
+  metalRough: 0.35,
+  accentMetalness: 0.35,
+};
+
+const BASIC_ROOM_SHELL: ThemeRoomShellConfig = {
+  wall: "#f6e7d3",
+  wall2: "#efd9bd",
+  floor: "#c89a6b",
+  trim: "#fffaf2",
+  bg: "#fdf3e6",
+  light: "#fff1dc",
+  dark: false,
+  floorPattern: "plank",
+  motif: "✿",
+  motifColor: "rgba(255,255,255,0.35)",
+  ambientIntensity: 0.6,
+  directionalIntensity: 1.6,
+};
+
+const BASIC_BACKDROP: ThemeBackdropConfig = {
+  sky: ["#fff6e8", "#efd9b8"],
+  layers: [{ mode: "float", color: "#ffd98a", count: 70, size: 0.16, speed: 0.12, opacity: 0.7 }],
+  glow: { color: "#ffd59a", intensity: 0.35 },
+};
+
+/** Spring palette (5-1): sakura pink #F4C5D2, cream ivory #FFF3E1, sprout green #C1D5B5, light wood #DCC19C, butter yellow #FFF0B8. */
+export const SPRING_PALETTE = {
+  sakura: "#F4C5D2",
+  cream: "#FFF3E1",
+  sprout: "#C1D5B5",
+  wood: "#DCC19C",
+  butter: "#FFF0B8",
+} as const;
+
+const SPRING_ROOM_SHELL: ThemeRoomShellConfig = {
+  wall: SPRING_PALETTE.cream,
+  wall2: "#FAE3E7",
+  floor: "#EBDCC2",
+  trim: "#FFF9EE",
+  bg: "#FBE3E9",
+  light: "#FFEFC6",
+  dark: false,
+  floorPattern: "plank",
+  motif: "✿",
+  motifColor: "rgba(244,197,210,0.75)",
+  wallPattern: "blossom",
+  ambientIntensity: 0.66,
+  directionalIntensity: 1.45,
+  ambientColor: "#FFF1E2",
+  lightOffset: [4.5, 9, 6.5],
+  shadowRadius: 5,
+  door: {
+    frame: SPRING_PALETTE.wood,
+    doorway: "#7d6454",
+    panel: SPRING_PALETTE.sakura,
+    panelHover: "#F8D3DE",
+    inset: "#F9DCE4",
+    knob: SPRING_PALETTE.butter,
+    blossom: "#FFF3E1",
+  },
+  clock: {
+    body: SPRING_PALETTE.sakura,
+    hourHand: "#7a5f4d",
+    minuteHand: "#957a66",
+    secondHand: "#E48FA8",
+    center: SPRING_PALETTE.butter,
+    blossom: SPRING_PALETTE.cream,
+  },
+};
+
+const SPRING_BACKDROP: ThemeBackdropConfig = {
+  sky: ["#F7CCDA", "#FFF3E1"],
+  layers: [
+    // drifting cherry petals: varied size / tumble / fall speed, kept sparse for performance
+    { mode: "petal", color: SPRING_PALETTE.sakura, count: 46, size: 0.2, speed: 0.38, opacity: 0.88 },
+    // warm sunlit dust motes
+    { mode: "float", color: SPRING_PALETTE.butter, count: 26, size: 0.14, speed: 0.08, opacity: 0.6 },
+  ],
+  fog: "#FFE6EC",
+  glow: { color: "#FFE9A8", intensity: 0.4 },
+  sun: { color: "#FFF0B8", opacity: 0.55, size: 22 },
+};
+
+/**
+ * Central registry of the 5 personal-room themes (basic + 4 seasons).
+ * In Stage 4-2, seasonal entries inherit the safe baseline structure so each season (spring, summer, autumn, winter)
+ * can be independently designed and plugged in during subsequent stages without touching core room/store logic.
+ */
+export const PERSONAL_THEME_SYSTEM: Record<PersonalThemeId, PersonalThemeDesignSpec> = {
+  basic: {
+    id: "basic",
+    furniture: BASIC_FURNITURE_TOKENS,
+    roomShell: { ...BASIC_ROOM_SHELL, wallPattern: "plain" },
+    backdrop: BASIC_BACKDROP,
+  },
+  spring: {
+    id: "spring",
+    furniture: { ...BASIC_FURNITURE_TOKENS },
+    roomShell: SPRING_ROOM_SHELL,
+    backdrop: SPRING_BACKDROP,
+    // 5-2 & 5-3: spring-only designs for all 19 personal-room furniture pieces
+    furnitureRenderers: {
+      bed: () => createElement(SpringBed),
+      desk: ({ onDiaryClick }) => createElement(SpringDesk, { onDiaryClick }),
+      chair: () => createElement(SpringChair),
+      sofa: () => createElement(SpringSofa),
+      roundtable: () => createElement(SpringRoundTable),
+      sidetable: () => createElement(SpringSideTable),
+      bookshelf: () => createElement(SpringBookshelf),
+      wardrobe: () => createElement(SpringWardrobe),
+      dresser: () => createElement(SpringDresser),
+      lamp: () => createElement(SpringLamp),
+      rug: () => createElement(SpringRug),
+      plant: () => createElement(SpringPlant),
+      partition: () => createElement(SpringPartition),
+      frame: () => createElement(SpringFrame),
+      fullmirror: () => createElement(SpringFullMirror),
+      vanity: () => createElement(SpringVanity),
+      indoortree: () => createElement(SpringIndoorTree),
+      tvstand: () => createElement(SpringTvStand),
+      cushion: () => createElement(SpringCushion),
+    },
+  },
+  summer: {
+    id: "summer",
+    furniture: { ...BASIC_FURNITURE_TOKENS },
+    roomShell: { ...BASIC_ROOM_SHELL, motif: "✦" },
+    backdrop: { ...BASIC_BACKDROP },
+  },
+  autumn: {
+    id: "autumn",
+    furniture: { ...BASIC_FURNITURE_TOKENS },
+    roomShell: { ...BASIC_ROOM_SHELL, motif: "🍁" },
+    backdrop: { ...BASIC_BACKDROP },
+  },
+  winter: {
+    id: "winter",
+    furniture: { ...BASIC_FURNITURE_TOKENS },
+    roomShell: { ...BASIC_ROOM_SHELL, motif: "❄" },
+    backdrop: { ...BASIC_BACKDROP },
+  },
+};
+
+export function isPersonalThemeId(id: string | undefined | null): id is PersonalThemeId {
+  return id === "basic" || id === "spring" || id === "summer" || id === "autumn" || id === "winter";
+}
+
+/** Resolves the full design specification for a theme ID, safely defaulting to `"basic"`. */
+export function getThemeDesignSpec(themeId?: string | null): PersonalThemeDesignSpec {
+  if (isPersonalThemeId(themeId)) {
+    return PERSONAL_THEME_SYSTEM[themeId];
+  }
+  return PERSONAL_THEME_SYSTEM.basic;
+}
+
+/** Resolves the furniture color & material tokens for a theme ID. */
+export function getThemeFurnitureTokens(themeId?: string | null): ThemeFurnitureTokens {
+  return getThemeDesignSpec(themeId).furniture;
+}
+
+/** Resolves the room shell (wall, floor, lighting, motif) configuration for a theme ID. */
+export function getThemeRoomShell(themeId?: string | null): ThemeRoomShellConfig {
+  return getThemeDesignSpec(themeId).roomShell;
+}
+
+/** Resolves the exterior backdrop (sky, particles, glow) configuration for a theme ID. */
+export function getThemeBackdrop(themeId?: string | null): ThemeBackdropConfig {
+  return getThemeDesignSpec(themeId).backdrop;
+}
+
+/** Resolves the per-furniture seasonal variant descriptor for a furniture item under a given theme ID. */
+export function getFurnitureSeasonalVariant(
+  furnitureId: string,
+  themeId?: string | null,
+): FurnitureSeasonalVariant {
+  const spec = getThemeDesignSpec(themeId);
+  const hasCustomOrnament = Boolean(
+    spec.furnitureRenderers?.[furnitureId] || spec.furnitureOrnaments?.[furnitureId],
+  );
+  return {
+    furnitureId,
+    themeId: spec.id,
+    tokens: spec.furniture,
+    hasCustomOrnament,
+  };
+}

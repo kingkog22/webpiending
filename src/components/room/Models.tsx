@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Sparkles } from "@react-three/drei";
+import { getThemeDesignSpec, getThemeFurnitureTokens, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 
 /** Theme-aware furniture color tokens — basic room look now, extensible for spring/summer/autumn/winter. */
 export interface FurniturePalette {
@@ -79,7 +80,7 @@ export const STARTER_PALETTE = {
 } as const;
 
 type M = { color: string; rough?: number | undefined };
-const Mat = ({ color, rough = 0.78 }: M) => <meshStandardMaterial color={color} roughness={rough} />;
+export const Mat = ({ color, rough = 0.78 }: M) => <meshStandardMaterial color={color} roughness={rough} />;
 
 function Box({ p, s, c, r }: { p: [number, number, number]; s: [number, number, number]; c: string; r?: number | undefined }) {
   return (
@@ -134,7 +135,7 @@ let flowerLeafGeoCache: THREE.ExtrudeGeometry | null = null;
  * Cached thin, softly pointed elliptical leaf blade for the miniature flower pot (`plant`).
  * Extends from base (0, 0, 0) at the stem to tip (+0.064, 0, 0) along +X, width ~0.032m along Z, thickness ~0.0055m along Y.
  */
-function getFlowerLeafGeo(): THREE.ExtrudeGeometry {
+export function getFlowerLeafGeo(): THREE.ExtrudeGeometry {
   if (flowerLeafGeoCache) return flowerLeafGeoCache;
   const L = 0.064;
   const W = 0.0155;
@@ -337,10 +338,13 @@ function PastelRug() {
   );
 }
 
-export function DiaryBook({ onClick }: { onClick?: (() => void) | undefined }) {
+export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string }
+
+export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefined; look?: DiaryLook | undefined }) {
   const cover = useRef<THREE.Group>(null);
   const [hover, setHover] = useState(false);
   const S = STARTER_PALETTE;
+  const K = { back: S.pinkDeep as string, spine: S.pinkDeep as string, cover: S.pink as string, label: S.ivory as string, emblem: S.lavender as string, ...look };
   useFrame((_, dt) => {
     if (!cover.current) return;
     // Cover swings UP over the spine hinge and lies flat on the desk: fully open book.
@@ -356,7 +360,7 @@ export function DiaryBook({ onClick }: { onClick?: (() => void) | undefined }) {
       onClick={(e) => { if (!onClick) return; e.stopPropagation(); onClick(); }}
     >
       {/* rounded pastel-pink back cover + ivory pages block */}
-      <RBox p={[0, 0.015, 0]} s={[0.5, 0.03, 0.66]} c={S.pinkDeep} rad={0.012} r={0.85} />
+      <RBox p={[0, 0.015, 0]} s={[0.5, 0.03, 0.66]} c={K.back} rad={0.012} r={0.85} />
       <RBox p={[0.01, 0.058, 0]} s={[0.45, 0.058, 0.61]} c={S.ivory} rad={0.01} r={0.9} />
       {/* sage-green bookmark ribbon tail peeking out the bottom edge */}
       <RBox p={[0.06, 0.028, 0.335]} s={[0.045, 0.01, 0.09]} c={S.sage} rad={0.004} r={0.85} />
@@ -365,15 +369,17 @@ export function DiaryBook({ onClick }: { onClick?: (() => void) | undefined }) {
         <Box key={z} p={[0.01, 0.09, z]} s={[0.34, 0.004, 0.01]} c={S.cream} />
       ))}
       {/* rounded spine */}
-      <RBox p={[-0.245, 0.06, 0]} s={[0.04, 0.115, 0.66]} c={S.pinkDeep} rad={0.015} r={0.85} />
+      <RBox p={[-0.245, 0.06, 0]} s={[0.04, 0.115, 0.66]} c={K.spine} rad={0.015} r={0.85} />
       {/* front cover, hinged at the spine mid-height so it rests flat on the desk when open */}
       <group ref={cover} position={[-0.245, 0.06, 0]}>
-        <RBox p={[0.245, 0.044, 0]} s={[0.5, 0.032, 0.66]} c={S.pink} rad={0.012} r={0.84} />
+        <RBox p={[0.245, 0.044, 0]} s={[0.5, 0.032, 0.66]} c={K.cover} rad={0.012} r={0.84} />
         {/* inner front flyleaf page */}
         <RBox p={[0.24, 0.024, 0]} s={[0.45, 0.012, 0.61]} c={S.ivory} rad={0.005} r={0.9} />
         {/* pastel cover label frame + lavender/blue emblem */}
-        <RBox p={[0.25, 0.062, -0.04]} s={[0.24, 0.012, 0.28]} c={S.ivory} rad={0.005} r={0.85} />
-        <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={S.lavender} rad={0.004} r={0.82} />
+        <RBox p={[0.25, 0.062, -0.04]} s={[0.24, 0.012, 0.28]} c={K.label} rad={0.005} r={0.85} />
+        {K.blossom
+          ? <Blossom color={K.blossom} center="#FCE8A6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0.4]} scale={2.6} />
+          : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
         {/* decorative clasp strap on the right edge */}
         <RBox p={[0.48, 0.044, 0]} s={[0.045, 0.036, 0.1]} c={S.cream} rad={0.008} r={0.85} />
       </group>
@@ -409,7 +415,33 @@ function clockFace() {
 }
 
 /** Wall clock showing the user's real local time (browser timezone). */
-export function Clock() {
+/** Tiny five-petal flower ornament (faces +z). Used for spring door/clock accents. */
+export function Blossom({ color, center = "#FFF0B8", position, rotation, scale = 1 }: {
+  color: string; center?: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: number;
+}) {
+  return (
+    <group position={position} rotation={rotation ?? [0, 0, 0]} scale={scale}>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <group key={i} rotation={[0, 0, (i * Math.PI * 2) / 5]}>
+          <mesh position={[0, 0.04, 0]} scale={[0.85, 1.25, 0.32]}>
+            <sphereGeometry args={[0.032, 12, 10]} />
+            <meshStandardMaterial color={color} roughness={0.85} />
+          </mesh>
+        </group>
+      ))}
+      <mesh position={[0, 0, 0.008]}>
+        <sphereGeometry args={[0.02, 12, 10]} />
+        <meshStandardMaterial color={center} roughness={0.85} />
+      </mesh>
+    </group>
+  );
+}
+
+export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
+  const L = {
+    body: "#ffb3c1", hourHand: "#5b4636", minuteHand: "#8a6f5a", secondHand: "#ff8fa3", center: "#ff8fa3",
+    ...look,
+  };
   const hour = useRef<THREE.Group>(null);
   const min = useRef<THREE.Group>(null);
   const sec = useRef<THREE.Group>(null);
@@ -426,28 +458,33 @@ export function Clock() {
     <group>
       <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
         <cylinderGeometry args={[0.42, 0.42, 0.08, 32]} />
-        <Mat color="#ffb3c1" />
+        <Mat color={L.body} />
       </mesh>
       <mesh position={[0, 0, 0.045]}>
         <circleGeometry args={[0.36, 48]} />
         <meshStandardMaterial map={clockFace()} roughness={0.8} />
       </mesh>
       <group ref={hour} position={[0, 0, 0.055]}>
-        <mesh position={[0, 0.08, 0]}><boxGeometry args={[0.035, 0.17, 0.01]} /><meshStandardMaterial color="#5b4636" /></mesh>
+        <mesh position={[0, 0.08, 0]}><boxGeometry args={[0.035, 0.17, 0.01]} /><meshStandardMaterial color={L.hourHand} /></mesh>
       </group>
       <group ref={min} position={[0, 0, 0.062]}>
-        <mesh position={[0, 0.12, 0]}><boxGeometry args={[0.022, 0.25, 0.01]} /><meshStandardMaterial color="#8a6f5a" /></mesh>
+        <mesh position={[0, 0.12, 0]}><boxGeometry args={[0.022, 0.25, 0.01]} /><meshStandardMaterial color={L.minuteHand} /></mesh>
       </group>
       <group ref={sec} position={[0, 0, 0.069]}>
-        <mesh position={[0, 0.1, 0]}><boxGeometry args={[0.007, 0.26, 0.004]} /><meshBasicMaterial color="#ff8fa3" transparent opacity={0.7} /></mesh>
+        <mesh position={[0, 0.1, 0]}><boxGeometry args={[0.007, 0.26, 0.004]} /><meshBasicMaterial color={L.secondHand} transparent opacity={0.7} /></mesh>
       </group>
-      <mesh position={[0, 0, 0.075]}><cylinderGeometry args={[0.022, 0.022, 0.01, 12]} /><meshStandardMaterial color="#ff8fa3" /></mesh>
+      <mesh position={[0, 0, 0.075]}><cylinderGeometry args={[0.022, 0.022, 0.01, 12]} /><meshStandardMaterial color={L.center} /></mesh>
+      {L.blossom && <Blossom color={L.blossom} position={[0.31, 0.31, 0.05]} scale={1.1} />}
     </group>
   );
 }
 
 /** Door on the left wall; the panel swings into the room on its hinge. */
-export function Door({ onClick }: { onClick?: (() => void) | undefined }) {
+export function Door({ onClick, look }: { onClick?: (() => void) | undefined; look?: ThemeDoorLook | undefined }) {
+  const L = {
+    frame: "#d9ad84", doorway: "#6e5444", panel: "#e8c29b", panelHover: "#f0cba5", inset: "#f3d3b0", knob: "#ffd76b",
+    ...look,
+  };
   const [hover, setHover] = useState(false);
   const [opening, setOpening] = useState(false);
   const panel = useRef<THREE.Group>(null);
@@ -468,23 +505,54 @@ export function Door({ onClick }: { onClick?: (() => void) | undefined }) {
       }}
     >
       {/* frame + dark doorway behind the panel */}
-      <Box p={[0, 1.05, 0]} s={[0.06, 2.1, 1.1]} c="#d9ad84" />
-      <Box p={[0.035, 1.0, 0]} s={[0.02, 1.92, 0.92]} c="#6e5444" />
+      <Box p={[0, 1.05, 0]} s={[0.06, 2.1, 1.1]} c={L.frame} />
+      <Box p={[0.035, 1.0, 0]} s={[0.02, 1.92, 0.92]} c={L.doorway} />
       {/* hinge on the -z edge, panel swings toward +x (into the room) */}
       <group ref={panel} position={[0.06, 0, -0.45]}>
-        <Box p={[0.02, 1.0, 0.45]} s={[0.04, 1.9, 0.9]} c={hover ? "#f0cba5" : "#e8c29b"} />
-        <Box p={[0.045, 1.4, 0.45]} s={[0.01, 0.6, 0.6]} c="#f3d3b0" />
-        <Box p={[0.045, 0.6, 0.45]} s={[0.01, 0.6, 0.6]} c="#f3d3b0" />
+        <Box p={[0.02, 1.0, 0.45]} s={[0.04, 1.9, 0.9]} c={hover ? L.panelHover : L.panel} />
+        <Box p={[0.045, 1.4, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
+        <Box p={[0.045, 0.6, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
+        {L.blossom && <Blossom color={L.blossom} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2} />}
         <mesh position={[0.08, 1.0, 0.77]}>
           <sphereGeometry args={[0.06, 16, 16]} />
-          <Mat color="#ffd76b" rough={0.3} />
+          <Mat color={L.knob} rough={0.3} />
         </mesh>
       </group>
     </group>
   );
 }
 
-export function FurnitureModel({
+const isLegacyLook = (themeId?: string | undefined, shared?: boolean | undefined) =>
+  !!shared || themeId === "witch" || themeId === "princess" || themeId === "christmas";
+
+/**
+ * Theme-aware wrapper: a season may fully replace a furniture model (furnitureRenderers) or add
+ * decorations on top of the unchanged base model (furnitureOrnaments). Basic registers neither,
+ * so the 19 basic designs render exactly as before.
+ */
+export function FurnitureModel(props: {
+  id: string;
+  themeId?: string | undefined;
+  shared?: boolean | undefined;
+  onDiaryClick?: (() => void) | undefined;
+}) {
+  const { id, themeId, shared, onDiaryClick } = props;
+  if (isLegacyLook(themeId, shared)) return <BaseFurnitureModel {...props} />;
+  const spec = getThemeDesignSpec(themeId);
+  const ctx = { furnitureId: id, themeId: spec.id, tokens: spec.furniture, onDiaryClick };
+  const custom = spec.furnitureRenderers?.[id];
+  if (custom) return <>{custom(ctx)}</>;
+  const ornament = spec.furnitureOrnaments?.[id];
+  if (!ornament) return <BaseFurnitureModel {...props} />;
+  return (
+    <group>
+      <BaseFurnitureModel {...props} />
+      {ornament(ctx)}
+    </group>
+  );
+}
+
+function BaseFurnitureModel({
   id,
   themeId,
   shared,
@@ -496,8 +564,8 @@ export function FurnitureModel({
   onDiaryClick?: (() => void) | undefined;
 }) {
   const P = paletteForTheme(themeId);
-  const S = STARTER_PALETTE;
-  const useLegacyLook = !!shared || themeId === "witch" || themeId === "princess" || themeId === "christmas";
+  const useLegacyLook = isLegacyLook(themeId, shared);
+  const S = getThemeFurnitureTokens(useLegacyLook ? "basic" : themeId);
   switch (id) {
     case "bed":
       if (useLegacyLook) {

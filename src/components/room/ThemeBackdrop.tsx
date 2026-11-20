@@ -2,6 +2,7 @@ import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { RoomBounds } from "@/lib/placement";
+import { getThemeBackdrop, isPersonalThemeId } from "./themeSystem";
 
 /**
  * Immersive per-theme surroundings drawn OUTSIDE the room shell (sky dome + particles + fog).
@@ -9,9 +10,9 @@ import type { RoomBounds } from "@/lib/placement";
  * Animation mutates buffers in useFrame (no React state). Keyed by theme id in Room3D so a
  * theme switch unmounts the old effect and disposes its GPU resources — never duplicates.
  */
-type Mode = "float" | "snow" | "twinkle";
+type Mode = "float" | "snow" | "twinkle" | "petal";
 interface Layer { mode: Mode; color: string; count: number; size: number; speed: number; opacity: number }
-interface Backdrop { sky: [string, string]; layers: Layer[]; fog?: string; glow?: { color: string; intensity: number; pulse?: string } }
+interface Backdrop { sky: [string, string]; layers: Layer[]; fog?: string; glow?: { color: string; intensity: number; pulse?: string }; sun?: { color: string; opacity: number; size: number } }
 
 const BACKDROPS: Record<string, Backdrop> = {
   basic: {
@@ -197,14 +198,112 @@ function Glow({ color, pulse, intensity, B, still }: { color: string; pulse?: st
   return <pointLight ref={light} position={[cx, 2.6, cz]} color={color} intensity={intensity} distance={14} decay={1.2} />;
 }
 
+function Sun({ color, opacity, size, B, tex }: { color: string; opacity: number; size: number; B: RoomBounds; tex: THREE.Texture | null }) {
+  const cx = (B.minX + B.maxX) / 2;
+  return (
+    <sprite position={[cx + 10, 15, B.minZ - 30]} scale={[size, size, 1]} raycast={noRay} renderOrder={-9}>
+      <spriteMaterial map={tex} color={color} transparent opacity={opacity} depthWrite={false} fog={false} />
+    </sprite>
+  );
+}
+
+const PETAL_TINTS = ["#F4C5D2", "#F9D7E0", "#FBE4EA", "#F0B6C7"];
+
+/**
+ * Drifting cherry petals as ONE InstancedMesh (single draw call). Each petal has its own size,
+ * tumble speed/axes, fall speed and sway phase. They spawn only outside the room footprint, are
+ * unlit (MeshBasicMaterial) and non-raycastable, so characters/furniture/clicks are never affected.
+ */
+function Petals({ layer, B, still }: { layer: Layer; B: RoomBounds; still: boolean }) {
+  const count = Math.max(8, Math.round(layer.count * (isSmallScreen() ? 0.5 : 1)));
+  const mesh = useRef<THREE.InstancedMesh>(null);
+  const geo = useMemo(() => {
+    const s = new THREE.Shape();
+    s.moveTo(0, -0.5);
+    s.bezierCurveTo(0.45, -0.35, 0.5, 0.25, 0.12, 0.5);
+    s.lineTo(0, 0.38);
+    s.lineTo(-0.12, 0.5);
+    s.bezierCurveTo(-0.5, 0.25, -0.45, -0.35, 0, -0.5);
+    return new THREE.ShapeGeometry(s);
+  }, []);
+  const data = useMemo(() => {
+    const pos = new Float32Array(count * 3);
+    const rot = new Float32Array(count * 3);
+    const spin = new Float32Array(count * 3);
+    const fall = new Float32Array(count);
+    const phase = new Float32Array(count);
+    const scale = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      samplePos(B, -0.3, 6, pos, i);
+      for (let k = 0; k < 3; k++) { rot[i * 3 + k] = Math.random() * Math.PI * 2; spin[i * 3 + k] = (Math.random() - 0.5) * 2.4; }
+      fall[i] = 0.55 + Math.random() * 0.9; // varied fall speed
+      phase[i] = Math.random() * 20;
+      scale[i] = 0.6 + Math.random() * 0.9; // varied size
+    }
+    return { pos, rot, spin, fall, phase, scale };
+  }, [count, B]);
+  const tmp = useMemo(() => new THREE.Object3D(), []);
+
+  const write = (i: number) => {
+    tmp.position.set(data.pos[i * 3]!, data.pos[i * 3 + 1]!, data.pos[i * 3 + 2]!);
+    tmp.rotation.set(data.rot[i * 3]!, data.rot[i * 3 + 1]!, data.rot[i * 3 + 2]!);
+    const sc = layer.size * data.scale[i]!;
+    tmp.scale.set(sc, sc, sc);
+    tmp.updateMatrix();
+    mesh.current!.setMatrixAt(i, tmp.matrix);
+  };
+
+  useEffect(() => {
+    const m = mesh.current;
+    if (!m) return;
+    const c = new THREE.Color();
+    for (let i = 0; i < count; i++) { write(i); m.setColorAt(i, c.set(PETAL_TINTS[i % PETAL_TINTS.length]!)); }
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, count]);
+  useEffect(() => () => geo.dispose(), [geo]);
+
+  useFrame((state, raw) => {
+    const m = mesh.current;
+    if (still || !m) return;
+    const dt = Math.min(raw, 0.05);
+    const t = state.clock.elapsedTime;
+    for (let i = 0; i < count; i++) {
+      const ph = data.phase[i]!;
+      const j = i * 3;
+      data.pos[j] = data.pos[j]! + (Math.sin(t * 0.6 + ph) * 0.35 + 0.12) * dt; // sway + gentle breeze
+      data.pos[j + 1] = data.pos[j + 1]! - layer.speed * data.fall[i]! * dt;
+      data.pos[j + 2] = data.pos[j + 2]! + Math.cos(t * 0.45 + ph) * 0.2 * dt;
+      data.rot[j] = data.rot[j]! + data.spin[j]! * dt;
+      data.rot[j + 1] = data.rot[j + 1]! + data.spin[j + 1]! * dt;
+      data.rot[j + 2] = data.rot[j + 2]! + data.spin[j + 2]! * dt;
+      if (data.pos[j + 1]! < -0.4) samplePos(B, 6, 6.6, data.pos, i);
+      write(i);
+    }
+    m.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={mesh} args={[geo, undefined, count]} raycast={noRay} frustumCulled={false}>
+      <meshBasicMaterial color="#ffffff" side={THREE.DoubleSide} transparent opacity={layer.opacity} depthWrite={false} />
+    </instancedMesh>
+  );
+}
+
 export function ThemeBackdrop({ themeId, bounds }: { themeId?: string | undefined; bounds: RoomBounds }) {
-  const bd = BACKDROPS[themeId ?? ""] ?? BACKDROPS["basic"]!;
+  const bd: Backdrop = isPersonalThemeId(themeId)
+    ? (getThemeBackdrop(themeId) as Backdrop)
+    : (BACKDROPS[themeId ?? ""] ?? BACKDROPS["basic"]!);
   const tex = useDotTexture();
   const still = prefersReducedMotion();
   return (
     <group>
       <Sky top={bd.sky[0]} bottom={bd.sky[1]} />
-      {bd.layers.map((l, i) => <Particles key={i} layer={l} B={bounds} tex={tex} still={still} />)}
+      {bd.sun && <Sun {...bd.sun} B={bounds} tex={tex} />}
+      {bd.layers.map((l, i) => l.mode === "petal"
+        ? <Petals key={i} layer={l} B={bounds} still={still} />
+        : <Particles key={i} layer={l} B={bounds} tex={tex} still={still} />)}
       {bd.fog && <Fog color={bd.fog} B={bounds} tex={tex} still={still} />}
       {bd.glow && <Glow {...bd.glow} B={bounds} still={still} />}
     </group>

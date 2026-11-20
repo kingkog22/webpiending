@@ -4,7 +4,7 @@ import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/ro
 import type { SelectedFurnitureScreenPos } from "@/components/room/Room3D";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
-import { ROOM_COLORS, THEMES, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
+import { ROOM_COLORS, THEMES, PERSONAL_THEME_CATALOG, isPreviewablePersonalTheme, previewThemeById, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import {
   arePlacementsEqual,
   clonePlacements,
@@ -56,12 +56,15 @@ function PersonalRoom() {
   const [themeOpen, setThemeOpen] = useState(false);
   // Dev-only theme preview: in-memory only, never passed to changeTheme or persisted.
   const [devPreview, setDevPreview] = useState<ThemeId | null>(null);
-  const preview = DEV_PREVIEW_ENABLED && devPreview && isAvailableTheme(devPreview) ? devPreview : null;
+  const preview = DEV_PREVIEW_ENABLED && devPreview && isPreviewablePersonalTheme(devPreview) ? devPreview : null;
   const activeThemeId: ThemeId = isAvailableTheme(s.theme) ? s.theme : "basic";
-  const theme = themeById(preview ?? activeThemeId);
-  // 기본 테마 only: user-picked wall/floor colors (saved, restored when returning to 기본)
+  const theme = preview ? previewThemeById(preview) : themeById(activeThemeId);
+  // 기본 테마 only: user-picked wall/floor colors (saved, restored when returning to 기본).
+  // Only wall/floor + roomColorId are overlaid — the theme id stays "basic" (never overwritten by the color id).
   const basicColor = ROOM_COLORS.find((r) => r.id === s.basicRoomColor);
-  const colors = !preview && activeThemeId === "basic" && basicColor ? { ...theme, ...basicColor } : theme;
+  const colors = !preview && activeThemeId === "basic" && basicColor
+    ? { ...theme, wall: basicColor.wall, wall2: basicColor.wall2, floor: basicColor.floor, roomColorId: basicColor.id, id: theme.id }
+    : theme;
 
   const activePlacements = useMemo(() => {
     if (!pendingPlacement) return s.placements;
@@ -335,7 +338,7 @@ function PersonalRoom() {
 
       {DEV_PREVIEW_ENABLED && preview && (
         <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-border bg-butter px-4 py-2 text-sm shadow-soft">
-          <span>🧪 개발자 미리보기: {themeById(preview).name}</span>
+          <span>🧪 개발자 미리보기: {previewThemeById(preview).name}</span>
           <button onClick={() => setDevPreview(null)} className="rounded-full bg-card px-3 py-1 font-display hover:bg-pink">미리보기 종료</button>
         </div>
       )}
@@ -446,7 +449,7 @@ function PersonalRoom() {
               <div className="mt-4 border-t border-border pt-3">
                 <div className="mb-2 text-center text-sm text-muted-foreground">🧪 개발자 전용 · 전체 테마 미리보기 (저장·차감 없음)</div>
                 <div className="flex flex-wrap justify-center gap-2">
-                  {THEMES.map((t) => (
+                  {PERSONAL_THEME_CATALOG.map((t) => (
                     <button key={t.id} onClick={() => setDevPreview(t.id)}
                       className={`rounded-full border-2 border-border px-3 py-1 text-sm ${preview === t.id ? "bg-butter" : "bg-card hover:bg-butter"}`}>
                       {t.emoji} {t.name}
