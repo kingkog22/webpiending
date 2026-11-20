@@ -1,0 +1,332 @@
+import { describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type {
+  Database,
+  SharedRoomCommentRow,
+  SharedRoomDiaryRow,
+  SharedRoomMemberRow,
+  SharedRoomRow,
+} from "@/lib/database.types";
+import { SHARED_DEFAULT_PLACEMENTS, defaultSharedState } from "@/lib/sharedRoom";
+import { ME, useStore } from "@/lib/store";
+import {
+  buildSharedRoomsPayload,
+  createSupabaseSharedRoomClient,
+  mapSupabaseSharedRoomError,
+  syncSharedRoomsWithSession,
+} from "./client";
+
+const sampleRoomRow: SharedRoomRow = {
+  id: "22222222-2222-4222-8222-222222222222",
+  name: "우리의 아지트",
+  code: "ABC123",
+  host_id: "u-host",
+  level: 2,
+  color: "lavender",
+  theme: "basic",
+  owned_themes: ["basic"],
+  owned_furniture: ["bed", "desk", "chair", "sofa", "plant"],
+  placements: SHARED_DEFAULT_PLACEMENTS,
+  clovers: 0,
+  tickets: 0,
+  badges: { firstpage: { at: 1700000000000, date: "2026-11-20", notified: true } },
+  member_days: { "2026-11-20": ["u-host", "u-friend"] },
+  created_at: "2026-11-20T09:00:00.000Z",
+  updated_at: "2026-11-20T09:00:00.000Z",
+};
+
+const sampleMembers: SharedRoomMemberRow[] = [
+  {
+    room_id: sampleRoomRow.id,
+    user_id: "u-host",
+    display_name: "우재",
+    color: "#ffb7c5",
+    x: 0,
+    z: 0.8,
+    can_decorate: true,
+    can_purchase: true,
+    joined_at: "2026-11-20T09:00:00.000Z",
+    updated_at: "2026-11-20T09:00:00.000Z",
+  },
+  {
+    room_id: sampleRoomRow.id,
+    user_id: "u-friend",
+    display_name: "민지",
+    color: "#c6d8fb",
+    x: 1.2,
+    z: 1.0,
+    can_decorate: true,
+    can_purchase: false,
+    joined_at: "2026-11-20T09:05:00.000Z",
+    updated_at: "2026-11-20T09:05:00.000Z",
+  },
+];
+
+const sampleDiaries: SharedRoomDiaryRow[] = [
+  {
+    id: "33333333-3333-4333-8333-333333333333",
+    room_id: sampleRoomRow.id,
+    author_id: "u-host",
+    author_name: "우재",
+    date: "2026-11-20",
+    text: "공유방 첫 일기!",
+    first_of_day: true,
+    created_at: "2026-11-20T10:00:00.000Z",
+    updated_at: null,
+  },
+];
+
+const sampleComments: SharedRoomCommentRow[] = [
+  {
+    id: "44444444-4444-4444-8444-444444444444",
+    diary_id: "33333333-3333-4333-8333-333333333333",
+    room_id: sampleRoomRow.id,
+    author_id: "u-friend",
+    author_name: "민지",
+    text: "반가워!",
+    created_at: "2026-11-20T10:05:00.000Z",
+    updated_at: null,
+  },
+];
+
+function createMockSharedRoomSupabase(overrides: {
+  sessionUserId?: string | null;
+  rooms?: SharedRoomRow[];
+  rpcResult?: { data: string | null; error: unknown };
+} = {}) {
+  const userId = overrides.sessionUserId === undefined ? "u-host" : overrides.sessionUserId;
+  const rooms = overrides.rooms ?? [sampleRoomRow];
+
+  const insertMock = vi.fn().mockResolvedValue({ data: null, error: null });
+  const upsertMock = vi.fn().mockResolvedValue({ data: null, error: null });
+  const updateEq2Mock = vi.fn().mockResolvedValue({ error: null });
+  const updateEq1Mock = vi.fn().mockReturnValue({ eq: updateEq2Mock });
+  const updateMock = vi.fn().mockReturnValue({ eq: updateEq1Mock });
+  const deleteEq2Mock = vi.fn().mockResolvedValue({ error: null });
+  const deleteEq1Mock = vi.fn().mockReturnValue({ eq: deleteEq2Mock });
+  const deleteMock = vi.fn().mockReturnValue({ eq: deleteEq1Mock });
+
+  const fromMock = vi.fn().mockImplementation((table: string) => {
+    if (table === "profiles") {
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: vi.fn().mockResolvedValue({ data: { nickname: "우재" }, error: null }),
+          }),
+        }),
+      };
+    }
+    if (table === "shared_rooms") {
+      return {
+        select: () => ({
+          order: vi.fn().mockResolvedValue({ data: rooms, error: null }),
+        }),
+        insert: insertMock,
+        update: updateMock,
+        delete: deleteMock,
+      };
+    }
+    if (table === "shared_room_members") {
+      return {
+        select: () => ({
+          in: () => ({
+            order: vi.fn().mockResolvedValue({ data: sampleMembers, error: null }),
+          }),
+        }),
+        upsert: upsertMock,
+        update: updateMock,
+        delete: deleteMock,
+      };
+    }
+    if (table === "shared_room_diaries") {
+      return {
+        select: () => ({
+          in: () => ({
+            order: vi.fn().mockResolvedValue({ data: sampleDiaries, error: null }),
+          }),
+        }),
+        insert: insertMock,
+        update: updateMock,
+      };
+    }
+    if (table === "shared_room_comments") {
+      return {
+        select: () => ({
+          in: () => ({
+            order: vi.fn().mockResolvedValue({ data: sampleComments, error: null }),
+          }),
+        }),
+        insert: insertMock,
+        update: updateMock,
+        delete: deleteMock,
+      };
+    }
+    return {
+      select: () => ({
+        eq: () => ({
+          order: vi.fn().mockResolvedValue({ data: [], error: null }),
+        }),
+      }),
+      insert: () => ({
+        select: () => ({
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: "m-1",
+              room_id: sampleRoomRow.id,
+              author_id: userId ?? "u-host",
+              author_name: "우재",
+              text: "안녕!",
+              created_at: "2026-11-20T10:10:00.000Z",
+            },
+            error: null,
+          }),
+        }),
+      }),
+    };
+  });
+
+  const rpcMock = vi.fn().mockResolvedValue(
+    overrides.rpcResult ?? { data: sampleRoomRow.id, error: null },
+  );
+
+  const client = {
+    auth: {
+      getSession: vi.fn().mockResolvedValue({
+        data: { session: userId ? { user: { id: userId } } : null },
+        error: null,
+      }),
+    },
+    from: fromMock,
+    rpc: rpcMock,
+  } as unknown as SupabaseClient<Database>;
+
+  return { client, fromMock, insertMock, upsertMock, updateMock, deleteMock, rpcMock };
+}
+
+describe("Step 7: Supabase Shared Rooms · Invite Code RPC · Diaries · Comments · Chat integration", () => {
+  it("maps DB rows to store payload, converting current user ID to ME.id ('me') while keeping other members' UUIDs", () => {
+    const payload = buildSharedRoomsPayload(
+      "u-host",
+      "우재",
+      [sampleRoomRow],
+      sampleMembers,
+      sampleDiaries,
+      sampleComments,
+    );
+
+    expect(payload.sharedRooms).toHaveLength(1);
+    const room = payload.sharedRooms[0]!;
+    expect(room.hostId).toBe(ME.id);
+    expect(room.members.map((m) => m.id)).toEqual([ME.id, "u-friend"]);
+    expect(payload.sharedRoomStates[room.id]?.level).toBe(2);
+    expect(payload.sharedRoomStates[room.id]?.color).toBe("lavender");
+    expect(payload.sharedPerms[room.id]?.["u-friend"]).toEqual({
+      decorate: true,
+      purchase: false,
+    });
+    expect(payload.sharedDiaries[0]?.authorId).toBe(ME.id);
+    expect(payload.sharedComments[0]?.authorId).toBe("u-friend");
+    expect(payload.sharedMemberDays[room.id]?.["2026-11-20"]).toEqual([ME.id, "u-friend"]);
+  });
+
+  it("joins a shared room by 6-char invite code via SECURITY DEFINER RPC and handles not_found/invalid codes", async () => {
+    const { client, rpcMock } = createMockSharedRoomSupabase();
+    const api = createSupabaseSharedRoomClient(client);
+
+    const invalidRes = await api.joinByCode("123");
+    expect(invalidRes).toEqual({
+      ok: false,
+      reason: "invalid",
+      message: "영문+숫자 6자리를 입력해주세요",
+    });
+
+    const joinRes = await api.joinByCode("abc123");
+    expect(joinRes).toEqual({
+      ok: true,
+      data: { roomId: sampleRoomRow.id },
+    });
+    expect(rpcMock).toHaveBeenCalledWith("join_shared_room_by_code", { invite_code: "ABC123" });
+
+    // Unknown code (RPC returns null)
+    const { client: notFoundClient } = createMockSharedRoomSupabase({
+      rpcResult: { data: null, error: null },
+    });
+    const notFoundApi = createSupabaseSharedRoomClient(notFoundClient);
+    expect(await notFoundApi.joinByCode("ZZZZZZ")).toEqual({
+      ok: false,
+      reason: "not_found",
+      message: "해당 코드의 공유룸을 찾을 수 없어요",
+    });
+  });
+
+  it("creates a shared room, saves diaries/comments/messages, and leaves room", async () => {
+    const { client, insertMock, upsertMock, deleteMock } = createMockSharedRoomSupabase();
+    const api = createSupabaseSharedRoomClient(client);
+
+    const createRes = await api.createRoom(
+      {
+        id: sampleRoomRow.id,
+        name: "새 공유룸",
+        code: "ABC123",
+        hostId: ME.id,
+        members: [{ id: ME.id, name: "우재", color: "#ffb7c5", x: 0, z: 0.8, isDemo: false }],
+      },
+      defaultSharedState(),
+    );
+    expect(createRes.ok).toBe(true);
+    expect(insertMock).toHaveBeenCalled();
+    expect(upsertMock).toHaveBeenCalled();
+
+    const msgRes = await api.sendMessage(sampleRoomRow.id, "안녕!", "우재");
+    expect(msgRes.ok).toBe(true);
+    if (msgRes.ok) {
+      expect(msgRes.data.text).toBe("안녕!");
+      expect(msgRes.data.authorId).toBe(ME.id);
+    }
+
+    const leaveRes = await api.leaveRoom(sampleRoomRow.id, false, 1);
+    expect(leaveRes.ok).toBe(true);
+    expect(deleteMock).toHaveBeenCalled();
+  });
+
+  it("syncs shared rooms on login and clears previous account's shared rooms on logout or account switch", async () => {
+    const { client: clientA } = createMockSharedRoomSupabase({
+      sessionUserId: "u-host",
+      rooms: [sampleRoomRow],
+    });
+    const apiA = createSupabaseSharedRoomClient(clientA);
+
+    await syncSharedRoomsWithSession("u-host", apiA);
+    expect(useStore.getState().sharedRoomOwnerId).toBe("u-host");
+    expect(useStore.getState().sharedRooms).toHaveLength(1);
+    expect(useStore.getState().sharedRooms[0]?.name).toBe("우리의 아지트");
+
+    // Switch to account u-other who has 0 shared rooms
+    const { client: clientB } = createMockSharedRoomSupabase({
+      sessionUserId: "u-other",
+      rooms: [],
+    });
+    const apiB = createSupabaseSharedRoomClient(clientB);
+
+    await syncSharedRoomsWithSession("u-other", apiB);
+    expect(useStore.getState().sharedRoomOwnerId).toBe("u-other");
+    expect(useStore.getState().sharedRooms).toEqual([]);
+    expect(useStore.getState().sharedDiaries).toEqual([]);
+
+    // Sign out (userId = null) -> resets sharedRoomOwnerId to null
+    await syncSharedRoomsWithSession(null, apiB);
+    expect(useStore.getState().sharedRoomOwnerId).toBeNull();
+  });
+
+  it("maps PostgreSQL and PostgREST errors to Korean messages", () => {
+    expect(mapSupabaseSharedRoomError({ code: "42501", message: "row-level security" })).toEqual({
+      reason: "unauthorized",
+      message: "로그인이 필요해요. 로그인 후 다시 시도해 주세요.",
+    });
+    expect(mapSupabaseSharedRoomError({ code: "22023", message: "Invalid invite code format" })).toEqual({
+      reason: "invalid",
+      message: "영문+숫자 6자리를 입력해주세요",
+    });
+  });
+});
+

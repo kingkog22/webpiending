@@ -1,10 +1,6 @@
 /**
  * Supabase Database Schema Type Definitions
- * (Step 2: Member Profiles, Step 5: Emotion Diaries, Step 6: Personal Room · Streak · Rewards)
- *
- * Theme note:
- * - Confirmed personal room seasonal themes (5): "basic" | "spring" | "summer" | "autumn" | "winter"
- *   (stored as flexible `text` / `text[]` in DB to avoid breaking migrations when themes evolve).
+ * (Step 2: Member Profiles, Step 5: Emotion Diaries, Step 6: Personal Room/Rewards, Step 7: Shared Rooms)
  */
 
 export type ConfirmedPersonalThemeId = "basic" | "spring" | "summer" | "autumn" | "winter";
@@ -159,6 +155,198 @@ export type UserRoomUpdate = {
   updated_at?: string;
 };
 
+export type SharedRoomRow = {
+  id: string;
+  name: string;
+  code: string;
+  host_id: string;
+  level: number;
+  color: string;
+  theme: string;
+  owned_themes: string[];
+  owned_furniture: string[];
+  placements: unknown;
+  clovers: number;
+  tickets: number;
+  badges: unknown;
+  member_days: unknown;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SharedRoomInsert = {
+  id?: string;
+  name: string;
+  code: string;
+  host_id: string;
+  level?: number;
+  color?: string;
+  theme?: string;
+  owned_themes?: string[];
+  owned_furniture?: string[];
+  placements?: unknown;
+  clovers?: number;
+  tickets?: number;
+  badges?: unknown;
+  member_days?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomUpdate = {
+  id?: string;
+  name?: string;
+  code?: string;
+  host_id?: string;
+  level?: number;
+  color?: string;
+  theme?: string;
+  owned_themes?: string[];
+  owned_furniture?: string[];
+  placements?: unknown;
+  clovers?: number;
+  tickets?: number;
+  badges?: unknown;
+  member_days?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomMemberRow = {
+  room_id: string;
+  user_id: string;
+  display_name: string;
+  color: string;
+  x: number;
+  z: number;
+  can_decorate: boolean;
+  can_purchase: boolean;
+  joined_at: string;
+  updated_at: string;
+};
+
+export type SharedRoomMemberInsert = {
+  room_id: string;
+  user_id: string;
+  display_name?: string;
+  color?: string;
+  x?: number;
+  z?: number;
+  can_decorate?: boolean;
+  can_purchase?: boolean;
+  joined_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomMemberUpdate = {
+  room_id?: string;
+  user_id?: string;
+  display_name?: string;
+  color?: string;
+  x?: number;
+  z?: number;
+  can_decorate?: boolean;
+  can_purchase?: boolean;
+  joined_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomDiaryRow = {
+  id: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  date: string;
+  text: string;
+  first_of_day: boolean;
+  created_at: string;
+  updated_at: string | null;
+};
+
+export type SharedRoomDiaryInsert = {
+  id?: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  date: string;
+  text: string;
+  first_of_day?: boolean;
+  created_at?: string;
+  updated_at?: string | null;
+};
+
+export type SharedRoomDiaryUpdate = {
+  id?: string;
+  room_id?: string;
+  author_id?: string;
+  author_name?: string;
+  date?: string;
+  text?: string;
+  first_of_day?: boolean;
+  created_at?: string;
+  updated_at?: string | null;
+};
+
+export type SharedRoomCommentRow = {
+  id: string;
+  diary_id: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  created_at: string;
+  updated_at: string | null;
+};
+
+export type SharedRoomCommentInsert = {
+  id?: string;
+  diary_id: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  created_at?: string;
+  updated_at?: string | null;
+};
+
+export type SharedRoomCommentUpdate = {
+  id?: string;
+  diary_id?: string;
+  room_id?: string;
+  author_id?: string;
+  author_name?: string;
+  text?: string;
+  created_at?: string;
+  updated_at?: string | null;
+};
+
+export type SharedRoomMessageRow = {
+  id: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  created_at: string;
+};
+
+export type SharedRoomMessageInsert = {
+  id?: string;
+  room_id: string;
+  author_id: string;
+  author_name: string;
+  text: string;
+  created_at?: string;
+};
+
+export type SharedRoomMessageUpdate = {
+  id?: string;
+  room_id?: string;
+  author_id?: string;
+  author_name?: string;
+  text?: string;
+  created_at?: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -180,6 +368,36 @@ export type Database = {
         Update: UserRoomUpdate;
         Relationships: [];
       };
+      shared_rooms: {
+        Row: SharedRoomRow;
+        Insert: SharedRoomInsert;
+        Update: SharedRoomUpdate;
+        Relationships: [];
+      };
+      shared_room_members: {
+        Row: SharedRoomMemberRow;
+        Insert: SharedRoomMemberInsert;
+        Update: SharedRoomMemberUpdate;
+        Relationships: [];
+      };
+      shared_room_diaries: {
+        Row: SharedRoomDiaryRow;
+        Insert: SharedRoomDiaryInsert;
+        Update: SharedRoomDiaryUpdate;
+        Relationships: [];
+      };
+      shared_room_comments: {
+        Row: SharedRoomCommentRow;
+        Insert: SharedRoomCommentInsert;
+        Update: SharedRoomCommentUpdate;
+        Relationships: [];
+      };
+      shared_room_messages: {
+        Row: SharedRoomMessageRow;
+        Insert: SharedRoomMessageInsert;
+        Update: SharedRoomMessageUpdate;
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -188,6 +406,18 @@ export type Database = {
       check_nickname_available: {
         Args: { target_nickname: string };
         Returns: boolean;
+      };
+      is_shared_room_member: {
+        Args: { target_room_id: string };
+        Returns: boolean;
+      };
+      is_shared_room_host: {
+        Args: { target_room_id: string };
+        Returns: boolean;
+      };
+      join_shared_room_by_code: {
+        Args: { invite_code: string };
+        Returns: string | null;
       };
     };
     Enums: {

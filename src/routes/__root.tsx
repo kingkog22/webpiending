@@ -15,6 +15,7 @@ import { authClient } from "../lib/auth/client";
 import { syncUserDiariesWithSession } from "../lib/diary/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { syncUserRoomWithSession } from "../lib/room/client";
+import { syncSharedRoomsWithSession } from "../lib/sharedRoom/client";
 import { useStore } from "../lib/store";
 import { AttendancePopup } from "../components/AttendancePopup";
 
@@ -101,6 +102,7 @@ function RootComponent() {
         await Promise.all([
           syncUserRoomWithSession(userId),
           syncUserDiariesWithSession(userId),
+          syncSharedRoomsWithSession(userId),
         ]);
         if (userId) {
           useStore.getState().checkInToday();
@@ -110,6 +112,7 @@ function RootComponent() {
           void Promise.all([
             syncUserRoomWithSession(nextId),
             syncUserDiariesWithSession(nextId),
+            syncSharedRoomsWithSession(nextId),
           ]).then(() => {
             if (nextId) {
               useStore.getState().checkInToday();

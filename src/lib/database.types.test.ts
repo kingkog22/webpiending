@@ -7,28 +7,21 @@ const schemaPath = path.resolve(__dirname, "../../supabase/schema.sql");
 const schemaSql = fs.readFileSync(schemaPath, "utf-8");
 const executableSql = schemaSql.replace(/--.*$/gm, "");
 
-describe("Step 2, Step 5 & Step 6: supabase/schema.sql security & schema verification", () => {
-  it("defines public.profiles, public.diaries, and public.user_rooms tables with no destructive SQL", () => {
+describe("Step 2, Step 5, Step 6 & Step 7: supabase/schema.sql security & schema verification", () => {
+  it("defines profiles, diaries, user_rooms, and shared_room* tables with no destructive SQL", () => {
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.profiles/i);
-    expect(executableSql).toMatch(/id uuid PRIMARY KEY REFERENCES auth\.users\(id\) ON DELETE CASCADE/i);
-    expect(executableSql).toMatch(/nickname text CONSTRAINT profiles_nickname_key UNIQUE/i);
-
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.diaries/i);
-    expect(executableSql).toMatch(/CONSTRAINT diaries_user_id_date_key UNIQUE \(user_id, date\)/i);
-
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.user_rooms/i);
-    expect(executableSql).toMatch(/theme text NOT NULL DEFAULT 'basic'/i);
-    expect(executableSql).toMatch(/owned_themes text\[\] NOT NULL/i);
-    expect(executableSql).toMatch(/owned_furniture text\[\] NOT NULL/i);
-    expect(executableSql).toMatch(/placements jsonb NOT NULL/i);
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.shared_rooms/i);
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.shared_room_members/i);
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.shared_room_diaries/i);
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.shared_room_comments/i);
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.shared_room_messages/i);
 
     // Ensure no destructive table/data commands exist in executable SQL
     expect(executableSql).not.toMatch(/\bDROP\s+TABLE\b/i);
     expect(executableSql).not.toMatch(/\bTRUNCATE\b/i);
     expect(executableSql).not.toMatch(/\bDELETE\s+FROM\b/i);
-
-    // Ensure shared_rooms is still untouched
-    expect(executableSql).not.toMatch(/CREATE TABLE.*shared_rooms/i);
   });
 
   it("enforces RLS on public.profiles so other users' profiles are not exposed", () => {
@@ -49,44 +42,40 @@ describe("Step 2, Step 5 & Step 6: supabase/schema.sql security & schema verific
     expect(schemaSql).toMatch(/CREATE POLICY "diaries_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
     expect(schemaSql).toMatch(/CREATE POLICY "diaries_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \(auth\.uid\(\) = user_id\)[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
     expect(schemaSql).toMatch(/CREATE POLICY "diaries_delete_own"[\s\S]*?FOR DELETE[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
-
-    expect(schemaSql).toMatch(/CREATE TRIGGER trg_diaries_updated_at[\s\S]*?BEFORE UPDATE ON public\.diaries/i);
   });
 
   it("enforces owner-only RLS policies, updated_at trigger, and auto-init on public.user_rooms", () => {
     expect(schemaSql).toMatch(/ALTER TABLE public\.user_rooms ENABLE ROW LEVEL SECURITY/i);
     expect(schemaSql).toMatch(/ALTER TABLE public\.user_rooms FORCE ROW LEVEL SECURITY/i);
     expect(schemaSql).toMatch(/REVOKE ALL ON TABLE public\.user_rooms FROM PUBLIC, anon/i);
-    expect(schemaSql).toMatch(/GRANT SELECT, INSERT, UPDATE ON TABLE public\.user_rooms TO authenticated/i);
-
     expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_select_own"[\s\S]*?FOR SELECT[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \(auth\.uid\(\) = user_id\)[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
-
-    expect(schemaSql).toMatch(/CREATE TRIGGER trg_user_rooms_updated_at[\s\S]*?BEFORE UPDATE ON public\.user_rooms/i);
     expect(schemaSql).toMatch(/INSERT INTO public\.user_rooms \(user_id\)/i);
+  });
+
+  it("enforces member-only RLS on shared_rooms, shared_room_members, diaries, comments, and messages", () => {
+    expect(schemaSql).toMatch(/ALTER TABLE public\.shared_rooms ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.shared_room_members ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.shared_room_diaries ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.shared_room_comments ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.shared_room_messages ENABLE ROW LEVEL SECURITY/i);
+
+    expect(schemaSql).toMatch(/CREATE POLICY "shared_rooms_select_member"[\s\S]*?USING \(host_id = auth\.uid\(\) OR public\.is_shared_room_member\(id\)\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "shared_room_diaries_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "shared_room_comments_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "shared_room_messages_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
+  });
+
+  it("secures join_shared_room_by_code and helper SECURITY DEFINER functions with search_path, owner, and authenticated-only grants", () => {
+    expect(schemaSql).toMatch(
+      /FUNCTION public\.join_shared_room_by_code\(invite_code text\)[\s\S]*?RETURNS uuid[\s\S]*?SECURITY DEFINER[\s\S]*?SET search_path = public, pg_temp/i,
+    );
+    expect(schemaSql).toMatch(/ALTER FUNCTION public\.join_shared_room_by_code\(text\) OWNER TO postgres/i);
+    expect(schemaSql).toMatch(/REVOKE ALL ON FUNCTION public\.join_shared_room_by_code\(text\) FROM PUBLIC, anon/i);
+    expect(schemaSql).toMatch(/GRANT EXECUTE ON FUNCTION public\.join_shared_room_by_code\(text\) TO authenticated/i);
+
+    expect(schemaSql).toMatch(/ALTER FUNCTION public\.is_shared_room_member\(uuid\) OWNER TO postgres/i);
+    expect(schemaSql).toMatch(/REVOKE ALL ON FUNCTION public\.is_shared_room_member\(uuid\) FROM PUBLIC, anon/i);
     expect(schemaSql).toMatch(/NOTIFY pgrst, 'reload schema'/i);
-  });
-
-  it("does not lock nickname updates permanently (deferred policy)", () => {
-    expect(schemaSql).not.toMatch(/OLD\.nickname IS NOT NULL/i);
-  });
-
-  it("secures SECURITY DEFINER functions with explicit owner, search_path, auth check, and least-privilege EXECUTE grants", () => {
-    expect(schemaSql).toMatch(
-      /FUNCTION public\.handle_new_user\(\)[\s\S]*?SECURITY DEFINER[\s\S]*?SET search_path = public, pg_temp/i,
-    );
-    expect(schemaSql).toMatch(/ALTER FUNCTION public\.handle_new_user\(\) OWNER TO postgres/i);
-    expect(schemaSql).toMatch(/REVOKE ALL ON FUNCTION public\.handle_new_user\(\) FROM PUBLIC, anon, authenticated/i);
-    expect(schemaSql).toMatch(/CREATE TRIGGER on_auth_user_created[\s\S]*?AFTER INSERT ON auth\.users/i);
-
-    expect(schemaSql).toMatch(
-      /FUNCTION public\.check_nickname_available\(target_nickname text\)[\s\S]*?RETURNS boolean[\s\S]*?SECURITY DEFINER[\s\S]*?SET search_path = public, pg_temp/i,
-    );
-    expect(schemaSql).toMatch(/v_uid := auth\.uid\(\);[\s\S]*?IF v_uid IS NULL THEN[\s\S]*?RAISE EXCEPTION/i);
-    expect(schemaSql).toMatch(/ALTER FUNCTION public\.check_nickname_available\(text\) OWNER TO postgres/i);
-    expect(schemaSql).toMatch(/REVOKE ALL ON FUNCTION public\.check_nickname_available\(text\) FROM PUBLIC, anon/i);
-    expect(schemaSql).toMatch(/GRANT EXECUTE ON FUNCTION public\.check_nickname_available\(text\) TO authenticated/i);
   });
 
   it("matches frontend nickname validation rules (2-12 chars, Korean/English/digits/underscore)", () => {

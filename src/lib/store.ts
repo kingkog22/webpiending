@@ -30,7 +30,16 @@ const daysAgo = (n: number) => {
   d.setDate(d.getDate() - n);
   return d;
 };
-const uid = () => Math.random().toString(36).slice(2, 10);
+const uid = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
 
 export interface Diary {
   id: string;
@@ -192,6 +201,35 @@ export interface PersonalRoomRemoteState {
   gachaHistory: GachaRecord[];
 }
 
+export interface SharedRoomsRemotePayload {
+  myDisplayName?: string;
+  sharedRooms: SharedRoom[];
+  sharedRoomStates: Record<string, SharedRoomState>;
+  sharedPerms: Record<string, Record<string, MemberPerms>>;
+  sharedDiaries: SharedDiary[];
+  sharedComments: SharedComment[];
+  sharedBadges: Record<string, Partial<Record<BadgeId, BadgeRecord>>>;
+  sharedMemberDays: Record<string, MemberDays>;
+}
+
+export interface SharedRoomSyncHandlers {
+  onRoomCreated?: (room: SharedRoom, state: SharedRoomState) => void;
+  onRoomLeft?: (roomId: string, wasHost: boolean, remainingMembers: number) => void;
+  onRoomStateUpdated?: (
+    roomId: string,
+    state: SharedRoomState,
+    badges?: Partial<Record<BadgeId, BadgeRecord>>,
+    memberDays?: MemberDays,
+  ) => void;
+  onMemberMoved?: (roomId: string, memberId: string, x: number, z: number) => void;
+  onMemberPermsUpdated?: (roomId: string, userId: string, perms: MemberPerms) => void;
+  onSharedDiaryAdded?: (diary: SharedDiary) => void;
+  onSharedDiaryUpdated?: (diary: SharedDiary) => void;
+  onSharedCommentAdded?: (comment: SharedComment) => void;
+  onSharedCommentUpdated?: (comment: SharedComment) => void;
+  onSharedCommentDeleted?: (commentId: string) => void;
+}
+
 interface State {
   clovers: number;
   tickets: number;
@@ -205,6 +243,8 @@ interface State {
   diaryOwnerId?: string | null | undefined;
   /** Authenticated user ID that owns the currently cached personal room & reward state (null when signed out / unlinked). */
   roomOwnerId?: string | null | undefined;
+  /** Authenticated user ID that owns the currently cached shared rooms (null when signed out / unlinked). */
+  sharedRoomOwnerId?: string | null | undefined;
   diaries: Diary[];
   owned: string[];
   placements: Placement[];
@@ -266,6 +306,10 @@ interface State {
   applyRemotePersonalRoom: (userId: string, remote: PersonalRoomRemoteState) => void;
   /** resets personal room, theme, furniture, streak, and reward cache to initial defaults on logout or account switch. */
   resetPersonalStateForGuest: () => void;
+  /** hydrates shared rooms, members, room states, perms, shared diaries/comments, and badges from Supabase. */
+  applyRemoteSharedRooms: (userId: string, remote: SharedRoomsRemotePayload) => void;
+  /** clears shared-room cache on logout or account switch so previous user's shared rooms never remain on screen. */
+  resetSharedStateForGuest: () => void;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
   changeTheme: (t: ThemeId) => boolean;
@@ -325,6 +369,7 @@ const initial = () => {
     personalEconomyV14Initialized: true,
     diaryOwnerId: null as string | null,
     roomOwnerId: null as string | null,
+    sharedRoomOwnerId: null as string | null,
     diaries: [] as Diary[],
     owned: [...FIXED_FURNITURE_IDS] as string[],
     placements,
@@ -383,6 +428,11 @@ function notifyPersonalStateMutated(state: State): void {
   if (state.roomOwnerId && personalStateSyncListener) {
     personalStateSyncListener(state);
   }
+}
+
+let sharedRoomSyncHandlers: SharedRoomSyncHandlers | null = null;
+export function registerSharedRoomSync(handlers: SharedRoomSyncHandlers | null): void {
+  sharedRoomSyncHandlers = handlers;
 }
 
 export function computeStreak(diaries: Diary[], asOf?: string): number {
@@ -507,9 +557,11 @@ export const useStore = create<State>()(
         })),
       resetPersonalStateForGuest: () => {
         const init = initial();
+        ME.name = "나";
         set((s) => ({
           roomOwnerId: null,
           diaryOwnerId: null,
+          sharedRoomOwnerId: null,
           diaries: [],
           clovers: init.clovers,
           tickets: init.tickets,
@@ -531,8 +583,46 @@ export const useStore = create<State>()(
           characterLooks: { ...s.characterLooks, [ME.id]: DEFAULT_LOOK },
           ownedFashion: init.ownedFashion,
           gachaHistory: init.gachaHistory,
+          sharedRooms: init.sharedRooms,
+          sharedDiaries: init.sharedDiaries,
+          sharedComments: init.sharedComments,
+          sharedRoomStates: init.sharedRoomStates,
+          sharedPerms: init.sharedPerms,
+          sharedRewards: init.sharedRewards,
+          sharedBadges: init.sharedBadges,
+          sharedMemberDays: init.sharedMemberDays,
           unlocked: false,
         }));
+      },
+      applyRemoteSharedRooms: (userId, remote) => {
+        if (remote.myDisplayName) {
+          ME.name = remote.myDisplayName;
+        }
+        set({
+          sharedRoomOwnerId: userId,
+          sharedRooms: remote.sharedRooms,
+          sharedRoomStates: remote.sharedRoomStates,
+          sharedPerms: remote.sharedPerms,
+          sharedDiaries: remote.sharedDiaries,
+          sharedComments: remote.sharedComments,
+          sharedBadges: remote.sharedBadges,
+          sharedMemberDays: remote.sharedMemberDays,
+        });
+      },
+      resetSharedStateForGuest: () => {
+        const init = initial();
+        ME.name = "나";
+        set({
+          sharedRoomOwnerId: null,
+          sharedRooms: init.sharedRooms,
+          sharedDiaries: init.sharedDiaries,
+          sharedComments: init.sharedComments,
+          sharedRoomStates: init.sharedRoomStates,
+          sharedPerms: init.sharedPerms,
+          sharedRewards: init.sharedRewards,
+          sharedBadges: init.sharedBadges,
+          sharedMemberDays: init.sharedMemberDays,
+        });
       },
       setPlacements: (rawPlacements) => {
         const cur = get().placements ?? [];
@@ -595,7 +685,14 @@ export const useStore = create<State>()(
       },
       createSharedRoom: (name) => {
         const room: SharedRoom = { id: uid(), name, code: genCode(), hostId: ME.id, members: [{ ...ME, x: 0, z: 0.8, isDemo: false }], createdAt: Date.now() };
-        set({ sharedRooms: [...get().sharedRooms, room] });
+        const st = defaultSharedState();
+        set((s) => ({
+          sharedRooms: [...s.sharedRooms, room],
+          sharedRoomStates: { ...s.sharedRoomStates, [room.id]: st },
+        }));
+        if (get().sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomCreated) {
+          sharedRoomSyncHandlers.onRoomCreated(room, st);
+        }
         return room;
       },
       joinByCode: (code) => {
@@ -608,13 +705,26 @@ export const useStore = create<State>()(
         set({ sharedRooms: [...get().sharedRooms, room] });
         return room;
       },
-      moveMember: (roomId, memberId, x, z) =>
+      moveMember: (roomId, memberId, x, z) => {
         set({
           sharedRooms: get().sharedRooms.map((r) =>
             r.id !== roomId ? r : { ...r, members: r.members.map((m) => (m.id === memberId ? { ...m, x, z } : m)) },
           ),
-        }),
-      leaveRoom: (roomId) => set({ sharedRooms: get().sharedRooms.filter((r) => r.id !== roomId) }),
+        });
+        if (get().sharedRoomOwnerId && sharedRoomSyncHandlers?.onMemberMoved) {
+          sharedRoomSyncHandlers.onMemberMoved(roomId, memberId, x, z);
+        }
+      },
+      leaveRoom: (roomId) => {
+        const s = get();
+        const target = s.sharedRooms.find((r) => r.id === roomId);
+        const wasHost = target?.hostId === ME.id;
+        const remaining = target ? Math.max(0, target.members.length - 1) : 0;
+        set({ sharedRooms: s.sharedRooms.filter((r) => r.id !== roomId) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomLeft) {
+          sharedRoomSyncHandlers.onRoomLeft(roomId, wasHost, remaining);
+        }
+      },
       sharedBuyFurniture: (roomId, fid) => {
         if (!SHARED_ECONOMY_ENABLED) return "invalid";
         const s = get();
@@ -648,7 +758,11 @@ export const useStore = create<State>()(
         const st = sharedStateOf(s, roomId);
         if (!permsOf(room, s.sharedPerms?.[roomId], ME.id).decorate) return false;
         if (!validateSharedPlacements(st, placements)) return false;
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, placements } } });
+        const nextSt = { ...st, placements };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       sharedExpand: (roomId) => {
@@ -657,7 +771,11 @@ export const useStore = create<State>()(
         const st = sharedStateOf(s, roomId);
         const c = canExpand(room, st, ME.id);
         if (!c.ok) return false;
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, level: c.next } } }); // wallet & placements untouched
+        const nextSt = { ...st, level: c.next };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } }); // wallet & placements untouched
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       sharedSetColor: (roomId, colorId) => {
@@ -665,7 +783,11 @@ export const useStore = create<State>()(
         const room = s.sharedRooms.find((r) => r.id === roomId);
         if (!permsOf(room, s.sharedPerms?.[roomId], ME.id).decorate || !ROOM_COLORS.some((c) => c.id === colorId)) return false;
         const st = sharedStateOf(s, roomId);
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, color: colorId } } });
+        const nextSt = { ...st, color: colorId };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       setMemberPerms: (roomId, userId, perms, localTest) => {
@@ -676,7 +798,11 @@ export const useStore = create<State>()(
         if (!isHost && !(localTest && userId === ME.id)) return false;
         const roomPerms = s.sharedPerms?.[roomId] ?? {};
         const cur = roomPerms[userId] ?? { decorate: false, purchase: false };
-        set({ sharedPerms: { ...s.sharedPerms, [roomId]: { ...roomPerms, [userId]: { ...cur, ...perms } } } });
+        const nextPerms = { ...cur, ...perms };
+        set({ sharedPerms: { ...s.sharedPerms, [roomId]: { ...roomPerms, [userId]: nextPerms } } });
+        if (s.sharedRoomOwnerId && !localTest && sharedRoomSyncHandlers?.onMemberPermsUpdated) {
+          sharedRoomSyncHandlers.onMemberPermsUpdated(roomId, userId, nextPerms);
+        }
         return true;
       },
       setPin: (pin) => set({ pin, unlocked: true }),
@@ -695,6 +821,9 @@ export const useStore = create<State>()(
         const grant = shouldGrantDiaryReward(s.sharedRewards ?? [], s.sharedDiaries, roomId, ME.id, date);
         if (!grant || !SHARED_ECONOMY_ENABLED) {
           set({ sharedDiaries: [...s.sharedDiaries, diary] });
+          if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryAdded) {
+            sharedRoomSyncHandlers.onSharedDiaryAdded(diary);
+          }
           return diary;
         }
         const st = sharedStateOf(s, roomId);
@@ -703,6 +832,9 @@ export const useStore = create<State>()(
           sharedRewards: [...(s.sharedRewards ?? []), { roomId, userId: ME.id, date, diaryId: diary.id, amount: SHARED_FIRST_DIARY_CLOVERS, at: Date.now() }],
           sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, clovers: st.clovers + SHARED_FIRST_DIARY_CLOVERS } },
         });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryAdded) {
+          sharedRoomSyncHandlers.onSharedDiaryAdded(diary);
+        }
         return diary;
       },
       updateSharedDiary: (id, text) => {
@@ -710,7 +842,11 @@ export const useStore = create<State>()(
         const d = s.sharedDiaries.find((x) => x.id === id);
         const body = text.trim();
         if (!d || !body || d.authorId !== ME.id || d.date !== kstDateKey()) return false;
-        set({ sharedDiaries: s.sharedDiaries.map((x) => (x.id === id ? { ...x, text: body, updatedAt: Date.now() } : x)) });
+        const updated: SharedDiary = { ...d, text: body, updatedAt: Date.now() };
+        set({ sharedDiaries: s.sharedDiaries.map((x) => (x.id === id ? updated : x)) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryUpdated) {
+          sharedRoomSyncHandlers.onSharedDiaryUpdated(updated);
+        }
         return true;
       },
       addSharedComment: (diaryId, text) => {
@@ -721,6 +857,9 @@ export const useStore = create<State>()(
         if (!d || !room || !body || !room.members.some((m) => m.id === ME.id)) return null;
         const c: SharedComment = { id: uid(), diaryId, roomId: d.roomId, authorId: ME.id, authorName: ME.name, createdAt: Date.now(), updatedAt: null, text: body };
         set({ sharedComments: [...s.sharedComments, c] });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentAdded) {
+          sharedRoomSyncHandlers.onSharedCommentAdded(c);
+        }
         return c;
       },
       updateSharedComment: (id, text) => {
@@ -728,7 +867,11 @@ export const useStore = create<State>()(
         const c = s.sharedComments.find((x) => x.id === id);
         const body = text.trim();
         if (!c || !body || c.authorId !== ME.id) return false;
-        set({ sharedComments: s.sharedComments.map((x) => (x.id === id ? { ...x, text: body, updatedAt: Date.now() } : x)) });
+        const updated: SharedComment = { ...c, text: body, updatedAt: Date.now() };
+        set({ sharedComments: s.sharedComments.map((x) => (x.id === id ? updated : x)) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentUpdated) {
+          sharedRoomSyncHandlers.onSharedCommentUpdated(updated);
+        }
         return true;
       },
       deleteSharedComment: (id) => {
@@ -736,6 +879,9 @@ export const useStore = create<State>()(
         const c = s.sharedComments.find((x) => x.id === id);
         if (!c || c.authorId !== ME.id) return false;
         set({ sharedComments: s.sharedComments.filter((x) => x.id !== id) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentDeleted) {
+          sharedRoomSyncHandlers.onSharedCommentDeleted(id);
+        }
         return true;
       },
       unlock: () => set({ unlocked: true }),
@@ -821,6 +967,9 @@ export const useStore = create<State>()(
           sharedMemberDays: { ...s.sharedMemberDays, [roomId]: days },
           sharedBadges: add.length ? { ...s.sharedBadges, [roomId]: nextEarned } : s.sharedBadges,
         });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), nextEarned, days);
+        }
         return add;
       },
       markBadgesNotified: (roomId, ids) => {
@@ -830,6 +979,9 @@ export const useStore = create<State>()(
         const next = { ...cur };
         ids.forEach((id) => { const b = next[id]; if (b) next[id] = { ...b, notified: true }; });
         set({ sharedBadges: { ...s.sharedBadges, [roomId]: next } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), next, s.sharedMemberDays?.[roomId]);
+        }
       },
       resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [] }),
     }),
