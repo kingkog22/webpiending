@@ -130,21 +130,21 @@ export interface ThemeDef {
   released?: boolean | undefined;
 }
 
-/** All 5 personal-room themes. Unfinished seasons are `released: false` until their design stage ships. */
+/** All 5 personal-room themes released to general users (basic free + 4 seasonal themes at 1 ticket each). */
 export const PERSONAL_THEME_CATALOG: ThemeDef[] = [
   { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: true },
-  { id: "spring", name: "봄", emoji: "🌸", ticketCost: 1, wall: "#FFF3E1", wall2: "#FAE3E7", floor: "#EBDCC2", bg: "#FBE3E9", released: false },
-  { id: "summer", name: "여름", emoji: "🌊", ticketCost: 1, wall: "#B8DFF5", wall2: "#B8DFF5", floor: "#EFE1C8", bg: "#D8EFFA", released: false },
-  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#F9ECD7", wall2: "#F5E4CA", floor: "#D5AC7D", bg: "#F8E3C6", released: false },
-  { id: "winter", name: "겨울", emoji: "❄️", ticketCost: 1, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: false },
+  { id: "spring", name: "봄", emoji: "🌸", ticketCost: 1, wall: "#FFF3E1", wall2: "#FAE3E7", floor: "#EBDCC2", bg: "#FBE3E9", released: true },
+  { id: "summer", name: "여름", emoji: "🌊", ticketCost: 1, wall: "#B8DFF5", wall2: "#B8DFF5", floor: "#EFE1C8", bg: "#D8EFFA", released: true },
+  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#F9ECD7", wall2: "#F5E4CA", floor: "#D5AC7D", bg: "#F8E3C6", released: true },
+  { id: "winter", name: "겨울", emoji: "❄️", ticketCost: 1, wall: "#C5DEEF", wall2: "#BCD7EA", floor: "#F2E8DB", bg: "#E6F0F8", released: true },
 ];
 
-/** Themes general users can purchase & apply (released only). */
+/** Themes general users can purchase & apply (released only — excludes legacy witch/princess/christmas). */
 export const THEMES: ThemeDef[] = PERSONAL_THEME_CATALOG.filter((t) => t.released !== false);
 
-/** Dev-only: any registered personal theme (including unreleased seasons) can be previewed for design review. */
+/** Returns true for any registered personal theme that supports free preview (excludes legacy themes). */
 export const isPreviewablePersonalTheme = (id: string | undefined | null): id is ThemeId =>
-  !!id && PERSONAL_THEME_CATALOG.some((t) => t.id === id);
+  !!id && THEMES.some((t) => t.id === id);
 
 export const previewThemeById = (id: ThemeId | string): ThemeDef =>
   PERSONAL_THEME_CATALOG.find((t) => t.id === id) ?? LEGACY_THEMES.find((t) => t.id === id) ?? PERSONAL_THEME_CATALOG[0]!;

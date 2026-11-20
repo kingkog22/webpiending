@@ -169,6 +169,20 @@ export interface AddDiaryResult {
   totalDiaryDays?: number;
 }
 
+/** Structured result for personal-room theme purchase (designed to map 1:1 to a future Supabase RPC). */
+export type ThemePurchaseResult =
+  | { ok: true; themeId: ThemeId; spentTickets: number }
+  | {
+      ok: false;
+      reason: "invalid" | "already_owned" | "insufficient_tickets";
+      required: number;
+      owned: number;
+    };
+
+/** Pure ownership helper for personal themes ("basic" is always owned). */
+export const isPersonalThemeOwned = (themeId: ThemeId, ownedThemes: readonly ThemeId[]): boolean =>
+  themeId === "basic" || ownedThemes.includes(themeId);
+
 interface State {
   clovers: number;
   tickets: number;
@@ -237,6 +251,10 @@ interface State {
   requestInstallFurniture: (furnitureId: string) => boolean;
   /** Consumes and clears the one-time furniture installation request so refresh or re-entry never duplicates installation. */
   consumePendingInstall: () => string | null;
+  /** Purchases an unowned personal theme with theme tickets and applies it atomically (never uses clovers, blocks duplicates/negative balance). */
+  purchasePersonalTheme: (t: ThemeId) => ThemePurchaseResult;
+  /** Applies an already-owned personal theme at 0 cost (strictly blocks unowned or unavailable themes). */
+  applyPersonalTheme: (t: ThemeId) => boolean;
   changeTheme: (t: ThemeId) => boolean;
   setBasicRoomColor: (c: string) => void;
   createSharedRoom: (name: string) => SharedRoom;
@@ -485,16 +503,49 @@ export const useStore = create<State>()(
         set({ pendingInstallId: null });
         return id;
       },
+      purchasePersonalTheme: (t) => {
+        const s = get();
+        const safeTickets = Math.max(0, s.tickets);
+        if (!isAvailableTheme(t)) {
+          return { ok: false, reason: "invalid", required: 0, owned: safeTickets };
+        }
+        if (isPersonalThemeOwned(t, s.ownedThemes)) {
+          return { ok: false, reason: "already_owned", required: 0, owned: safeTickets };
+        }
+        const cost = Math.max(0, themeById(t).ticketCost);
+        if (safeTickets < cost || s.tickets - cost < 0) {
+          return { ok: false, reason: "insufficient_tickets", required: cost, owned: safeTickets };
+        }
+        const today = dateKey();
+        const nextOwnedThemes = Array.from(new Set<ThemeId>(["basic", ...s.ownedThemes, t]));
+        // Atomic state update: deduct ticket + grant permanent ownership + apply theme + update today's snapshot
+        set({
+          tickets: s.tickets - cost,
+          ownedThemes: nextOwnedThemes,
+          theme: t,
+          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+        });
+        return { ok: true, themeId: t, spentTickets: cost };
+      },
+      applyPersonalTheme: (t) => {
+        if (!isAvailableTheme(t)) return false;
+        const s = get();
+        if (!isPersonalThemeOwned(t, s.ownedThemes)) return false;
+        if (t === s.theme) return true;
+        const today = dateKey();
+        set({
+          theme: t,
+          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+        });
+        return true;
+      },
       changeTheme: (t) => {
         if (!isAvailableTheme(t)) return false;
         const s = get();
-        if (t === s.theme) return true;
-        const owned = s.ownedThemes.includes(t);
-        const cost = owned ? 0 : themeById(t).ticketCost;
-        if (s.tickets < cost) return false;
-        const today = dateKey();
-        set({ theme: t, tickets: s.tickets - cost, ownedThemes: owned ? s.ownedThemes : [...s.ownedThemes, t], snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } } });
-        return true;
+        if (isPersonalThemeOwned(t, s.ownedThemes)) {
+          return get().applyPersonalTheme(t);
+        }
+        return get().purchasePersonalTheme(t).ok;
       },
       setBasicRoomColor: (c) => set({ basicRoomColor: c }),
       createSharedRoom: (name) => {

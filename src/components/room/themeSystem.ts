@@ -1,5 +1,24 @@
 import { createElement, type ReactNode } from "react";
 import { AutumnBed, AutumnChair, AutumnDesk } from "./autumnFurniture";
+import { WinterBed, WinterChair, WinterDesk } from "./winterFurniture";
+import {
+  WinterBookshelf,
+  WinterCushion,
+  WinterDresser,
+  WinterFrame,
+  WinterFullMirror,
+  WinterIndoorTree,
+  WinterLamp,
+  WinterPartition,
+  WinterPlant,
+  WinterRoundTable,
+  WinterRug,
+  WinterSideTable,
+  WinterSofa,
+  WinterTvStand,
+  WinterVanity,
+  WinterWardrobe,
+} from "./winterShopFurniture";
 import {
   AutumnBookshelf,
   AutumnCushion,
@@ -109,8 +128,8 @@ export interface ThemeRoomShellConfig {
   directionalIntensity: number;
   sparkle?: { color: string; size: number; speed: number } | undefined;
   candles?: boolean | undefined;
-  /** "blossom" draws cherry blossoms, "summer" draws shells/starfish/droplets, "autumn" draws maple leaves/acorns, "plain" draws solid wall */
-  wallPattern?: "text" | "blossom" | "summer" | "autumn" | "plain" | undefined;
+  /** "blossom" draws cherry blossoms, "summer" draws shells/starfish/droplets, "autumn" draws maple leaves/acorns, "winter" draws snowflakes, "plain" draws solid wall */
+  wallPattern?: "text" | "blossom" | "summer" | "autumn" | "winter" | "plain" | undefined;
   /** warm tint of the ambient light (default: white) */
   ambientColor?: string | undefined;
   /** key light position relative to the room center (default [5, 9, 6]) */
@@ -132,6 +151,10 @@ export interface ThemeDoorLook {
   shell?: string;
   /** small 3D maple leaf ornament on the door panel (autumn) */
   maple?: string;
+  /** small 3D white snowflake ornament on the door panel (winter) */
+  snowflake?: string;
+  /** optional pastel arch header molding on the door (winter) */
+  arch?: boolean;
 }
 /** Optional per-theme wall-clock colors (defaults = the original basic clock). */
 export interface ThemeClockLook {
@@ -142,6 +165,10 @@ export interface ThemeClockLook {
   starfish?: string;
   /** small 3D maple leaf ornament on the clock rim (autumn) */
   maple?: string;
+  /** white snowflake outer frame + ice-blue clock dial (winter) */
+  snowflake?: string;
+  /** optional tinted clock face background */
+  faceColor?: string;
 }
 
 export interface ThemeParticleLayer {
@@ -184,6 +211,22 @@ export interface ThemeForestConfig {
   fallingLeafCount: number;
 }
 
+export interface ThemeWinterConfig {
+  /** Snow terrain ground Y height (kept cleanly below room floor bottom at y = -0.20) */
+  groundY: number;
+  /** Number of snow-covered exterior conifer trees */
+  treeCount: number;
+  /** Number of gently falling white snowflakes (InstancedMesh) */
+  snowCount: number;
+}
+
+export interface ThemeSpringMeadowConfig {
+  /** Spring meadow ground Y height (kept cleanly below room floor bottom at y = -0.20) */
+  groundY: number;
+  /** Number of exterior cherry blossom trees */
+  treeCount: number;
+}
+
 /**
  * Per-theme exterior backdrop (sky dome gradient, seasonal particles, fog, ambient glow) configuration.
  */
@@ -198,6 +241,10 @@ export interface ThemeBackdropConfig {
   ocean?: ThemeOceanConfig | undefined;
   /** optional autumn maple forest + fallen/falling leaves exterior (autumn) */
   forest?: ThemeForestConfig | undefined;
+  /** optional winter snow village + frozen pond + cabin + campfire + conifers exterior (winter) */
+  winter?: ThemeWinterConfig | undefined;
+  /** optional spring cherry-blossom meadow + picnic + emerald pond exterior (spring, Stage 8-6) */
+  springMeadow?: ThemeSpringMeadowConfig | undefined;
 }
 
 /**
@@ -326,6 +373,10 @@ const SPRING_BACKDROP: ThemeBackdropConfig = {
   fog: "#FFE6EC",
   glow: { color: "#FFE9A8", intensity: 0.4 },
   sun: { color: "#FFF0B8", opacity: 0.55, size: 22 },
+  springMeadow: {
+    groundY: -0.22,
+    treeCount: 14,
+  },
 };
 
 /** Summer palette (6-1): sky #B8DFF5, mint #BCE5DB, cream #FFF5E6, sand #DEC39C, aqua #79CFCF. */
@@ -457,6 +508,66 @@ const AUTUMN_BACKDROP: ThemeBackdropConfig = {
   },
 };
 
+/** Winter palette (8-1): snow #F7F5EF, ice blue #C5DEEF, dusty blue #9CAEC9, silver gray #DCDDE3, warm wood #DFCCB5. */
+export const WINTER_PALETTE = {
+  snow: "#F7F5EF",
+  ice: "#C5DEEF",
+  dusty: "#9CAEC9",
+  silver: "#DCDDE3",
+  wood: "#DFCCB5",
+} as const;
+
+const WINTER_ROOM_SHELL: ThemeRoomShellConfig = {
+  wall: WINTER_PALETTE.ice,
+  wall2: "#BCD7EA",
+  floor: "#F2E8DB",
+  trim: WINTER_PALETTE.snow,
+  bg: "#E6F0F8",
+  light: "#FFF8EE",
+  dark: false,
+  floorPattern: "plank",
+  motif: "❄",
+  motifColor: "rgba(255,255,255,0.65)",
+  wallPattern: "winter",
+  ambientIntensity: 0.70,
+  directionalIntensity: 1.50,
+  ambientColor: "#F5FAFF",
+  lightOffset: [5, 9, 6],
+  shadowRadius: 4,
+  door: {
+    frame: WINTER_PALETTE.wood,
+    doorway: "#63758C",
+    panel: WINTER_PALETTE.ice,
+    panelHover: "#D3E7F5",
+    inset: "#DCECF7",
+    knob: "#F3D999",
+    snowflake: WINTER_PALETTE.snow,
+    arch: true,
+  },
+  clock: {
+    body: WINTER_PALETTE.snow,
+    hourHand: "#46586F",
+    minuteHand: "#637892",
+    secondHand: WINTER_PALETTE.dusty,
+    center: WINTER_PALETTE.dusty,
+    snowflake: WINTER_PALETTE.snow,
+    faceColor: "#DCECF7",
+  },
+};
+
+const WINTER_BACKDROP: ThemeBackdropConfig = {
+  sky: [WINTER_PALETTE.ice, "#F4F7FB"],
+  layers: [],
+  fog: "#EEF4FA",
+  glow: { color: "#FFF3DC", intensity: 0.28 },
+  sun: { color: "#FFF8E4", opacity: 0.52, size: 22 },
+  winter: {
+    groundY: -0.22,
+    treeCount: 16,
+    snowCount: 90,
+  },
+};
+
 /**
  * Central registry of the 5 personal-room themes (basic + 4 seasons).
  * In Stage 4-2, seasonal entries inherit the safe baseline structure so each season (spring, summer, autumn, winter)
@@ -556,8 +667,30 @@ export const PERSONAL_THEME_SYSTEM: Record<PersonalThemeId, PersonalThemeDesignS
   winter: {
     id: "winter",
     furniture: { ...BASIC_FURNITURE_TOKENS },
-    roomShell: { ...BASIC_ROOM_SHELL, motif: "❄" },
-    backdrop: { ...BASIC_BACKDROP },
+    roomShell: WINTER_ROOM_SHELL,
+    backdrop: WINTER_BACKDROP,
+    // 8-2 & 8-3: winter-only designs for all 19 personal-room furniture pieces
+    furnitureRenderers: {
+      bed: () => createElement(WinterBed),
+      desk: ({ onDiaryClick }) => createElement(WinterDesk, { onDiaryClick }),
+      chair: () => createElement(WinterChair),
+      sofa: () => createElement(WinterSofa),
+      roundtable: () => createElement(WinterRoundTable),
+      sidetable: () => createElement(WinterSideTable),
+      bookshelf: () => createElement(WinterBookshelf),
+      wardrobe: () => createElement(WinterWardrobe),
+      dresser: () => createElement(WinterDresser),
+      lamp: () => createElement(WinterLamp),
+      rug: () => createElement(WinterRug),
+      plant: () => createElement(WinterPlant),
+      partition: () => createElement(WinterPartition),
+      frame: () => createElement(WinterFrame),
+      fullmirror: () => createElement(WinterFullMirror),
+      vanity: () => createElement(WinterVanity),
+      indoortree: () => createElement(WinterIndoorTree),
+      tvstand: () => createElement(WinterTvStand),
+      cushion: () => createElement(WinterCushion),
+    },
   },
 };
 

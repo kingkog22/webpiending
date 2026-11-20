@@ -6,18 +6,15 @@ import { TopBar } from "@/components/ui-kit";
 import {
   furnitureById,
   PERSONAL_SHOP_FURNITURE,
-  PERSONAL_THEME_CATALOG,
   THEMES,
   type ThemeDef,
   type ThemeId,
 } from "@/lib/catalog";
 import { useStore } from "@/lib/store";
 
-/** Dev-only: allows inspecting unreleased seasonal themes in the shop without exposing them to general users. */
-const DEV_PREVIEW_ENABLED = import.meta.env.DEV;
-
-export function getShopThemeTabs(isDev: boolean): ThemeDef[] {
-  return isDev ? PERSONAL_THEME_CATALOG : THEMES;
+/** All 5 released personal themes (basic + 4 seasons) are shown to all users in the shop. */
+export function getShopThemeTabs(_isDev?: boolean): ThemeDef[] {
+  return THEMES;
 }
 
 export function isShopThemeOwned(themeId: ThemeId, ownedThemes: ThemeId[]): boolean {
@@ -83,7 +80,7 @@ function Shop() {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [shortageInfo, setShortageInfo] = useState<{ required: number; owned: number; shortage: number } | null>(null);
 
-  const themeTabs = getShopThemeTabs(DEV_PREVIEW_ENABLED);
+  const themeTabs = getShopThemeTabs();
   const activeTab = themeTabs.find((t) => t.id === selectedTheme) ?? themeTabs[0]!;
   const themeOwned = isShopThemeOwned(activeTab.id, ownedThemes);
 

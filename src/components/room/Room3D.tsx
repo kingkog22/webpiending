@@ -45,6 +45,7 @@ interface RoomStyle {
   blossomWall?: boolean;
   summerWall?: boolean;
   autumnWall?: boolean;
+  winterWall?: boolean;
   /** true = no wall motif at all (basic personal room) */
   plainWall?: boolean;
   ambientIntensity?: number;
@@ -68,6 +69,7 @@ function shellStyle(id: string): RoomStyle {
     ...(sh.wallPattern === "blossom" ? { blossomWall: true } : {}),
     ...(sh.wallPattern === "summer" ? { summerWall: true } : {}),
     ...(sh.wallPattern === "autumn" ? { autumnWall: true } : {}),
+    ...(sh.wallPattern === "winter" ? { winterWall: true } : {}),
     ...(sh.wallPattern === "plain" ? { plainWall: true } : {}),
     ambientIntensity: sh.ambientIntensity,
     directionalIntensity: sh.directionalIntensity,
@@ -348,6 +350,70 @@ function drawAutumnWall(c: CanvasRenderingContext2D, top: string, bottom: string
     for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
       if (i % 4 === 3) acorn(fx + ox, fy + oy, 7.2, rot);
       else maple(fx + ox, fy + oy, 8.6, rot, leafColors[i % leafColors.length]!);
+    }
+  }
+}
+
+/** Delicate tile-safe winter wallpaper (varied white 6-branch snowflakes & soft dots) on ice-blue gradient. */
+function drawWinterWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  const drawFlake = (x: number, y: number, r: number, rot: number, alpha: number, detailed: boolean) => {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.strokeStyle = `rgba(255,255,255,${alpha})`;
+    c.fillStyle = `rgba(255,255,255,${alpha})`;
+    c.lineCap = "round";
+    c.lineWidth = Math.max(1.1, r * 0.13);
+    for (let k = 0; k < 6; k++) {
+      c.save();
+      c.rotate((k * Math.PI) / 3);
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.lineTo(0, -r);
+      c.stroke();
+      if (detailed) {
+        const b1 = r * 0.54;
+        const t1 = r * 0.30;
+        c.beginPath();
+        c.moveTo(-t1 * 0.65, -b1 - t1 * 0.55);
+        c.lineTo(0, -b1);
+        c.lineTo(t1 * 0.65, -b1 - t1 * 0.55);
+        c.stroke();
+      }
+      c.restore();
+    }
+    c.beginPath();
+    c.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  };
+
+  // Generous spacing (9 snowflakes + 7 tiny snow dots per tile) so wallpaper stays calm and uncluttered
+  const radii = [10.2, 7.6, 8.8, 6.4, 9.5, 7.2, 8.2, 6.8, 9.0];
+  for (let i = 0; i < 9; i++) {
+    const fx = (i * 89 + seed * 47) % 256;
+    const fy = (i * 73 + seed * 29 + (i % 3) * 31) % 256;
+    const r = radii[i % radii.length]!;
+    const rot = ((i * 0.41 + seed * 0.23) % 1.0) * (Math.PI / 3);
+    const alpha = 0.52 + (i % 3) * 0.11;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      drawFlake(fx + ox, fy + oy, r, rot, alpha, r >= 7.5);
+    }
+  }
+  // Tiny delicate snow specks between flakes
+  for (let i = 0; i < 7; i++) {
+    const dx = (i * 107 + seed * 61 + 37) % 256;
+    const dy = (i * 83 + seed * 41 + 19) % 256;
+    const rad = 1.4 + (i % 3) * 0.55;
+    c.fillStyle = "rgba(255,255,255,0.46)";
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      c.beginPath();
+      c.arc(dx + ox, dy + oy, rad, 0, Math.PI * 2);
+      c.fill();
     }
   }
 }
@@ -805,20 +871,22 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
     if (st.summerWall) { drawSummerWall(c, p.wall, "#D2ECFA", 7); return; }
     if (st.autumnWall) { drawAutumnWall(c, p.wall, "#F4E1C5", 7); return; }
+    if (st.winterWall) { drawWinterWall(c, p.wall, "#D6E8F5", 7); return; }
     c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
     if (plainWall) return; // basic: clean solid wall, no motif at any room color
     c.fillStyle = st.motifColor;
     c.font = "20px serif";
     for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
-  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, plainWall]);
+  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, st.winterWall, plainWall]);
   wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
   // side (left) wall: matches back wall pattern for seasonal themes, otherwise a flat wall2 fill
   const sideTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall2, "#F8DADD", st.motifColor, 3); return; }
     if (st.summerWall) { drawSummerWall(c, p.wall2, "#D2ECFA", 3); return; }
     if (st.autumnWall) { drawAutumnWall(c, p.wall2, "#F0D9BA", 3); return; }
+    if (st.winterWall) { drawWinterWall(c, p.wall2, "#CDE1F0", 3); return; }
     c.fillStyle = p.wall2; c.fillRect(0, 0, 256, 256);
-  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall]);
+  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, st.winterWall]);
   sideTex.repeat.set((D + 0.3) / 4, 3.4 / 4);
   const S = Math.max(W, D) / 2 + 1;
   const lighting = resolveRoomLighting(st);

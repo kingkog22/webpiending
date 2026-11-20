@@ -339,7 +339,7 @@ function PastelRug() {
   );
 }
 
-export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string; shell?: string; maple?: string }
+export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string; shell?: string; maple?: string; snowflake?: string }
 
 export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefined; look?: DiaryLook | undefined }) {
   const cover = useRef<THREE.Group>(null);
@@ -384,7 +384,9 @@ export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefine
             ? <ShellOrnament color={K.shell} accent="#FFF5E6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={2.4} />
             : K.maple
               ? <MapleOrnament color={K.maple} stem="#8B6240" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={1.35} />
-              : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
+              : K.snowflake
+                ? <SnowflakeOrnament color={K.snowflake} position={[0.25, 0.072, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={1.25} />
+                : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
         {/* decorative clasp strap on the right edge */}
         <RBox p={[0.48, 0.044, 0]} s={[0.045, 0.036, 0.1]} c={S.cream} rad={0.008} r={0.85} />
       </group>
@@ -398,15 +400,16 @@ export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefine
   );
 }
 
-let faceTex: THREE.CanvasTexture | null = null;
-function clockFace() {
-  if (faceTex) return faceTex;
+const faceTexCache = new Map<string, THREE.CanvasTexture>();
+function clockFace(bgColor = "#fffdf7") {
+  const cached = faceTexCache.get(bgColor);
+  if (cached) return cached;
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const g = c.getContext("2d")!;
-  g.fillStyle = "#fffdf7";
+  g.fillStyle = bgColor;
   g.beginPath(); g.arc(128, 128, 128, 0, Math.PI * 2); g.fill();
-  g.fillStyle = "#7a5f4c";
+  g.fillStyle = bgColor === "#fffdf7" ? "#7a5f4c" : "#46586F";
   g.font = "bold 30px 'Jua', 'Gaegu', sans-serif";
   g.textAlign = "center";
   g.textBaseline = "middle";
@@ -414,9 +417,10 @@ function clockFace() {
     const a = (n / 12) * Math.PI * 2;
     g.fillText(String(n), 128 + Math.sin(a) * 98, 128 - Math.cos(a) * 98);
   }
-  faceTex = new THREE.CanvasTexture(c);
-  faceTex.colorSpace = THREE.SRGBColorSpace;
-  return faceTex;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  faceTexCache.set(bgColor, tex);
+  return tex;
 }
 
 /** Wall clock showing the user's real local time (browser timezone). */
@@ -531,6 +535,42 @@ export function MapleOrnament({ color = "#D98B50", stem = "#AC7955", position, r
   );
 }
 
+/** Delicate 6-branch 3D white snowflake ornament (faces +z). Used for winter door & clock accents. */
+export function SnowflakeOrnament({ color = "#F7F5EF", position, rotation, scale = 1 }: {
+  color?: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: number;
+}) {
+  return (
+    <group position={position} rotation={rotation ?? [0, 0, 0]} scale={scale}>
+      {[0, 1, 2].map((i) => (
+        <mesh key={i} rotation={[0, 0, (i * Math.PI) / 3]}>
+          <boxGeometry args={[0.014, 0.13, 0.012]} />
+          <meshStandardMaterial color={color} roughness={0.82} />
+        </mesh>
+      ))}
+      {[0, 1, 2, 3, 4, 5].map((i) => {
+        const a = (i * Math.PI) / 3;
+        const r = 0.046;
+        return (
+          <group key={`t-${i}`} position={[Math.sin(a) * r, Math.cos(a) * r, 0]} rotation={[0, 0, -a]}>
+            <mesh position={[-0.012, 0.008, 0]} rotation={[0, 0, 0.65]}>
+              <boxGeometry args={[0.009, 0.026, 0.01]} />
+              <meshStandardMaterial color={color} roughness={0.82} />
+            </mesh>
+            <mesh position={[0.012, 0.008, 0]} rotation={[0, 0, -0.65]}>
+              <boxGeometry args={[0.009, 0.026, 0.01]} />
+              <meshStandardMaterial color={color} roughness={0.82} />
+            </mesh>
+          </group>
+        );
+      })}
+      <mesh position={[0, 0, 0.004]}>
+        <sphereGeometry args={[0.014, 10, 8]} />
+        <meshStandardMaterial color={color} roughness={0.8} />
+      </mesh>
+    </group>
+  );
+}
+
 export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
   const L = {
     body: "#ffb3c1", hourHand: "#5b4636", minuteHand: "#8a6f5a", secondHand: "#ff8fa3", center: "#ff8fa3",
@@ -556,7 +596,7 @@ export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
       </mesh>
       <mesh position={[0, 0, 0.045]}>
         <circleGeometry args={[0.36, 48]} />
-        <meshStandardMaterial map={clockFace()} roughness={0.8} />
+        <meshStandardMaterial map={clockFace(L.faceColor)} roughness={0.8} />
       </mesh>
       <group ref={hour} position={[0, 0, 0.055]}>
         <mesh position={[0, 0.08, 0]}><boxGeometry args={[0.035, 0.17, 0.01]} /><meshStandardMaterial color={L.hourHand} /></mesh>
@@ -579,6 +619,31 @@ export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
         </>
       )}
       {L.maple && <MapleOrnament color={L.maple} position={[0.31, 0.31, 0.056]} rotation={[0, 0, -0.35]} scale={1.3} />}
+      {L.snowflake && (
+        <>
+          {/* White 6-point snowflake outer rim medallions around the clock frame */}
+          {[0, 1, 2, 3, 4, 5].map((i) => {
+            const a = (i * Math.PI) / 3;
+            const col = L.snowflake!;
+            return (
+              <group key={i} position={[Math.sin(a) * 0.44, Math.cos(a) * 0.44, 0.01]} rotation={[0, 0, -a]}>
+                <mesh castShadow>
+                  <boxGeometry args={[0.042, 0.13, 0.058]} />
+                  <meshStandardMaterial color={col} roughness={0.84} />
+                </mesh>
+                <mesh position={[0, 0.07, 0]} castShadow>
+                  <sphereGeometry args={[0.036, 10, 8]} />
+                  <meshStandardMaterial color={col} roughness={0.84} />
+                </mesh>
+              </group>
+            );
+          })}
+          <mesh position={[0, 0, 0.044]}>
+            <torusGeometry args={[0.375, 0.016, 10, 36]} />
+            <meshStandardMaterial color={L.snowflake} roughness={0.84} />
+          </mesh>
+        </>
+      )}
     </group>
   );
 }
@@ -610,15 +675,28 @@ export function Door({ onClick, look }: { onClick?: (() => void) | undefined; lo
     >
       {/* frame + dark doorway behind the panel */}
       <Box p={[0, 1.05, 0]} s={[0.06, 2.1, 1.1]} c={L.frame} />
+      {L.arch && (
+        <mesh position={[0.005, 2.06, 0]} rotation={[0, 0, Math.PI / 2]} scale={[0.45, 1, 1]} castShadow>
+          <cylinderGeometry args={[0.55, 0.55, 0.065, 24, 1, false, 0, Math.PI]} />
+          <Mat color={L.frame} rough={0.84} />
+        </mesh>
+      )}
       <Box p={[0.035, 1.0, 0]} s={[0.02, 1.92, 0.92]} c={L.doorway} />
       {/* hinge on the -z edge, panel swings toward +x (into the room) */}
       <group ref={panel} position={[0.06, 0, -0.45]}>
         <Box p={[0.02, 1.0, 0.45]} s={[0.04, 1.9, 0.9]} c={hover ? L.panelHover : L.panel} />
+        {L.arch && (
+          <mesh position={[0.02, 1.95, 0.45]} rotation={[0, 0, Math.PI / 2]} scale={[0.42, 1, 1]}>
+            <cylinderGeometry args={[0.45, 0.45, 0.042, 24, 1, false, 0, Math.PI]} />
+            <Mat color={hover ? L.panelHover : L.panel} rough={0.84} />
+          </mesh>
+        )}
         <Box p={[0.045, 1.4, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
         <Box p={[0.045, 0.6, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
         {L.blossom && <Blossom color={L.blossom} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2} />}
         {L.shell && <ShellOrnament color={L.shell} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.1} />}
         {L.maple && <MapleOrnament color={L.maple} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.2} />}
+        {L.snowflake && <SnowflakeOrnament color={L.snowflake} position={[0.058, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.1} />}
         <mesh position={[0.08, 1.0, 0.77]}>
           <sphereGeometry args={[0.06, 16, 16]} />
           <Mat color={L.knob} rough={0.3} />
@@ -1106,8 +1184,8 @@ function BaseFurnitureModel({
       // PRD 2-5 #09 Miniature Flower Pot: compact ivory ceramic pot, pastel-pink saucer, flat matte brown soil, slender green stem, 2 curved sage-green leaves, and 6-petal pastel-pink flower with cream-yellow center
       const petalColor =
         themeId === "autumn" ? "#E89B7C" :
-        themeId === "winter" ? "#DCE8F2" :
-        S.pink;
+          themeId === "winter" ? "#DCE8F2" :
+            S.pink;
       const stemColor = "#8EB480";
       return (
         <group>
@@ -1646,14 +1724,14 @@ function BaseFurnitureModel({
       if (useLegacyLook) {
         const foliageMain =
           themeId === "spring" ? "#ffb7c5" :
-          themeId === "autumn" ? "#e06d44" :
-          themeId === "winter" ? "#7aa38f" :
-          P.leaf;
+            themeId === "autumn" ? "#e06d44" :
+              themeId === "winter" ? "#7aa38f" :
+                P.leaf;
         const foliageSub =
           themeId === "spring" ? "#ffd6e0" :
-          themeId === "autumn" ? "#f2a65a" :
-          themeId === "winter" ? "#ffffff" :
-          "#76c482";
+            themeId === "autumn" ? "#f2a65a" :
+              themeId === "winter" ? "#ffffff" :
+                "#76c482";
         return (
           <group>
             <mesh position={[0, 0.28, 0]} castShadow receiveShadow>
@@ -1693,19 +1771,19 @@ function BaseFurnitureModel({
       }
       const canopyPrimary =
         themeId === "spring" ? "#F4C5CC" :
-        themeId === "autumn" ? "#E28B6B" :
-        themeId === "winter" ? "#9BB8A8" :
-        S.sage;
+          themeId === "autumn" ? "#E28B6B" :
+            themeId === "winter" ? "#9BB8A8" :
+              S.sage;
       const canopySecondary =
         themeId === "spring" ? "#FBE0E4" :
-        themeId === "autumn" ? "#EAB676" :
-        themeId === "winter" ? "#FFF5E6" :
-        "#CEE0C4";
+          themeId === "autumn" ? "#EAB676" :
+            themeId === "winter" ? "#FFF5E6" :
+              "#CEE0C4";
       const canopyDeep =
         themeId === "spring" ? "#E5AEBB" :
-        themeId === "autumn" ? "#C97254" :
-        themeId === "winter" ? "#7F9E8E" :
-        S.sageDeep;
+          themeId === "autumn" ? "#C97254" :
+            themeId === "winter" ? "#7F9E8E" :
+              S.sageDeep;
       return (
         <group>
           {/* Warm wooden planter saucer stand */}

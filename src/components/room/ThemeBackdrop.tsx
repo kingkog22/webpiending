@@ -5,7 +5,19 @@ import type { RoomBounds } from "@/lib/placement";
 import { AUTUMN_LEAF_COLORS, buildForestLayout, type ForestInstance } from "./forestLayout";
 import { PumpkinPatch, Scarecrow, WheatField } from "./AutumnVillageProps";
 import { drawMapleLeaf } from "./mapleLeaf";
-import { getThemeBackdrop, isPersonalThemeId, type ThemeForestConfig, type ThemeOceanConfig } from "./themeSystem";
+import { buildWinterLayout } from "./winterLayout";
+import {
+  CampfireArea, ChristmasTreeGroup, FallenBranches, FrozenPond, OutdoorLantern,
+  Snowfall, SnowmanSnowDrifts, SnowyShrubs, SnowySignpost, WinterCabin, WinterSnowman, WoodenSled,
+} from "./WinterVillageProps";
+import { buildSpringLayout } from "./springLayout";
+import { SpringButterflies, SpringPicnicArea, SpringPond } from "./SpringVillageProps";
+import { buildSummerBeachLayout, shorelineN, snToXZ } from "./summerLayout";
+import { SummerBeachScenery } from "./SummerBeachProps";
+import {
+  getThemeBackdrop, isPersonalThemeId, type ThemeForestConfig, type ThemeOceanConfig,
+  type ThemeSpringMeadowConfig, type ThemeWinterConfig,
+} from "./themeSystem";
 
 /**
  * Immersive per-theme surroundings drawn OUTSIDE the room shell (sky dome + particles + fog).
@@ -23,6 +35,8 @@ interface Backdrop {
   sun?: { color: string; opacity: number; size: number };
   ocean?: ThemeOceanConfig;
   forest?: ThemeForestConfig;
+  winter?: ThemeWinterConfig;
+  springMeadow?: ThemeSpringMeadowConfig;
 }
 
 const BACKDROPS: Record<string, Backdrop> = {
@@ -220,14 +234,110 @@ function Sun({ color, opacity, size, B, tex }: { color: string; opacity: number;
 
 const PETAL_TINTS = ["#F4C5D2", "#F9D7E0", "#FBE4EA", "#F0B6C7"];
 
+/** Stage 8-6-2 / 8-6-3: Periodic spring cherry-blossom wind gust schedule & envelope parameters. */
+export const SPRING_PETAL_GUST_CONFIG = {
+  /** Interval between wind gust starts in seconds (70s). */
+  intervalSec: 70,
+  /** Smooth ramp-up duration in seconds (0 → peak: 2s). */
+  rampUpSec: 2.0,
+  /** Peak wind gust hold duration in seconds (4s). */
+  holdSec: 4.0,
+  /** Smooth ramp-down duration in seconds (peak → 0: 2s). */
+  rampDownSec: 2.0,
+  /** Total gust duration in seconds (2.0 + 4.0 + 2.0 = 8.0s). */
+  durationSec: 8.0,
+  /** Max petal count multiplier during peak gust (46 → 138 on desktop). */
+  maxCountMultiplier: 3,
+  /** Max movement speed multiplier during peak gust (1.0x → 2.5x). */
+  maxSpeedMultiplier: 2.5,
+} as const;
+
+export type PetalGustPhase = "calm" | "ramp-up" | "peak" | "ramp-down";
+
+export interface PetalGustState {
+  /** Smooth wind intensity in [0, 1]. */
+  intensity: number;
+  /** Target number of active petals (baseCount .. baseCount * 3). */
+  activeCount: number;
+  /** Movement speed multiplier (1.0 .. 2.5). */
+  speedMult: number;
+  /** Current phase of the gust cycle. */
+  phase: PetalGustPhase;
+}
+
+function smoothstep01(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * (3 - 2 * u);
+}
+
 /**
- * Drifting cherry petals as ONE InstancedMesh (single draw call). Each petal has its own size,
- * tumble speed/axes, fall speed and sway phase. They spawn only outside the room footprint, are
- * unlit (MeshBasicMaterial) and non-raycastable, so characters/furniture/clicks are never affected.
+ * Pure evaluator for the periodic spring petal wind gust.
+ * Runs calm on entry (0..80s), then triggers a 6s gust every 80s (1.5s ramp-up, 3s peak, 1.5s ramp-down).
+ * Disabled when prefers-reduced-motion (still=true).
+ */
+export function evaluatePetalGust(elapsedSec: number, baseCount: number, still = false): PetalGustState {
+  const safeBase = Math.max(0, Math.round(baseCount));
+  if (still || !Number.isFinite(elapsedSec) || elapsedSec < SPRING_PETAL_GUST_CONFIG.intervalSec) {
+    return { intensity: 0, activeCount: safeBase, speedMult: 1, phase: "calm" };
+  }
+  const { intervalSec, rampUpSec, holdSec, rampDownSec, durationSec, maxCountMultiplier, maxSpeedMultiplier } =
+    SPRING_PETAL_GUST_CONFIG;
+  const localT = (elapsedSec - intervalSec) % intervalSec;
+  if (localT >= durationSec) {
+    return { intensity: 0, activeCount: safeBase, speedMult: 1, phase: "calm" };
+  }
+  let intensity: number;
+  let phase: PetalGustPhase;
+  if (localT < rampUpSec) {
+    intensity = smoothstep01(localT / rampUpSec);
+    phase = "ramp-up";
+  } else if (localT < rampUpSec + holdSec) {
+    intensity = 1;
+    phase = "peak";
+  } else {
+    intensity = smoothstep01(1 - (localT - rampUpSec - holdSec) / rampDownSec);
+    phase = "ramp-down";
+  }
+  const activeCount = Math.round(safeBase * (1 + (maxCountMultiplier - 1) * intensity));
+  const speedMult = 1 + (maxSpeedMultiplier - 1) * intensity;
+  return { intensity, activeCount, speedMult, phase };
+}
+
+/** Spawn a petal along the upwind (screen upper-left: -X / +Z) edge outside the room footprint. */
+function sampleUpwindPetalPos(B: RoomBounds, out: { [k: number]: number }, i: number) {
+  let x = 0, z = 0;
+  // Split between left-of-view (-X band) and front-left (+Z band) so diagonal (+X, -Z) stream fills the frame
+  if (Math.random() < 0.58) {
+    x = B.minX - 9.2 + Math.random() * 4.8;
+    z = B.minZ - 3.5 + Math.random() * (B.maxZ - B.minZ + 11.5);
+  } else {
+    x = B.minX - 7.5 + Math.random() * (B.maxX - B.minX + 8.5);
+    z = B.maxZ + 2.6 + Math.random() * 6.2;
+  }
+  const y = 1.1 + Math.random() * 6.4;
+  out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z;
+}
+
+/** Smoothly masks petals that drift inside the room shell footprint below roof height. */
+function petalRoomExclusionScale(B: RoomBounds, x: number, y: number, z: number): number {
+  if (y >= 3.35) return 1;
+  const dx = Math.max(B.minX - 0.35 - x, 0, x - (B.maxX + 0.55));
+  const dz = Math.max(B.minZ - 0.35 - z, 0, z - (B.maxZ + 0.55));
+  const dist = Math.hypot(dx, dz);
+  return dist >= 0.45 ? 1 : smoothstep01(dist / 0.45);
+}
+
+/**
+ * Drifting cherry petals as ONE pre-allocated InstancedMesh (single draw call, zero runtime allocations).
+ * Calm state keeps `baseCount` (46 on desktop) gentle petals; every ~80s a 6s spring wind gust ramps up
+ * to `baseCount * 3` (138) petals sweeping diagonally across the view at up to 2.5x speed, then returns
+ * smoothly to calm. Local timer resets cleanly on unmount/theme switch and pauses under reduced motion.
  */
 function Petals({ layer, B, still }: { layer: Layer; B: RoomBounds; still: boolean }) {
-  const count = Math.max(8, Math.round(layer.count * (isSmallScreen() ? 0.5 : 1)));
+  const baseCount = Math.max(8, Math.round(layer.count * (isSmallScreen() ? 0.5 : 1)));
+  const maxCount = baseCount * SPRING_PETAL_GUST_CONFIG.maxCountMultiplier;
   const mesh = useRef<THREE.InstancedMesh>(null);
+  const localTimeRef = useRef(0);
   const geo = useMemo(() => {
     const s = new THREE.Shape();
     s.moveTo(0, -0.5);
@@ -238,65 +348,148 @@ function Petals({ layer, B, still }: { layer: Layer; B: RoomBounds; still: boole
     return new THREE.ShapeGeometry(s);
   }, []);
   const data = useMemo(() => {
-    const pos = new Float32Array(count * 3);
-    const rot = new Float32Array(count * 3);
-    const spin = new Float32Array(count * 3);
-    const fall = new Float32Array(count);
-    const phase = new Float32Array(count);
-    const scale = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      samplePos(B, -0.3, 6, pos, i);
+    const pos = new Float32Array(maxCount * 3);
+    const rot = new Float32Array(maxCount * 3);
+    const spin = new Float32Array(maxCount * 3);
+    const fall = new Float32Array(maxCount);
+    const phase = new Float32Array(maxCount);
+    const scale = new Float32Array(maxCount);
+    const windVar = new Float32Array(maxCount);
+    const swayAmp = new Float32Array(maxCount);
+    const active = new Uint8Array(maxCount);
+    const vis = new Float32Array(maxCount);
+    for (let i = 0; i < maxCount; i++) {
+      if (i < baseCount) {
+        samplePos(B, -0.3, 6, pos, i);
+        active[i] = 1;
+        vis[i] = 1;
+      } else {
+        sampleUpwindPetalPos(B, pos, i);
+        active[i] = 0;
+        vis[i] = 0;
+      }
       for (let k = 0; k < 3; k++) { rot[i * 3 + k] = Math.random() * Math.PI * 2; spin[i * 3 + k] = (Math.random() - 0.5) * 2.4; }
       fall[i] = 0.55 + Math.random() * 0.9; // varied fall speed
       phase[i] = Math.random() * 20;
       scale[i] = 0.6 + Math.random() * 0.9; // varied size
+      windVar[i] = 0.72 + Math.random() * 0.62; // per-petal wind speed variation
+      swayAmp[i] = 0.7 + Math.random() * 0.65; // per-petal lateral flutter variation
     }
-    return { pos, rot, spin, fall, phase, scale };
-  }, [count, B]);
+    return { pos, rot, spin, fall, phase, scale, windVar, swayAmp, active, vis };
+  }, [baseCount, maxCount, B]);
   const tmp = useMemo(() => new THREE.Object3D(), []);
 
-  const write = (i: number) => {
-    tmp.position.set(data.pos[i * 3]!, data.pos[i * 3 + 1]!, data.pos[i * 3 + 2]!);
+  const write = (i: number, visScale: number) => {
+    const x = data.pos[i * 3]!, y = data.pos[i * 3 + 1]!, z = data.pos[i * 3 + 2]!;
+    const roomScale = visScale > 0.001 ? petalRoomExclusionScale(B, x, y, z) : 0;
+    const sc = layer.size * data.scale[i]! * visScale * roomScale;
+    tmp.position.set(x, y, z);
     tmp.rotation.set(data.rot[i * 3]!, data.rot[i * 3 + 1]!, data.rot[i * 3 + 2]!);
-    const sc = layer.size * data.scale[i]!;
     tmp.scale.set(sc, sc, sc);
     tmp.updateMatrix();
     mesh.current!.setMatrixAt(i, tmp.matrix);
   };
 
   useEffect(() => {
+    localTimeRef.current = 0;
     const m = mesh.current;
     if (!m) return;
     const c = new THREE.Color();
-    for (let i = 0; i < count; i++) { write(i); m.setColorAt(i, c.set(PETAL_TINTS[i % PETAL_TINTS.length]!)); }
+    for (let i = 0; i < maxCount; i++) {
+      write(i, data.vis[i]!);
+      m.setColorAt(i, c.set(PETAL_TINTS[i % PETAL_TINTS.length]!));
+    }
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, count]);
+  }, [data, maxCount]);
   useEffect(() => () => geo.dispose(), [geo]);
 
-  useFrame((state, raw) => {
+  useFrame((_state, raw) => {
     const m = mesh.current;
     if (still || !m) return;
     const dt = Math.min(raw, 0.05);
-    const t = state.clock.elapsedTime;
-    for (let i = 0; i < count; i++) {
+    localTimeRef.current += dt;
+    const t = localTimeRef.current;
+    const gust = evaluatePetalGust(t, baseCount, still);
+    const g = gust.intensity;
+    const speedMult = gust.speedMult;
+    const targetActive = gust.activeCount;
+    const spinMult = 1 + g * 1.65;
+    const minOutX = B.maxX + 8.6;
+    const minOutZ = B.minZ - 8.6;
+
+    for (let i = 0; i < maxCount; i++) {
+      const isBonus = i >= baseCount;
+      if (isBonus) {
+        if (i < targetActive) {
+          if (data.active[i] === 0) {
+            data.active[i] = 1;
+            data.vis[i] = 0.02;
+            sampleUpwindPetalPos(B, data.pos, i);
+          } else if (data.vis[i]! < 1) {
+            data.vis[i] = Math.min(1, data.vis[i]! + dt * 2.0);
+          }
+        } else if (data.active[i] === 1) {
+          // Gracefully fade out remaining bonus petals after gust without popping
+          data.vis[i] = Math.max(0, data.vis[i]! - dt * 0.85);
+          if (data.vis[i]! <= 0.001) {
+            data.active[i] = 0;
+            data.vis[i] = 0;
+            write(i, 0);
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+
       const ph = data.phase[i]!;
+      const wv = data.windVar[i]!;
+      const sa = data.swayAmp[i]!;
       const j = i * 3;
-      data.pos[j] = data.pos[j]! + (Math.sin(t * 0.6 + ph) * 0.35 + 0.12) * dt; // sway + gentle breeze
-      data.pos[j + 1] = data.pos[j + 1]! - layer.speed * data.fall[i]! * dt;
-      data.pos[j + 2] = data.pos[j + 2]! + Math.cos(t * 0.45 + ph) * 0.2 * dt;
-      data.rot[j] = data.rot[j]! + data.spin[j]! * dt;
-      data.rot[j + 1] = data.rot[j + 1]! + data.spin[j + 1]! * dt;
-      data.rot[j + 2] = data.rot[j + 2]! + data.spin[j + 2]! * dt;
-      if (data.pos[j + 1]! < -0.4) samplePos(B, 6, 6.6, data.pos, i);
-      write(i);
+      // Diagonal gust vector (+X, -Z) sweeps naturally from upper-left to lower-right in isometric view
+      const gustVx = g * 2.15 * wv;
+      const gustVz = -g * 1.65 * wv;
+      const swayFreq = 0.6 + g * 1.35;
+      const vx = Math.sin(t * swayFreq + ph) * (0.35 + g * 0.55) * sa + 0.12 + gustVx;
+      const vy = -layer.speed * data.fall[i]! * speedMult + Math.sin(t * 1.9 + ph * 1.3) * g * 0.24 * sa;
+      const vz = Math.cos(t * (0.45 + g * 1.15) + ph) * (0.2 + g * 0.45) * sa + gustVz;
+
+      const nx = data.pos[j]! + vx * dt;
+      const ny = data.pos[j + 1]! + vy * dt;
+      const nz = data.pos[j + 2]! + vz * dt;
+      data.pos[j] = nx;
+      data.pos[j + 1] = ny;
+      data.pos[j + 2] = nz;
+      data.rot[j] = data.rot[j]! + data.spin[j]! * spinMult * dt;
+      data.rot[j + 1] = data.rot[j + 1]! + data.spin[j + 1]! * spinMult * dt;
+      data.rot[j + 2] = data.rot[j + 2]! + data.spin[j + 2]! * spinMult * dt;
+
+      const outOfBounds = ny < -0.4 || (g > 0.05 && (nx > minOutX || nz < minOutZ)) || (isBonus && (nx > minOutX || nz < minOutZ));
+      if (outOfBounds) {
+        if (isBonus) {
+          if (i < targetActive && g > 0.08) {
+            sampleUpwindPetalPos(B, data.pos, i);
+          } else {
+            data.active[i] = 0;
+            data.vis[i] = 0;
+            write(i, 0);
+            continue;
+          }
+        } else if (g > 0.15) {
+          sampleUpwindPetalPos(B, data.pos, i);
+        } else {
+          samplePos(B, 6, 6.6, data.pos, i);
+        }
+      }
+      write(i, isBonus ? data.vis[i]! : 1);
     }
     m.instanceMatrix.needsUpdate = true;
   });
 
   return (
-    <instancedMesh ref={mesh} args={[geo, undefined, count]} raycast={noRay} frustumCulled={false}>
+    <instancedMesh ref={mesh} args={[geo, undefined, maxCount]} raycast={noRay} frustumCulled={false}>
       <meshBasicMaterial color="#ffffff" side={THREE.DoubleSide} transparent opacity={layer.opacity} depthWrite={false} />
     </instancedMesh>
   );
@@ -402,18 +595,6 @@ function getCurvedWaveGeo(length: number, width: number, curve: number): THREE.S
   return g;
 }
 
-/** Smooth curved shoreline coordinate `n_shore(s)` in diagonal room-aligned space (n = (x-z)/√2, s = (x+z)/√2).
- *  n < n_shore(s): wide sand beach under & left of the room; n > n_shore(s): open emerald-aqua ocean to the right. */
-function shorelineN(s: number): number {
-  return 4.95 + Math.sin(s * 0.13 + 0.35) * 1.15 + Math.cos(s * 0.25 - 0.45) * 0.52;
-}
-
-/** Converts diagonal beachfront coordinates (s, n) back to world (x, z) around room center (cx, cz). */
-function snToXZ(cx: number, cz: number, s: number, n: number): [number, number] {
-  const INV_SQRT2 = Math.SQRT1_2;
-  return [cx + (s + n) * INV_SQRT2, cz + (s - n) * INV_SQRT2];
-}
-
 let shorelineFoamGeoCache: THREE.BufferGeometry | null = null;
 /** Cached ribbon geometry following the exact curved shoreline `n_shore(s)` for animated surf wash. */
 function getShorelineFoamGeo(): THREE.BufferGeometry {
@@ -452,6 +633,12 @@ function getShorelineFoamGeo(): THREE.BufferGeometry {
 function OceanScenery({ cfg, B, still }: { cfg: ThemeOceanConfig; B: RoomBounds; still: boolean }) {
   const cx = (B.minX + B.maxX) / 2;
   const cz = (B.minZ + B.maxZ) / 2;
+  const small = isSmallScreen();
+  const beachLayout = useMemo(
+    () => (cfg.beach ? buildSummerBeachLayout(B) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cfg.beach, B.minX, B.maxX, B.minZ, B.maxZ],
+  );
 
   // Rich layered emerald -> aqua -> sky ocean texture with subtle painterly surface depth & ripple variations
   const waterTex = useMemo(() => {
@@ -876,6 +1063,9 @@ function OceanScenery({ cfg, B, still }: { cfg: ThemeOceanConfig; B: RoomBounds;
           <PalmTree position={[0, 0, 0]} scale={0.72} lean={0.18} rotY={0.55} />
         </group>
       )}
+
+      {/* Stage 8-6-3: Summer beach props (seashells, starfish, seaweed, sandcastle, sand play tools & barefoot footprints) */}
+      {beachLayout && <SummerBeachScenery layout={beachLayout} cx={cx} cz={cz} small={small} />}
     </group>
   );
 }
@@ -1290,6 +1480,482 @@ function AutumnForest({ cfg, B, still }: { cfg: ThemeForestConfig; B: RoomBounds
   );
 }
 
+/**
+ * Stage 8-1: Storybook snow-covered winter village exterior.
+ * Snowfield terrain with soft blue snow shadows & subtle earth glimpses, snow-laden conifer groves,
+ * frozen pond & wooden sled (upper-left), cozy winter cabin & animated campfire rest space (upper-right),
+ * independent Christmas tree group (outer-right), snowman & snowballs (outer-left), wooden fences & gentle snowfall.
+ */
+function WinterScene({ cfg, B, still, dotTex }: { cfg: ThemeWinterConfig; B: RoomBounds; still: boolean; dotTex: THREE.Texture | null }) {
+  const small = isSmallScreen();
+  const layout = useMemo(
+    () => buildWinterLayout(B, cfg.groundY, { treeCount: cfg.treeCount, small }),
+    [B, cfg.groundY, cfg.treeCount, small],
+  );
+
+  // Layer 1: Seamless toroidal fBm snowfield (soft snow white + pale blue snow shadows + subtle exposed earth/pebbles)
+  const snowTex = useMemo(() => {
+    const S = small ? 256 : 512;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    const img = g.createImageData(S, S);
+    const data = img.data;
+
+    const hash = (ix: number, iy: number, period: number, seed: number) => {
+      const wx = ((ix % period) + period) % period;
+      const wy = ((iy % period) + period) % period;
+      let h = Math.imul(wx, 374761393) ^ Math.imul(wy, 668265263) ^ Math.imul(seed, 1442695041);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const vnoise = (u: number, v: number, period: number, seed: number) => {
+      const x = u * period, y = v * period;
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy, period, seed);
+      const b = hash(ix + 1, iy, period, seed);
+      const d = hash(ix, iy + 1, period, seed);
+      const e = hash(ix + 1, iy + 1, period, seed);
+      return (a + (b - a) * sx) + ((d + (e - d) * sx) - (a + (b - a) * sx)) * sy;
+    };
+    const fbm = (u: number, v: number, seed: number) =>
+      vnoise(u, v, 3, seed) * 0.48 +
+      vnoise(u, v, 6, seed + 17) * 0.28 +
+      vnoise(u, v, 12, seed + 37) * 0.15 +
+      vnoise(u, v, 24, seed + 71) * 0.09;
+
+    const snowBright: [number, number, number] = [235, 240, 246]; // crisp matte winter snow (calibrated for bright lighting)
+    const snowShadow: [number, number, number] = [202, 217, 232]; // soft blue-grey snow drift shadow
+    const earthHint: [number, number, number] = [156, 143, 129];  // subtle exposed stone/earth glimpse
+
+    const lerp3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+    const smooth = (a: number, b: number, x: number) => {
+      const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    for (let y = 0; y < S; y++) {
+      const v = y / S;
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        const wx = (fbm(u + 0.17, v + 0.43, 23) - 0.5) * 0.16;
+        const wy = (fbm(u + 0.67, v + 0.29, 37) - 0.5) * 0.16;
+        const drift = fbm(u + wx, v + wy, 13);
+        const detail = fbm(u + 0.31, v + 0.59, 61);
+        const snowCol = lerp3(snowShadow, snowBright, smooth(0.30, 0.72, drift));
+        // Only tiny sparse earth/pebble glimpses (<8%) so snowfield feels organic without looking muddy
+        const earthMask = smooth(0.76, 0.88, detail) * (1 - smooth(0.45, 0.72, drift));
+        const col = lerp3(snowCol, earthHint, earthMask * 0.65);
+
+        const idx = (y * S + x) * 4;
+        data[idx] = col[0];
+        data[idx + 1] = col[1];
+        data[idx + 2] = col[2];
+        data[idx + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(5, 5);
+    return t;
+  }, [small]);
+  useEffect(() => () => snowTex.dispose(), [snowTex]);
+
+  // Layer 2: Non-repeating 36m x 36m world-space overlay for soft conifer shadows, campfire melted earth & snow footprints
+  const macroTex = useMemo(() => {
+    const S = small ? 512 : 1024;
+    const span = 36;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    g.clearRect(0, 0, S, S);
+    const toPx = (wx: number, wz: number): [number, number] => [((wx + span / 2) / span) * S, ((wz + span / 2) / span) * S];
+    const pxR = (r: number) => (r / span) * S;
+
+    // Gentle snow-shadow sweeps to break any far-field repetition
+    const sweeps: [number, number, number, string][] = [
+      [-9.5, 4.0, 7.5, "rgba(182,204,226,0.22)"],
+      [7.0, -8.5, 8.0, "rgba(182,204,226,0.20)"],
+      [-6.5, -8.5, 6.8, "rgba(186,208,230,0.18)"],
+      [9.5, 3.0, 7.2, "rgba(182,204,226,0.18)"],
+    ];
+    for (const [sx, sz, sr, col] of sweeps) {
+      const [px, py] = toPx(sx, sz);
+      const rad = pxR(sr);
+      const gr = g.createRadialGradient(px, py, 0, px, py, rad);
+      gr.addColorStop(0, col);
+      gr.addColorStop(1, "rgba(182,204,226,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(px, py, rad, 0, Math.PI * 2); g.fill();
+    }
+
+    // Soft blue shadow pools beneath conifer trees
+    for (const tr of layout.coniferTrunks) {
+      const [px, py] = toPx(tr.p[0] - 0.25, tr.p[2] - 0.18);
+      const rad = pxR(1.65 * tr.s[0]);
+      const gr = g.createRadialGradient(px, py, 0, px, py, rad);
+      gr.addColorStop(0, "rgba(136,162,190,0.34)");
+      gr.addColorStop(0.65, "rgba(154,178,204,0.14)");
+      gr.addColorStop(1, "rgba(154,178,204,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(px, py, rad, 0, Math.PI * 2); g.fill();
+    }
+
+    // Slightly melted dark warm soil right around the campfire
+    {
+      const [fx, fy] = toPx(layout.campfire.x, layout.campfire.z);
+      const rad = pxR(1.05);
+      const gr = g.createRadialGradient(fx, fy, pxR(0.18), fx, fy, rad);
+      gr.addColorStop(0, "rgba(96,74,56,0.88)");
+      gr.addColorStop(0.55, "rgba(116,92,70,0.58)");
+      gr.addColorStop(0.85, "rgba(148,128,110,0.22)");
+      gr.addColorStop(1, "rgba(148,128,110,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(fx, fy, rad, 0, Math.PI * 2); g.fill();
+    }
+
+    // Subtle indented snow footprints from cabin front door to campfire rest space (zero Z-fighting)
+    for (const fp of layout.footprints) {
+      const [px, py] = toPx(fp.x, fp.z);
+      const footLen = pxR(0.24);
+      const footWid = pxR(0.115);
+      g.save();
+      g.translate(px, py);
+      g.rotate(fp.rotY);
+      // Soft bright snow rim slightly displaced outward
+      g.fillStyle = "rgba(255,255,255,0.42)";
+      g.beginPath();
+      g.ellipse(footLen * 0.14, footWid * 0.10, footLen * 0.34, footWid * 0.56, 0, 0, Math.PI * 2);
+      g.ellipse(-footLen * 0.24, footWid * 0.08, footLen * 0.22, footWid * 0.44, 0, 0, Math.PI * 2);
+      g.fill();
+      // Gentle pale gray-blue indented sole & heel shadow
+      g.fillStyle = "rgba(142,166,192,0.52)";
+      g.beginPath();
+      g.ellipse(footLen * 0.12, 0, footLen * 0.30, footWid * 0.48, 0, 0, Math.PI * 2);
+      g.ellipse(-footLen * 0.24, 0, footLen * 0.19, footWid * 0.38, 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, [layout.coniferTrunks, layout.campfire, layout.footprints, small]);
+  useEffect(() => () => macroTex.dispose(), [macroTex]);
+
+  return (
+    <group>
+      {/* Layer 1: Snowfield base */}
+      <mesh position={[0, cfg.groundY, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow raycast={noRay}>
+        <planeGeometry args={[120, 120]} />
+        <meshStandardMaterial map={snowTex} roughness={0.96} metalness={0} />
+      </mesh>
+      {/* Layer 2: World-space conifer shadows, campfire melted earth & snow footprints */}
+      <mesh position={[0, cfg.groundY + 0.006, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRay}>
+        <planeGeometry args={[36, 36]} />
+        <meshStandardMaterial
+          map={macroTex}
+          transparent
+          depthWrite={false}
+          roughness={0.96}
+          metalness={0}
+          polygonOffset
+          polygonOffsetFactor={-1}
+        />
+      </mesh>
+
+      {/* Gentle snow drifts / mounds */}
+      <Inst items={layout.snowMounds}>
+        <sphereGeometry args={[1, 18, 12]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.96} />
+      </Inst>
+
+      {/* Snow-covered evergreen conifer groves */}
+      <Inst items={layout.coniferTrunks}>
+        <cylinderGeometry args={[0.13, 0.22, 1.35, 10]} />
+        <meshStandardMaterial color="#7C5E48" roughness={0.92} />
+      </Inst>
+      <Inst items={layout.coniferTiers}>
+        <coneGeometry args={[1, 1, 12]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.92} />
+      </Inst>
+      <Inst items={layout.coniferSnowCaps}>
+        <coneGeometry args={[1, 1, 12]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.94} />
+      </Inst>
+
+      {/* Miniature snow-dusted rocks (fences & pinecones removed in Stage 8-1-1; snowballs replaced by organic drifts in 8-1-2) */}
+      <Inst items={layout.snowRocks}>
+        <dodecahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.96} />
+      </Inst>
+      <Inst items={layout.rockSnowCaps}>
+        <sphereGeometry args={[1, 10, 8]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.95} />
+      </Inst>
+
+      {/* Upper-left: Frozen pond, wooden sled & snowy signpost */}
+      <FrozenPond position={[layout.pond.x, cfg.groundY, layout.pond.z]} rx={layout.pond.rx} rz={layout.pond.rz} />
+      <WoodenSled position={[layout.sled.x, cfg.groundY, layout.sled.z]} rotY={layout.sled.rotY} />
+      <SnowySignpost position={[layout.signpost.x, cfg.groundY, layout.signpost.z]} rotY={layout.signpost.rotY} />
+
+      {/* Outer-left: Snowman with continuous knit sky-blue cloth scarf + organic surrounding snow drifts */}
+      <WinterSnowman position={[layout.snowman.x, cfg.groundY, layout.snowman.z]} rotY={layout.snowman.rotY} />
+      <SnowmanSnowDrifts drifts={layout.snowDrifts} groundY={cfg.groundY} />
+
+      {/* Upper-right: Cozy winter cabin (with dedicated chimney smoke) & animated campfire rest space */}
+      <WinterCabin position={[layout.cabin.x, cfg.groundY, layout.cabin.z]} rotY={layout.cabin.rotY} still={still} />
+      <CampfireArea
+        position={[layout.campfire.x, cfg.groundY, layout.campfire.z]}
+        benches={layout.benches}
+        firewoodPile={layout.firewoodPile}
+        groundY={cfg.groundY}
+        still={still}
+        dotTex={dotTex}
+      />
+
+      {/* Right snow area (unobstructed from cabin & conifers): Independent Christmas tree + gifts group */}
+      <ChristmasTreeGroup
+        position={[layout.christmasTree.x, layout.christmasTree.y, layout.christmasTree.z]}
+        rotY={layout.christmasTree.rotY}
+        still={still}
+      />
+
+      {/* Stage 8-1-1 new outdoor props: 3 warm lanterns, 5 fallen branches, 6 snow-capped shrubs */}
+      {layout.lanterns.map((l, i) => (
+        <OutdoorLantern key={i} spec={l} groundY={cfg.groundY} />
+      ))}
+      <FallenBranches branches={layout.branches} groundY={cfg.groundY} />
+      <SnowyShrubs shrubs={layout.shrubs} groundY={cfg.groundY} />
+
+      {/* Gentle outdoor snowfall (strictly outside room footprint) */}
+      <Snowfall count={small ? Math.round(cfg.snowCount * 0.5) : cfg.snowCount} B={B} groundY={cfg.groundY} still={still} />
+    </group>
+  );
+}
+
+/**
+ * Stage 8-6: Blooming cherry-blossom spring meadow & picnic exterior.
+ * Fresh fBm spring grass field with wildflowers, 14 cherry blossom trees in 5 groves,
+ * right-front gingham picnic area (basket, lunchbox, juice), back-side emerald spring pond
+ * (lily pads, pink water lilies, animated ripples & glints), partial ivory fences & gliding butterflies.
+ */
+function SpringMeadow({ cfg, B, still }: { cfg: ThemeSpringMeadowConfig; B: RoomBounds; still: boolean }) {
+  const small = isSmallScreen();
+  const layout = useMemo(
+    () => buildSpringLayout(B, cfg.groundY, { treeCount: cfg.treeCount, small }),
+    [B, cfg.groundY, cfg.treeCount, small],
+  );
+
+  // Layer 1: Seamless toroidal fBm fresh spring meadow grass + subtle painted daisies/buttercups
+  const grassTex = useMemo(() => {
+    const S = small ? 256 : 512;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    const img = g.createImageData(S, S);
+    const data = img.data;
+
+    const hash = (ix: number, iy: number, period: number, seed: number) => {
+      const wx = ((ix % period) + period) % period;
+      const wy = ((iy % period) + period) % period;
+      let h = Math.imul(wx, 374761393) ^ Math.imul(wy, 668265263) ^ Math.imul(seed, 1442695041);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const vnoise = (u: number, v: number, period: number, seed: number) => {
+      const x = u * period, y = v * period;
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy, period, seed);
+      const b = hash(ix + 1, iy, period, seed);
+      const d = hash(ix, iy + 1, period, seed);
+      const e = hash(ix + 1, iy + 1, period, seed);
+      return (a + (b - a) * sx) + ((d + (e - d) * sx) - (a + (b - a) * sx)) * sy;
+    };
+    const fbm = (u: number, v: number, seed: number) =>
+      vnoise(u, v, 3, seed) * 0.48 +
+      vnoise(u, v, 6, seed + 19) * 0.28 +
+      vnoise(u, v, 12, seed + 41) * 0.15 +
+      vnoise(u, v, 24, seed + 73) * 0.09;
+
+    const deepGrass: [number, number, number] = [132, 180, 92];  // #84B45C lush meadow green
+    const midGrass: [number, number, number] = [164, 204, 108];  // #A4CC6C fresh spring green
+    const sunGrass: [number, number, number] = [194, 222, 128];  // #C2DE80 sunlit yellow-green
+    const lerp3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+
+    for (let y = 0; y < S; y++) {
+      const v = y / S;
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        const wx = (fbm(u + 0.19, v + 0.41, 17) - 0.5) * 0.18;
+        const wy = (fbm(u + 0.63, v + 0.27, 29) - 0.5) * 0.18;
+        const n = fbm(u + wx, v + wy, 7);
+        const col = n < 0.5
+          ? lerp3(deepGrass, midGrass, n * 2)
+          : lerp3(midGrass, sunGrass, (n - 0.5) * 2);
+        const idx = (y * S + x) * 4;
+        data[idx] = col[0];
+        data[idx + 1] = col[1];
+        data[idx + 2] = col[2];
+        data[idx + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+
+    // Subtle painterly grass strokes + tiny white daisies & yellow buttercups (tile-safe)
+    let sd = 0x51a7c3d1;
+    const rand = () => {
+      sd = (sd + 0x6d2b79f5) | 0;
+      let t = Math.imul(sd ^ (sd >>> 15), 1 | sd);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const sc = S / 512;
+    g.lineCap = "round";
+    g.lineWidth = Math.max(1, 1.3 * sc);
+    const bladeCols = ["rgba(122,172,82,0.34)", "rgba(186,218,122,0.38)", "rgba(148,194,98,0.34)"];
+    const tuftCount = small ? 240 : 480;
+    for (let i = 0; i < tuftCount; i++) {
+      const gx = rand() * S, gy = rand() * S;
+      g.strokeStyle = bladeCols[i % bladeCols.length]!;
+      for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+        const bx = gx + ox, by = gy + oy;
+        if (bx < -12 || bx > S + 12 || by < -12 || by > S + 12) continue;
+        for (let b = 0; b < 3; b++) {
+          const ang = -Math.PI / 2 + (rand() - 0.5) * 1.3;
+          const len = (4 + rand() * 5) * sc;
+          g.beginPath(); g.moveTo(bx + (b - 1) * 1.6 * sc, by); g.lineTo(bx + Math.cos(ang) * len, by + Math.sin(ang) * len); g.stroke();
+        }
+      }
+    }
+    // Tiny scattered texture daisies & buttercups
+    const flowerCount = small ? 28 : 56;
+    for (let i = 0; i < flowerCount; i++) {
+      const fx = rand() * S, fy = rand() * S;
+      const r = (2.1 + rand() * 1.6) * sc;
+      const col = i % 3 === 0 ? "rgba(255,248,231,0.72)" : i % 3 === 1 ? "rgba(248,222,126,0.72)" : "rgba(245,185,202,0.58)";
+      g.fillStyle = col;
+      for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+        const px = fx + ox, py = fy + oy;
+        if (px < -6 || px > S + 6 || py < -6 || py > S + 6) continue;
+        g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(5, 5);
+    return t;
+  }, [small]);
+  useEffect(() => () => grassTex.dispose(), [grassTex]);
+
+  // Layer 2: World-space dappled tree shadows & soft sunlit meadow variation (40m x 40m)
+  const macroTex = useMemo(() => {
+    const S = small ? 256 : 512;
+    const span = 40;
+    const c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d")!;
+    g.clearRect(0, 0, S, S);
+    const toPx = (wx: number, wz: number): [number, number] => [((wx + span / 2) / span) * S, ((wz + span / 2) / span) * S];
+    const pxR = (r: number) => (r / span) * S;
+
+    for (const tr of layout.trees) {
+      const [px, py] = toPx(tr.x - 0.25, tr.z - 0.15);
+      const rad = pxR(1.95 * tr.sc);
+      const gr = g.createRadialGradient(px, py, 0, px, py, rad);
+      gr.addColorStop(0, "rgba(86,126,64,0.34)");
+      gr.addColorStop(0.65, "rgba(104,146,74,0.14)");
+      gr.addColorStop(1, "rgba(104,146,74,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(px, py, rad, 0, Math.PI * 2); g.fill();
+    }
+
+    // Soft mossy earth transition around spring pond shoreline
+    {
+      const [px, py] = toPx(layout.pond.x, layout.pond.z);
+      const rad = pxR(Math.max(layout.pond.rx, layout.pond.rz) * 1.28);
+      const gr = g.createRadialGradient(px, py, rad * 0.55, px, py, rad);
+      gr.addColorStop(0, "rgba(116,158,86,0.42)");
+      gr.addColorStop(1, "rgba(116,158,86,0)");
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(px, py, rad, 0, Math.PI * 2); g.fill();
+    }
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, [layout.trees, layout.pond, small]);
+  useEffect(() => () => macroTex.dispose(), [macroTex]);
+
+  return (
+    <group>
+      {/* Layer 1: Fresh spring meadow base */}
+      <mesh position={[0, cfg.groundY, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow raycast={noRay}>
+        <planeGeometry args={[120, 120]} />
+        <meshStandardMaterial map={grassTex} roughness={0.95} metalness={0} />
+      </mesh>
+      {/* Layer 2: World-space dappled tree shadows & pond shore blend */}
+      <mesh position={[0, cfg.groundY + 0.006, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRay}>
+        <planeGeometry args={[40, 40]} />
+        <meshStandardMaterial map={macroTex} transparent depthWrite={false} roughness={0.95} polygonOffset polygonOffsetFactor={-1} />
+      </mesh>
+
+      {/* 14 Cherry blossom trees (Stage 8-6-3: Autumn-unified tapered cylinder trunk + 4 soft organic roots, preserving Spring bark color & size) */}
+      <Inst items={layout.trunks}><cylinderGeometry args={[0.14, 0.27, 2.12, 12]} /><meshStandardMaterial color="#8B6248" roughness={0.92} /></Inst>
+      <Inst items={layout.roots}><sphereGeometry args={[1, 10, 8]} /><meshStandardMaterial color="#8B6248" roughness={0.92} /></Inst>
+      <Inst items={layout.branches}><cylinderGeometry args={[0.68, 1.0, 1, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.92} /></Inst>
+      <Inst items={layout.canopies}><sphereGeometry args={[1, 16, 12]} /><meshStandardMaterial color="#ffffff" roughness={0.92} /></Inst>
+      <Inst items={layout.fallenPetals}><circleGeometry args={[0.5, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.92} side={THREE.DoubleSide} /></Inst>
+
+      {/* Partial light-wood/ivory fences */}
+      <Inst items={layout.fencePosts}><cylinderGeometry args={[0.92, 1.0, 1, 10]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.fenceRails}><cylinderGeometry args={[1, 1, 1, 8]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+
+      {/* Natural stones, pond rim rocks, 3D wildflowers & grass tufts (round green shrubs removed in Stage 8-6-1) */}
+      <Inst items={layout.stones}><dodecahedronGeometry args={[1, 0]} /><meshStandardMaterial color="#ffffff" roughness={0.95} /></Inst>
+      <Inst items={layout.pondRocks}><dodecahedronGeometry args={[1, 0]} /><meshStandardMaterial color="#ffffff" roughness={0.94} /></Inst>
+      <Inst items={layout.wildflowerStems}><cylinderGeometry args={[1, 1, 1, 6]} /><meshStandardMaterial color="#ffffff" roughness={0.92} /></Inst>
+      <Inst items={layout.wildflowerHeads}><sphereGeometry args={[1, 8, 6]} /><meshStandardMaterial color="#ffffff" roughness={0.9} /></Inst>
+      <Inst items={layout.grassTufts}><coneGeometry args={[0.032, 1, 5]} /><meshStandardMaterial color="#ffffff" roughness={0.94} side={THREE.DoubleSide} /></Inst>
+
+      {/* Right-front: Cherry-blossom gingham picnic area */}
+      <SpringPicnicArea position={[layout.picnic.x, cfg.groundY, layout.picnic.z]} rotY={layout.picnic.rotY} />
+
+      {/* Back-side (upper-left): Vibrant emerald spring pond with lily pads, water lilies & ripples */}
+      <SpringPond
+        position={[layout.pond.x, cfg.groundY, layout.pond.z]}
+        rx={layout.pond.rx}
+        rz={layout.pond.rz}
+        lilyPads={layout.lilyPads}
+        waterLilies={layout.waterLilies}
+        still={still}
+      />
+
+      {/* 4 Gliding pastel butterflies */}
+      <SpringButterflies paths={layout.butterflies} still={still} />
+    </group>
+  );
+}
+
 export function ThemeBackdrop({ themeId, bounds }: { themeId?: string | undefined; bounds: RoomBounds }) {
   const bd: Backdrop = isPersonalThemeId(themeId)
     ? (getThemeBackdrop(themeId) as Backdrop)
@@ -1300,12 +1966,14 @@ export function ThemeBackdrop({ themeId, bounds }: { themeId?: string | undefine
     <group>
       <Sky top={bd.sky[0]} bottom={bd.sky[1]} />
       {bd.sun && <Sun {...bd.sun} B={bounds} tex={tex} />}
+      {bd.springMeadow && <SpringMeadow cfg={bd.springMeadow} B={bounds} still={still} />}
       {bd.ocean && <OceanScenery cfg={bd.ocean} B={bounds} still={still} />}
       {bd.forest && <AutumnForest cfg={bd.forest} B={bounds} still={still} />}
+      {bd.winter && <WinterScene cfg={bd.winter} B={bounds} still={still} dotTex={tex} />}
       {bd.layers.map((l, i) => l.mode === "petal"
         ? <Petals key={i} layer={l} B={bounds} still={still} />
         : <Particles key={i} layer={l} B={bounds} tex={tex} still={still} />)}
-      {bd.fog && <Fog color={bd.fog} B={bounds} tex={tex} still={still} opacityScale={bd.ocean ? 0.32 : bd.forest ? 0.45 : 1} />}
+      {bd.fog && <Fog color={bd.fog} B={bounds} tex={tex} still={still} opacityScale={bd.ocean ? 0.32 : bd.forest ? 0.45 : bd.winter ? 0.38 : bd.springMeadow ? 0.40 : 1} />}
       {bd.glow && <Glow {...bd.glow} B={bounds} still={still} />}
     </group>
   );

@@ -296,17 +296,21 @@ describe("personal room 19 furniture catalog, fixed 3 protection, and cushion sn
 });
 
 describe("stage 1 theme cleanup — active vs legacy themes, purchase block, snapshot preservation & v15 migration", () => {
-  it("lists only 'basic' in active THEMES and blocks purchasing/applying retired or unregistered themes", () => {
-    expect(THEMES.map((t) => t.id)).toEqual(["basic"]);
-    expect(isAvailableTheme("basic")).toBe(true);
-    for (const retired of ["witch", "princess", "christmas", "spring", "summer", "autumn", "winter"]) {
+  it("lists all 5 personal themes in active THEMES and blocks purchasing/applying retired legacy or unregistered themes", () => {
+    expect(THEMES.map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
+    for (const active of ["basic", "spring", "summer", "autumn", "winter"]) {
+      expect(isAvailableTheme(active)).toBe(true);
+    }
+    for (const retired of ["witch", "princess", "christmas"]) {
       expect(isAvailableTheme(retired)).toBe(false);
     }
 
     useStore.getState().resetDemo();
     useStore.setState({ tickets: 5, ownedThemes: ["basic", "witch"] });
-    for (const blocked of ["witch", "princess", "christmas", "spring", "summer", "autumn", "winter"] as ThemeId[]) {
+    for (const blocked of ["witch", "princess", "christmas"] as ThemeId[]) {
       expect(useStore.getState().changeTheme(blocked)).toBe(false);
+      expect(useStore.getState().purchasePersonalTheme(blocked).ok).toBe(false);
+      expect(useStore.getState().applyPersonalTheme(blocked)).toBe(false);
       expect(useStore.getState().theme).toBe("basic");
       expect(useStore.getState().tickets).toBe(5);
     }
@@ -317,8 +321,8 @@ describe("stage 1 theme cleanup — active vs legacy themes, purchase block, sna
     expect(themeById("witch").id).toBe("witch");
     expect(themeById("princess").id).toBe("princess");
     expect(themeById("christmas").id).toBe("christmas");
-    // Unregistered seasonal or unknown theme IDs fall back to basic
-    expect(themeById("spring").id).toBe("basic");
+    // Released seasonal themes resolve directly; unknown theme IDs fall back to basic
+    expect(themeById("spring").id).toBe("spring");
     expect(themeById("unknown-theme").id).toBe("basic");
   });
 
@@ -859,13 +863,13 @@ import {
 } from "@/components/room/themeSystem";
 
 describe("stage 4-2 seasonal common theme system", () => {
-  it("registers 5 personal themes with ticket prices; only basic is released", () => {
+  it("registers all 5 personal themes with ticket prices and releases them to general users (excluding legacy)", () => {
     expect(PERSONAL_THEME_CATALOG.map((t) => [t.id, t.ticketCost])).toEqual([
       ["basic", 0], ["spring", 1], ["summer", 1], ["autumn", 1], ["winter", 1],
     ]);
-    expect(THEMES.map((t) => t.id)).toEqual(["basic"]);
+    expect(THEMES.map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
     for (const id of ["spring", "summer", "autumn", "winter"]) {
-      expect(isAvailableTheme(id)).toBe(false);
+      expect(isAvailableTheme(id)).toBe(true);
       expect(isPreviewablePersonalTheme(id)).toBe(true);
       expect(previewThemeById(id).id).toBe(id);
     }
@@ -876,11 +880,12 @@ describe("stage 4-2 seasonal common theme system", () => {
     expect(isPreviewablePersonalTheme("witch")).toBe(false);
   });
 
-  it("blocks unreleased seasons for users without spending tickets", () => {
+  it("blocks direct application of unowned seasons and blocks purchasing without sufficient tickets", () => {
     useStore.getState().resetDemo();
-    useStore.setState({ tickets: 5 });
-    expect(useStore.getState().changeTheme("spring")).toBe(false);
-    expect(useStore.getState().tickets).toBe(5);
+    useStore.setState({ tickets: 0 });
+    expect(useStore.getState().applyPersonalTheme("spring")).toBe(false);
+    expect(useStore.getState().purchasePersonalTheme("spring")).toMatchObject({ ok: false, reason: "insufficient_tickets" });
+    expect(useStore.getState().tickets).toBe(0);
   });
 
   it("theme design system resolves all 5 themes, falls back to basic, and basic tokens match the starter palette", () => {
@@ -941,10 +946,10 @@ describe("stage 5-1 spring theme space & backdrop", () => {
     expect(basic.door).toBeUndefined();
     expect(getThemeBackdrop("basic").layers.some((l) => l.mode === "petal")).toBe(false);
     for (const id of ["winter"]) {
-      expect(getThemeRoomShell(id).wallPattern).toBeUndefined();
+      expect(getThemeRoomShell(id).wallPattern).toBe("winter");
       expect(getThemeBackdrop(id).layers.some((l) => l.mode === "petal")).toBe(false);
     }
-    expect(isAvailableTheme("spring")).toBe(false);
+    expect(isAvailableTheme("spring")).toBe(true);
     expect(getThemeFurnitureTokens("spring")).toEqual(BASIC_FURNITURE_TOKENS);
   });
 });
@@ -955,12 +960,12 @@ describe("stage 5-2 & 5-3 spring furniture (all 19 personal furniture pieces)", 
     expect(expectedIds).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
 
-    for (const id of ["basic", "winter"]) {
-      expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
-      for (const f of expectedIds) {
-        expect(getFurnitureSeasonalVariant(f, id).hasCustomOrnament).toBe(false);
-      }
+    expect(getThemeDesignSpec("basic").furnitureRenderers).toBeUndefined();
+    for (const f of expectedIds) {
+      expect(getFurnitureSeasonalVariant(f, "basic").hasCustomOrnament).toBe(false);
     }
+    // Stage 8-3: winter registers all 19 personal furniture pieces
+    expect(Object.keys(getThemeDesignSpec("winter").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
     for (const f of expectedIds) {
       expect(getFurnitureSeasonalVariant(f, "spring").hasCustomOrnament).toBe(true);
     }
@@ -987,7 +992,7 @@ describe("stage 5-2 & 5-3 spring furniture (all 19 personal furniture pieces)", 
     expect(furnitureById("indoortree")).toMatchObject({ price: 180, footprint: [1.1, 1.1] });
     expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
     expect(furnitureById("cushion")).toMatchObject({ price: 50, footprint: [0.42, 0.42], kind: "cushion", snapTargets: ["bed", "sofa"] });
-    expect(isAvailableTheme("spring")).toBe(false);
+    expect(isAvailableTheme("spring")).toBe(true);
   });
 });
 
@@ -1006,9 +1011,9 @@ describe("stage 5-3 extra: shop theme preview & theme-scoped thumbnails", () => 
     expect(parseThumbnailCacheKey("sofa")).toEqual({ themeId: "basic", furnitureId: "sofa" });
   });
 
-  it("exposes all 5 themes only in dev mode and only released themes to general users", () => {
+  it("exposes all 5 released themes in shop tabs for all users and tracks theme ownership", () => {
     expect(getShopThemeTabs(true).map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
-    expect(getShopThemeTabs(false).map((t) => t.id)).toEqual(["basic"]);
+    expect(getShopThemeTabs(false).map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
     expect(isShopThemeOwned("basic", ["basic"])).toBe(true);
     expect(isShopThemeOwned("spring", ["basic"])).toBe(false);
     expect(isShopThemeOwned("spring", ["basic", "spring"])).toBe(true);
@@ -1135,15 +1140,16 @@ describe("stage 6-1 summer theme space & exterior backdrop", () => {
     expect(getThemeBackdrop("spring").ocean).toBeUndefined();
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
 
-    expect(isAvailableTheme("summer")).toBe(false);
+    expect(isAvailableTheme("summer")).toBe(true);
     expect(isPreviewablePersonalTheme("summer")).toBe(true);
     expect(previewThemeById("summer").name).toBe("여름");
 
     useStore.getState().resetDemo();
-    useStore.setState({ tickets: 3 });
+    useStore.setState({ tickets: 0 });
+    expect(useStore.getState().applyPersonalTheme("summer")).toBe(false);
     expect(useStore.getState().changeTheme("summer")).toBe(false);
     expect(useStore.getState().theme).toBe("basic");
-    expect(useStore.getState().tickets).toBe(3);
+    expect(useStore.getState().tickets).toBe(0);
   });
 });
 
@@ -1158,9 +1164,8 @@ describe("stage 6-2 & 6-3 summer furniture (all 19 personal furniture pieces)", 
       expect(getFurnitureSeasonalVariant(f, "basic").hasCustomOrnament).toBe(false);
     }
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
-    for (const id of ["basic", "winter"]) {
-      expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
-    }
+    expect(getThemeDesignSpec("basic").furnitureRenderers).toBeUndefined();
+    expect(Object.keys(getThemeDesignSpec("winter").furnitureRenderers ?? {})).toHaveLength(19);
     // Legacy/shared items not in personal catalog stay untouched
     expect(getFurnitureSeasonalVariant("cauldron", "summer").hasCustomOrnament).toBe(false);
     expect(getFurnitureSeasonalVariant("vase", "summer").hasCustomOrnament).toBe(false);
@@ -1187,7 +1192,7 @@ describe("stage 6-2 & 6-3 summer furniture (all 19 personal furniture pieces)", 
     expect(furnitureById("indoortree")).toMatchObject({ price: 180, footprint: [1.1, 1.1] });
     expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
     expect(furnitureById("cushion")).toMatchObject({ price: 50, footprint: [0.42, 0.42], kind: "cushion", snapTargets: ["bed", "sofa"] });
-    expect(isAvailableTheme("summer")).toBe(false);
+    expect(isAvailableTheme("summer")).toBe(true);
     expect(isPreviewablePersonalTheme("summer")).toBe(true);
     expect(previewThemeById("summer").name).toBe("여름");
   });
@@ -1399,14 +1404,15 @@ describe("stage 7-1 autumn theme space, exterior forest & lighting isolation", (
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("summer").furnitureRenderers ?? {})).toHaveLength(19);
 
-    // Autumn stays unreleased (dev preview only) and blocks normal user purchase/apply
-    expect(isAvailableTheme("autumn")).toBe(false);
+    // Stage 9: Autumn is released; unowned direct apply and 0-ticket purchase are still blocked
+    expect(isAvailableTheme("autumn")).toBe(true);
     expect(isPreviewablePersonalTheme("autumn")).toBe(true);
     expect(previewThemeById("autumn").name).toBe("가을");
     useStore.getState().resetDemo();
-    useStore.setState({ tickets: 5 });
+    useStore.setState({ tickets: 0 });
+    expect(useStore.getState().applyPersonalTheme("autumn")).toBe(false);
     expect(useStore.getState().changeTheme("autumn")).toBe(false);
-    expect(useStore.getState().tickets).toBe(5);
+    expect(useStore.getState().tickets).toBe(0);
   });
 
   it("preserves basic room colors and explicit lighting after cycling basic -> autumn -> basic for all 6 room colors", () => {
@@ -1479,8 +1485,8 @@ describe("stage 7-1-1 autumn forest groves, leaf piles, decorations, path & unif
     for (const [x, y] of MAPLE_OUTLINE) expect(MAPLE_OUTLINE.some(([a, b]) => Math.abs(a + x) < 1e-9 && Math.abs(b - y) < 1e-9)).toBe(true);
   });
 
-  it("keeps autumn unreleased and other themes free of forest data", () => {
-    expect(isAvailableTheme("autumn")).toBe(false);
+  it("releases autumn and keeps other themes free of forest data", () => {
+    expect(isAvailableTheme("autumn")).toBe(true);
     for (const id of ["basic", "spring", "summer"]) expect(getThemeBackdrop(id).forest).toBeUndefined();
   });
 
@@ -1582,9 +1588,9 @@ describe("stage 7-2 & 7-3 autumn furniture (all 19 personal furniture pieces)", 
       expect(typeof renderers?.[id]).toBe("function");
     }
 
-    // Basic & winter remain fallback; spring & summer keep all 19 renderers
+    // Basic remains fallback; all 4 seasonal themes register all 19 personal renderers (Stage 8-3)
     expect(getThemeDesignSpec("basic").furnitureRenderers).toBeUndefined();
-    expect(getThemeDesignSpec("winter").furnitureRenderers).toBeUndefined();
+    expect(Object.keys(getThemeDesignSpec("winter").furnitureRenderers ?? {})).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("summer").furnitureRenderers ?? {})).toHaveLength(19);
 
@@ -1600,7 +1606,7 @@ describe("stage 7-2 & 7-3 autumn furniture (all 19 personal furniture pieces)", 
     expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
     expect(furnitureById("cushion")).toMatchObject({ price: 50, kind: "cushion", snapTargets: ["bed", "sofa"] });
     expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
-    expect(isAvailableTheme("autumn")).toBe(false);
+    expect(isAvailableTheme("autumn")).toBe(true);
     // Locked autumn shop purchase policy remains enforced
     expect(canPurchaseInShopTheme("autumn", ["basic"], "sofa", ["bed", "desk", "chair"])).toBe(false);
   });
@@ -1641,9 +1647,9 @@ describe("stage 7-2 & 7-3 autumn furniture (all 19 personal furniture pieces)", 
   });
 
   it("stage 7-4: integrates autumn into shop tabs, theme-scoped thumbnail cache, preview notices & unlocked-theme purchase policy", () => {
-    // Dev shop tabs include autumn (16 shop items only; 3 starters excluded); prod tabs exclude unreleased autumn
+    // Stage 9: all 5 released themes appear in shop tabs for all users (16 shop items only; 3 starters excluded)
     expect(getShopThemeTabs(true).map((t) => t.id)).toContain("autumn");
-    expect(getShopThemeTabs(false).map((t) => t.id)).not.toContain("autumn");
+    expect(getShopThemeTabs(false).map((t) => t.id)).toContain("autumn");
     expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("bed");
     expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("desk");
     expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("chair");
@@ -1688,5 +1694,815 @@ describe("stage 7-2 & 7-3 autumn furniture (all 19 personal furniture pieces)", 
         expect(vx < 0.81 || vx > 0.97).toBe(true);
       }
     }
+  });
+});
+
+import { WINTER_PALETTE } from "@/components/room/themeSystem";
+import { CHIMNEY_SMOKE_CONFIG, SNOWFALL_SPEED_RANGE, getCabinGableGeo, getSnowDriftGeo, getSnowmanScarfGeos } from "@/components/room/WinterVillageProps";
+import { buildWinterLayout } from "@/components/room/winterLayout";
+
+describe("stage 8-1 winter theme interior, snow village exterior & lighting isolation", () => {
+  it("defines winter room shell (ice-blue snowflake walls, warm wood floor, arched snowflake door, snowflake clock & cozy lighting)", () => {
+    expect(WINTER_PALETTE.snow).toBe("#F7F5EF");
+    expect(WINTER_PALETTE.ice).toBe("#C5DEEF");
+    expect(WINTER_PALETTE.dusty).toBe("#9CAEC9");
+    expect(WINTER_PALETTE.silver).toBe("#DCDDE3");
+    expect(WINTER_PALETTE.wood).toBe("#DFCCB5");
+
+    const sh = getThemeRoomShell("winter");
+    expect(sh.wallPattern).toBe("winter");
+    expect(sh.floorPattern).toBe("plank");
+    expect(sh.door?.arch).toBe(true);
+    expect(sh.door?.snowflake).toBe("#F7F5EF");
+    expect(sh.clock?.snowflake).toBe("#F7F5EF");
+    expect(sh.clock?.faceColor).toBe("#DCECF7");
+    expect(sh.ambientColor).toBe("#F5FAFF");
+    expect(sh.ambientIntensity).toBeGreaterThanOrEqual(0.65);
+    expect(sh.directionalIntensity).toBeGreaterThanOrEqual(1.4);
+
+    // Stage 8-3 / 9: winter registers all 19 personal furniture renderers & is released (locked until purchased)
+    expect(Object.keys(getThemeDesignSpec("winter").furnitureRenderers ?? {})).toHaveLength(19);
+    expect(isAvailableTheme("winter")).toBe(true);
+
+    // Unowned winter theme cannot be directly applied or purchased with 0 tickets
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 0 });
+    expect(useStore.getState().applyPersonalTheme("winter")).toBe(false);
+    expect(useStore.getState().changeTheme("winter")).toBe(false);
+    expect(useStore.getState().tickets).toBe(0);
+    expect(useStore.getState().theme).toBe("basic");
+  });
+
+  it("places all winter village props outside the room, relocates Christmas tree upper-right, removes fences/pinecones, and adds Stage 8-1-1 props cleanly", () => {
+    const bd = getThemeBackdrop("winter");
+    expect(bd.winter).toBeDefined();
+    expect(bd.winter!.groundY).toBeLessThan(-0.2);
+    expect(bd.winter!.treeCount).toBe(16);
+    // Stage 8-1-3: snowfall count ~1.4x (64 -> 90) & speed ~1.3x ([0.24, 0.50] -> [0.31, 0.65])
+    expect(bd.winter!.snowCount).toBe(90);
+    expect(SNOWFALL_SPEED_RANGE[0]).toBeCloseTo(0.31, 2);
+    expect(SNOWFALL_SPEED_RANGE[1]).toBeCloseTo(0.65, 2);
+
+    const layout = buildWinterLayout(DEFAULT_BOUNDS, bd.winter!.groundY, { treeCount: bd.winter!.treeCount });
+    expect(layout.coniferTrunks).toHaveLength(16);
+    expect(layout.coniferTiers.length).toBeGreaterThanOrEqual(48);
+    expect(layout.coniferSnowCaps.length).toBeGreaterThanOrEqual(48);
+    // Stage 8-1-1: fences & pinecones removed from winter layout
+    expect("fencePosts" in layout).toBe(false);
+    expect("fenceRails" in layout).toBe(false);
+    expect("pinecones" in layout).toBe(false);
+    // Stage 8-1-3: 2 lanterns (cabin & pond only; tree lantern removed), 4~6 branches, 5~7 shrubs, alternating footprints
+    expect(layout.lanterns).toHaveLength(2);
+    expect(layout.lanterns.map((l) => l.anchor).sort()).toEqual(["cabin", "pond"]);
+    expect(layout.lanterns.some((l) => l.anchor === "tree")).toBe(false);
+    expect(layout.branches.length).toBeGreaterThanOrEqual(4);
+    expect(layout.branches.length).toBeLessThanOrEqual(6);
+    expect(layout.shrubs.length).toBeGreaterThanOrEqual(5);
+    expect(layout.shrubs.length).toBeLessThanOrEqual(7);
+    expect(layout.footprints.length).toBeGreaterThanOrEqual(7);
+    for (let i = 1; i < layout.footprints.length; i++) {
+      expect(layout.footprints[i]!.side).not.toBe(layout.footprints[i - 1]!.side);
+    }
+
+    const outsideRoom = (x: number, z: number, pad = 0.25) =>
+      x < DEFAULT_BOUNDS.minX - pad || x > DEFAULT_BOUNDS.maxX + pad ||
+      z < DEFAULT_BOUNDS.minZ - pad || z > DEFAULT_BOUNDS.maxZ + pad;
+
+    for (const t of layout.coniferTrunks) expect(outsideRoom(t.p[0], t.p[2], 0.9)).toBe(true);
+    for (const dr of layout.snowDrifts) expect(outsideRoom(dr.x, dr.z, 0.35)).toBe(true);
+    for (const rk of layout.snowRocks) expect(outsideRoom(rk.p[0], rk.p[2], 0.4)).toBe(true);
+    for (const b of layout.benches) expect(outsideRoom(b.x, b.z, 0.6)).toBe(true);
+    for (const l of layout.lanterns) expect(outsideRoom(l.x, l.z, 0.6)).toBe(true);
+    for (const br of layout.branches) expect(outsideRoom(br.x, br.z, 0.9)).toBe(true);
+    for (const sh of layout.shrubs) expect(outsideRoom(sh.x, sh.z, 0.9)).toBe(true);
+    for (const fp of layout.footprints) expect(outsideRoom(fp.x, fp.z, 0.6)).toBe(true);
+
+    // Every landmark is outside room; wooden sled & signpost sit outside the frozen pond radius
+    expect(outsideRoom(layout.pond.x, layout.pond.z, 1.5)).toBe(true);
+    expect(outsideRoom(layout.sled.x, layout.sled.z, 1.0)).toBe(true);
+    expect(outsideRoom(layout.signpost.x, layout.signpost.z, 1.0)).toBe(true);
+    expect(outsideRoom(layout.snowman.x, layout.snowman.z, 1.0)).toBe(true);
+    expect(outsideRoom(layout.cabin.x, layout.cabin.z, 1.5)).toBe(true);
+    expect(outsideRoom(layout.campfire.x, layout.campfire.z, 1.0)).toBe(true);
+    expect(outsideRoom(layout.christmasTree.x, layout.christmasTree.z, 1.5)).toBe(true);
+    expect(layout.christmasTree.y).toBeGreaterThanOrEqual(bd.winter!.groundY);
+    expect(Math.hypot(layout.sled.x - layout.pond.x, layout.sled.z - layout.pond.z)).toBeGreaterThan(2.1);
+    expect(Math.hypot(layout.signpost.x - layout.pond.x, layout.signpost.z - layout.pond.z)).toBeGreaterThan(2.0);
+    // Stage 8-1-2 relocated Christmas tree sits clearly away from cabin, campfire & all conifer trunks
+    expect(Math.hypot(layout.christmasTree.x - layout.cabin.x, layout.christmasTree.z - layout.cabin.z)).toBeGreaterThan(2.35);
+    expect(Math.hypot(layout.christmasTree.x - layout.campfire.x, layout.christmasTree.z - layout.campfire.z)).toBeGreaterThan(2.6);
+    for (const tr of layout.conifers) {
+      expect(Math.hypot(layout.christmasTree.x - tr.x, layout.christmasTree.z - tr.z)).toBeGreaterThan(2.5);
+    }
+    // Cabin & pond lanterns remain grounded above or at snow floor
+    for (const l of layout.lanterns) {
+      expect(l.y ?? bd.winter!.groundY).toBeGreaterThanOrEqual(bd.winter!.groundY);
+    }
+
+    // Default camera NDC framing check: pond/sled/snowman on screen-left, cabin/campfire/christmasTree on right without cabin occlusion
+    const cam = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 100);
+    cam.position.set(8.5, 7.8, 8.5);
+    cam.lookAt(0, 0.9, 0);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    const project = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).project(cam);
+    expect(project(layout.pond.x, bd.winter!.groundY, layout.pond.z).x).toBeLessThan(-0.55);
+    expect(project(layout.sled.x, bd.winter!.groundY, layout.sled.z).x).toBeLessThan(-0.55);
+    expect(project(layout.snowman.x, bd.winter!.groundY + 0.5, layout.snowman.z).x).toBeLessThan(-0.55);
+    const cabinRightNdc = project(layout.cabin.x + 1.05, bd.winter!.groundY + 1.4, layout.cabin.z + 0.6).x;
+    expect(project(layout.cabin.x, bd.winter!.groundY + 0.9, layout.cabin.z).x).toBeGreaterThan(0.55);
+    expect(project(layout.campfire.x, bd.winter!.groundY + 0.3, layout.campfire.z).x).toBeGreaterThan(0.55);
+    // Christmas tree left edge stays strictly to the right of cabin's right roof edge (zero cabin occlusion)
+    const treeLeftNdc = project(layout.christmasTree.x - 0.68, layout.christmasTree.y + 0.8, layout.christmasTree.z + 0.68).x;
+    const treeCenterNdc = project(layout.christmasTree.x, layout.christmasTree.y + 1.1, layout.christmasTree.z);
+    expect(treeLeftNdc).toBeGreaterThan(cabinRightNdc);
+    expect(treeCenterNdc.x).toBeLessThan(0.96);
+  });
+
+  it("stage 8-1-1 & 8-1-2 geometry fixes: cabin gable flush, chimney smoke visible, continuous snowman scarf snug & non-penetrating, organic snow drifts grounded", () => {
+    // 1. Cabin gable ExtrudeGeometry never protrudes past main walls (|x|<=0.98, |z|<=0.83) or roof slopes
+    const gable = getCabinGableGeo();
+    const gPos = gable.attributes["position"]!;
+    for (let i = 0; i < gPos.count; i++) {
+      const vx = gPos.getX(i), vy = gPos.getY(i), vz = gPos.getZ(i);
+      expect(Math.abs(vx)).toBeLessThanOrEqual(0.961);
+      expect(Math.abs(vz)).toBeLessThanOrEqual(0.826);
+      expect(vy).toBeGreaterThanOrEqual(1.299);
+      expect(vy).toBeLessThanOrEqual(2.0026 - 0.7139 * Math.abs(vx));
+    }
+
+    // 2. Chimney smoke sits directly at chimney mouth [0.56, 2.36, -0.35], uses contrasty soft gray & rises higher than campfire
+    expect(CHIMNEY_SMOKE_CONFIG.localMouthPos).toEqual([0.56, 2.36, -0.35]);
+    expect(CHIMNEY_SMOKE_CONFIG.maxOpacity).toBeGreaterThanOrEqual(0.55);
+    expect(CHIMNEY_SMOKE_CONFIG.riseHeight).toBeGreaterThan(1.45);
+    expect(CHIMNEY_SMOKE_CONFIG.count).toBeGreaterThanOrEqual(9);
+
+    // 3. Snowman single continuous cloth scarf (neck wrap -> overlap fold -> draped tail + 5 fringe) never penetrates snowballs
+    const scarf = getSnowmanScarfGeos();
+    expect(scarf.continuous).toBe(scarf.collar);
+    expect(scarf.continuous).toBe(scarf.tail);
+    expect(scarf.fringeRoots).toHaveLength(5);
+    const pos = scarf.continuous.attributes["position"]!;
+    let minNeckR = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+      const r = Math.hypot(vx, vz);
+      if (vy > 0.63 && vy < 0.68 && r < minNeckR) minNeckR = r;
+      const dLower = (vx * vx + vz * vz) / (0.40 * 0.40) + ((vy - 0.34) / (0.40 * 0.94)) ** 2;
+      const dHead = (vx * vx + vz * vz) / (0.27 * 0.27) + ((vy - 0.86) / (0.27 * 0.96)) ** 2;
+      expect(dLower).toBeGreaterThan(0.99);
+      expect(dHead).toBeGreaterThan(0.99);
+    }
+    // Snug fit at the neck crease (inner surface within 0.22..0.28m, no wide gap)
+    expect(minNeckR).toBeLessThan(0.28);
+
+    // 4. Snowman surrounding organic snow drifts: grounded below y=0 at rim, low profile, never penetrating snowman torso or hiding buttons
+    const layout = buildWinterLayout(DEFAULT_BOUNDS, -0.22, { treeCount: 16 });
+    expect("snowballs" in layout).toBe(false);
+    expect(layout.snowDrifts.length).toBeGreaterThanOrEqual(5);
+    for (const v of [0, 1, 2] as const) {
+      const dg = getSnowDriftGeo(v);
+      dg.computeBoundingBox();
+      expect(dg.boundingBox!.min.y).toBeLessThan(0); // outer rim sinks below groundY (no floating)
+      expect(dg.boundingBox!.max.y).toBeGreaterThan(0.8);
+    }
+    for (const dr of layout.snowDrifts) {
+      expect(dr.sy).toBeLessThan(0.14); // low wide drift, never covers snowman buttons (y >= 0.21)
+      expect(dr.sx).toBeGreaterThan(dr.sy * 2.2); // wider than tall (not round spheres)
+      expect(Math.hypot(dr.x - layout.snowman.x, dr.z - layout.snowman.z)).toBeGreaterThan(0.42); // clears torso core
+    }
+  });
+
+  it("isolates winter lighting & wall style when switching back to basic across all 6 room colors", () => {
+    expect(themeById("winter").id).toBe("winter");
+    const winterStyle = roomStyle(resolvePersonalRoomColors(previewThemeById("winter"), "warm-cream"));
+    expect(winterStyle.winterWall).toBe(true);
+    expect(resolveRoomLighting(winterStyle).ambientColor).toBe("#F5FAFF");
+
+    for (const rc of ROOM_COLORS) {
+      const basicStyle = roomStyle(resolvePersonalRoomColors(previewThemeById("basic"), rc.id));
+      expect(basicStyle.winterWall).toBeUndefined();
+      expect(basicStyle.plainWall).toBe(true);
+      expect(resolveRoomLighting(basicStyle).ambientColor).toBe("#ffffff");
+    }
+  });
+});
+
+import {
+  WINTER_CHAIR_SPEC,
+  WINTER_FURNITURE_PALETTE,
+  getWinterArchGeo,
+  getWinterDuvetGeo,
+  getWinterFleeceThrowGeo,
+} from "@/components/room/winterFurniture";
+import {
+  WINTER_MIRROR_SPEC,
+  WINTER_PARTITION_LAYOUTS,
+  WINTER_TV_GIFTS_SPEC,
+  WINTER_VANITY_MIRROR_SPEC,
+  branchedSnowflakeRadius,
+  getSnowflakeCushionGeo,
+} from "@/components/room/winterShopFurniture";
+
+describe("stage 8-2 & 8-3 winter furniture (all 19 personal furniture pieces)", () => {
+  it("registers winter-only renderers for all 19 personal pieces while keeping catalog specs & lock policy unchanged", () => {
+    expect(WINTER_FURNITURE_PALETTE).toMatchObject({
+      snow: "#F7F5EF",
+      ice: "#C5DEEF",
+      dusty: "#9CAEC9",
+      silver: "#DCDDE3",
+      wood: "#DFCCB5",
+    });
+
+    const expectedIds = PERSONAL_FURNITURE.map((f) => f.id).sort();
+    const renderers = getThemeDesignSpec("winter").furnitureRenderers;
+    expect(Object.keys(renderers ?? {}).sort()).toEqual(expectedIds);
+    for (const id of expectedIds) {
+      expect(typeof renderers?.[id]).toBe("function");
+      expect(getFurnitureSeasonalVariant(id, "winter").hasCustomOrnament).toBe(true);
+    }
+
+    // Catalog IDs, prices, footprints, surface heights & unreleased lock stay untouched
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+    expect(furnitureById("bed")).toMatchObject({ price: 0, footprint: [1.6, 2.4], surface: { height: 0.63 } });
+    expect(furnitureById("desk")).toMatchObject({ price: 0, footprint: [2, 1], surface: { height: 0.87 } });
+    expect(furnitureById("chair")).toMatchObject({ price: 0, footprint: [0.6, 0.6] });
+    expect(furnitureById("roundtable")).toMatchObject({ price: 50, footprint: [1.1, 1.1], surface: { height: 0.68 } });
+    expect(furnitureById("sidetable")).toMatchObject({ price: 50, footprint: [0.7, 0.7], surface: { height: 0.58 } });
+    expect(furnitureById("bookshelf")).toMatchObject({ price: 100, footprint: [1.4, 0.6], surface: { height: 1.8 } });
+    expect(furnitureById("dresser")).toMatchObject({ price: 100, footprint: [1.2, 0.65], surface: { height: 0.92 } });
+    expect(furnitureById("vanity")).toMatchObject({ price: 180, footprint: [1.3, 0.7], surface: { height: 0.78 } });
+    expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
+    expect(furnitureById("cushion")).toMatchObject({ price: 50, footprint: [0.42, 0.42], kind: "cushion", snapTargets: ["bed", "sofa"] });
+    expect(isAvailableTheme("winter")).toBe(true);
+  });
+
+  it("stage 8-3 & 8-3-1 geometry checks: WinterPartition 4/6/5 flakes, FullMirror hinge & floor contact, Vanity rear posts, TV shelf gifts & watertight branched snowflake cushion", () => {
+    // 1. WinterPartition has 3 distinct snowflake layouts (4 / 6 / 5 flakes) strictly inside inner panel bounds
+    expect(WINTER_PARTITION_LAYOUTS.map((l) => l.length)).toEqual([4, 6, 5]);
+    for (const panel of WINTER_PARTITION_LAYOUTS) {
+      for (const [sx, sy] of panel) {
+        expect(Math.abs(sx)).toBeLessThan(0.14);
+        expect(sy).toBeGreaterThan(0.35);
+        expect(sy).toBeLessThan(1.50);
+      }
+    }
+
+    // 2. WinterFullMirror rear hinge bracket physically connects backplate to stand pivot (zero gap, zero front pierce) & stand touches floor y=0
+    const M = WINTER_MIRROR_SPEC;
+    const mirrorBackAtPivot =
+      M.frameOriginZ - M.frameHalfDepth * Math.cos(M.frameTiltX) + (M.standPivotY - M.frameOriginY) * Math.sin(M.frameTiltX);
+    const mirrorFrontAtPivot = mirrorBackAtPivot + M.frameHalfDepth * 2 * Math.cos(M.frameTiltX);
+    expect(M.bracketFrontZ).toBeGreaterThan(mirrorBackAtPivot); // tucked cleanly into rear surface of backplate
+    expect(M.bracketFrontZ).toBeLessThan(mirrorFrontAtPivot - 0.04); // never approaches front glass
+    expect(M.bracketRearZ).toBe(M.standPivotZ); // exact connection to stand pivot
+    expect(M.standPivotY - M.standLength * Math.cos(M.standTiltX)).toBeCloseTo(0, 4); // touches floor y=0
+
+    // 3. WinterVanity snowflake mirror rear support posts stay strictly behind front glass & meet rear face cleanly
+    const V = WINTER_VANITY_MIRROR_SPEC;
+    const postFrontEdge = V.postLocalZ + V.postRadius;
+    expect(postFrontEdge).toBeLessThan(0.0); // strictly behind mirror center & front glass (+0.022)
+    expect(Math.abs(postFrontEdge - (-V.mirrorHalfDepth))).toBeLessThan(0.005); // seated flush against rear face
+
+    // 4. WinterTvStand gift boxes sit squarely inside the open center shelf (no float, no ceiling pierce, no overlap)
+    const T = WINTER_TV_GIFTS_SPEC;
+    expect(T.gifts.length).toBeGreaterThanOrEqual(1);
+    expect(T.gifts.length).toBeLessThanOrEqual(2);
+    for (const gf of T.gifts) {
+      expect(T.shelfTopY + gf.h).toBeLessThan(T.ceilingY - 0.02); // clears top board
+      expect(Math.abs(gf.x) + gf.w / 2).toBeLessThan(T.cubbyHalfW); // inside left/right dividers
+    }
+    const [g0, g1] = T.gifts;
+    expect(Math.hypot(g0!.x - g1!.x, g0!.z - g1!.z)).toBeGreaterThan((g0!.w + g1!.w) * 0.5);
+
+    // 5. Branched snowflake silhouette has 18 distinct local maxima (6 primary arms + 12 side twigs, NOT a 6-point star)
+    const samples = 360;
+    const radii = Array.from({ length: samples }, (_, i) => branchedSnowflakeRadius((i / samples) * Math.PI * 2));
+    let peaks = 0;
+    for (let i = 0; i < samples; i++) {
+      const prev = radii[(i - 1 + samples) % samples]!;
+      const cur = radii[i]!;
+      const next = radii[(i + 1) % samples]!;
+      if (cur > prev && cur >= next) peaks++;
+    }
+    expect(peaks).toBe(18);
+
+    // 6. WinterCushion is a watertight closed 3D puffed pillow (equator vertices at y=0 shared, zero boundary holes, height >= 0.16m)
+    const cg = getSnowflakeCushionGeo();
+    cg.computeBoundingBox();
+    expect(cg.boundingBox!.max.y - cg.boundingBox!.min.y).toBeGreaterThan(0.16);
+    expect(cg.boundingBox!.max.x - cg.boundingBox!.min.x).toBeLessThanOrEqual(0.425);
+    const idx = cg.getIndex()!;
+    const edgeCounts = new Map<string, number>();
+    for (let i = 0; i < idx.count; i += 3) {
+      const tri = [idx.getX(i), idx.getX(i + 1), idx.getX(i + 2)];
+      for (let e = 0; e < 3; e++) {
+        const a = tri[e]!, b = tri[(e + 1) % 3]!;
+        const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+        edgeCounts.set(key, (edgeCounts.get(key) ?? 0) + 1);
+      }
+    }
+    // Every single edge in a watertight closed manifold is shared by exactly 2 triangles (zero holes/gaps!)
+    for (const count of edgeCounts.values()) {
+      expect(count).toBe(2);
+    }
+  });
+
+  it("verifies WinterBed continuous duvet & fleece throw non-penetration, closed arch headboard, and WinterChair cushion clearance", () => {
+    // 1. Arched headboard has full 360° closed front & back faces spanning z in [-0.055, +0.055]
+    const arch = getWinterArchGeo(1.58, 0.56, 0.54, 0.11, 0.026);
+    arch.computeBoundingBox();
+    expect(arch.boundingBox!.min.z).toBeLessThan(-0.045);
+    expect(arch.boundingBox!.max.z).toBeGreaterThan(0.045);
+    expect(arch.boundingBox!.min.y).toBeCloseTo(0, 2);
+
+    // 2. Cable-knit duvet stays outside mattress sides (|x|=0.75) on dropped flanks & top matches 0.63m lying height
+    const duvet = getWinterDuvetGeo();
+    duvet.computeBoundingBox();
+    expect(duvet.boundingBox!.max.y).toBeGreaterThanOrEqual(0.625);
+    expect(duvet.boundingBox!.max.y).toBeLessThanOrEqual(0.640);
+    expect(duvet.boundingBox!.min.y).toBeGreaterThan(0.35); // stays cleanly above bed frame base (y_top = 0.345)
+    const dPos = duvet.attributes["position"]!;
+    for (let i = 0; i < dPos.count; i++) {
+      const vx = dPos.getX(i), vy = dPos.getY(i);
+      // On dropped flanks below mattress top (y < 0.56), duvet must clear mattress width |x| = 0.75
+      if (vy < 0.55) {
+        expect(Math.abs(vx)).toBeGreaterThanOrEqual(0.745);
+      }
+    }
+
+    // 3. White sherpa fleece blanket sits strictly proud above & outside the cable-knit duvet (zero Z-fighting)
+    const fleece = getWinterFleeceThrowGeo();
+    fleece.computeBoundingBox();
+    expect(fleece.boundingBox!.max.y).toBeGreaterThan(duvet.boundingBox!.max.y + 0.015);
+    expect(fleece.boundingBox!.max.x).toBeGreaterThan(duvet.boundingBox!.max.x + 0.015);
+    expect(fleece.boundingBox!.min.x).toBeLessThan(duvet.boundingBox!.min.x - 0.015);
+
+    // 4. WinterChair fleece cushion stays strictly inside wooden seat pan & strictly in front of rear uprights
+    expect(WINTER_CHAIR_SPEC.cushionOuterRadius + WINTER_CHAIR_SPEC.cushionCenterZ).toBeLessThan(WINTER_CHAIR_SPEC.seatRadius);
+    expect(WINTER_CHAIR_SPEC.cushionTopY).toBeCloseTo(0.483, 3);
+    const cushionRearAtPostX =
+      WINTER_CHAIR_SPEC.cushionCenterZ -
+      Math.sqrt(WINTER_CHAIR_SPEC.cushionOuterRadius ** 2 - WINTER_CHAIR_SPEC.rearPostX ** 2);
+    expect(cushionRearAtPostX).toBeGreaterThan(WINTER_CHAIR_SPEC.rearPostZ + WINTER_CHAIR_SPEC.rearPostRadius);
+  });
+
+  it("stage 8-4: integrates winter into shop tabs, 5-theme thumbnail cache, 3D preview auto-fit, notices & locked-theme purchase policy", () => {
+    // Stage 9: all 5 released themes appear in shop tabs for all users (16 shop items only; 3 starters excluded)
+    expect(getShopThemeTabs(true).map((t) => t.id)).toContain("winter");
+    expect(getShopThemeTabs(false).map((t) => t.id)).toContain("winter");
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("bed");
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("desk");
+    expect(PERSONAL_SHOP_FURNITURE.map((f) => f.id)).not.toContain("chair");
+
+    // Theme-scoped thumbnail cache keys stay strictly isolated across all 5 themes for all 16 shop items
+    for (const item of PERSONAL_SHOP_FURNITURE) {
+      const keys = (["basic", "spring", "summer", "autumn", "winter"] as ThemeId[]).map((tid) => thumbnailCacheKey(item.id, tid));
+      expect(new Set(keys).size).toBe(5);
+      expect(parseThumbnailCacheKey(thumbnailCacheKey(item.id, "winter"))).toEqual({ themeId: "winter", furnitureId: item.id });
+    }
+
+    // Locked winter theme (unowned): preview allowed, purchase & install blocked, notices reflect locked policy
+    expect(isAvailableTheme("winter")).toBe(true);
+    expect(isShopThemeOwned("winter", ["basic"])).toBe(false);
+    expect(canPurchaseInShopTheme("winter", ["basic"], "sofa", ["bed", "desk", "chair"])).toBe(false);
+    expect(canPurchaseInShopTheme("winter", ["basic"], "sofa", ["bed", "desk", "chair", "sofa"])).toBe(false);
+    const lockedUnowned = getShopPreviewNotice({ themeName: "겨울", themeOwned: false, furnitureOwned: false, placed: false });
+    expect(lockedUnowned.tone).toBe("locked");
+    expect(lockedUnowned.text).toContain("겨울 테마를 해금한 후 구매");
+    const lockedOwned = getShopPreviewNotice({ themeName: "겨울", themeOwned: false, furnitureOwned: true, placed: false });
+    expect(lockedOwned.tone).toBe("locked");
+    expect(lockedOwned.text).toContain("추가 비용 없이 사용할 수 있어요");
+
+    // Unlocked winter theme: unowned purchasable, already-owned shared across all seasons (no duplicate purchase)
+    expect(isShopThemeOwned("winter", ["basic", "winter"])).toBe(true);
+    expect(canPurchaseInShopTheme("winter", ["basic", "winter"], "sofa", ["bed", "desk", "chair"])).toBe(true);
+    expect(canPurchaseInShopTheme("winter", ["basic", "winter"], "sofa", ["bed", "desk", "chair", "sofa"])).toBe(false);
+
+    // Store guard: 0-ticket winter purchase never mutates clovers or ownedThemes
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 0 });
+    const beforeClovers = useStore.getState().clovers;
+    expect(useStore.getState().changeTheme("winter")).toBe(false);
+    expect(useStore.getState().clovers).toBe(beforeClovers);
+    expect(useStore.getState().tickets).toBe(0);
+    expect(computeCloverShortage(180, 100)).toEqual({ required: 180, owned: 100, shortage: 80, isShort: true });
+
+    // Auto-fit 3D preview camera frames both small (cushion) and tall (wardrobe/bookshelf) winter items cleanly
+    const cushionFit = computeAutoFitCamera([0.42, 0.19, 0.42], 1.2, 36, 0.18);
+    const wardrobeFit = computeAutoFitCamera([1.4, 1.94, 0.8], 1.2, 36, 0.18);
+    expect(wardrobeFit.distance).toBeGreaterThan(cushionFit.distance);
+    expect(wardrobeFit.minDistance).toBeLessThan(wardrobeFit.distance);
+    expect(wardrobeFit.maxDistance).toBeGreaterThan(wardrobeFit.distance);
+  });
+});
+
+import { buildSpringLayout } from "@/components/room/springLayout";
+import { SPRING_PICNIC_SPEC, getPicnicMatGeo } from "@/components/room/SpringVillageProps";
+
+describe("stage 8-6 spring 3D cherry-blossom meadow, picnic & pond exterior", () => {
+  it("configures springMeadow on spring only, builds 14 cherry trees, picnic, emerald pond, fences & butterflies cleanly outside the room", () => {
+    const bd = getThemeBackdrop("spring");
+    expect(bd.springMeadow).toBeDefined();
+    expect(bd.springMeadow!.groundY).toBeLessThan(-0.2);
+    expect(bd.springMeadow!.treeCount).toBe(14);
+    // Other themes stay isolated from springMeadow
+    for (const id of ["basic", "summer", "autumn", "winter"] as const) {
+      expect(getThemeBackdrop(id).springMeadow).toBeUndefined();
+    }
+
+    const layout = buildSpringLayout(DEFAULT_BOUNDS, bd.springMeadow!.groundY, { treeCount: bd.springMeadow!.treeCount });
+    expect(layout.trees).toHaveLength(14);
+    expect(layout.trunks).toHaveLength(14);
+    expect(layout.canopies.length).toBeGreaterThanOrEqual(70);
+    expect(layout.lilyPads.length).toBeGreaterThanOrEqual(5);
+    expect(layout.lilyPads.length).toBeLessThanOrEqual(7);
+    expect(layout.waterLilies.length).toBeGreaterThanOrEqual(2);
+    expect(layout.waterLilies.length).toBeLessThanOrEqual(3);
+    expect(layout.butterflies.length).toBeGreaterThanOrEqual(3);
+    expect(layout.butterflies.length).toBeLessThanOrEqual(5);
+    expect(layout.fenceRuns).toHaveLength(2);
+
+    const outsideRoom = (x: number, z: number, pad = 0.25) =>
+      x < DEFAULT_BOUNDS.minX - pad || x > DEFAULT_BOUNDS.maxX + pad ||
+      z < DEFAULT_BOUNDS.minZ - pad || z > DEFAULT_BOUNDS.maxZ + pad;
+
+    expect(outsideRoom(layout.picnic.x, layout.picnic.z, 1.2)).toBe(true);
+    expect(outsideRoom(layout.pond.x, layout.pond.z, 1.5)).toBe(true);
+    for (const t of layout.trees) expect(outsideRoom(t.x, t.z, 0.9)).toBe(true);
+    for (const p of layout.fencePosts) expect(outsideRoom(p.p[0], p.p[2], 0.5)).toBe(true);
+    for (const st of layout.stones) expect(outsideRoom(st.p[0], st.p[2], 0.5)).toBe(true);
+    for (const wf of layout.wildflowerHeads) expect(outsideRoom(wf.p[0], wf.p[2], 0.4)).toBe(true);
+    // Stage 8-6-1: round green shrubs removed from spring layout
+    expect("shrubs" in layout).toBe(false);
+    // Stage 8-6-3: Autumn-unified trunk + 4 roots per tree (56 roots for 14 trees), flat textured meadow (no overlapping solid hill domes)
+    expect(layout.hills).toHaveLength(0);
+    expect(layout.roots).toHaveLength(14 * 4);
+
+    // Stage 8-6-1: enlarged picnic mat (2.55 x 1.99m) & 1.23x scaled props seated cleanly inside mat at topY
+    const matGeo = getPicnicMatGeo();
+    matGeo.computeBoundingBox();
+    expect(matGeo.boundingBox!.max.x - matGeo.boundingBox!.min.x).toBeCloseTo(2.55, 1);
+    expect(matGeo.boundingBox!.max.z - matGeo.boundingBox!.min.z).toBeCloseTo(1.99, 1);
+    expect(SPRING_PICNIC_SPEC.propScale).toBeGreaterThanOrEqual(1.2);
+    expect(SPRING_PICNIC_SPEC.propScale).toBeLessThanOrEqual(1.25);
+    for (const p of [SPRING_PICNIC_SPEC.basketPos, SPRING_PICNIC_SPEC.lunchboxPos, SPRING_PICNIC_SPEC.drinksPos]) {
+      expect(p[1]).toBe(SPRING_PICNIC_SPEC.matTopY);
+      expect(Math.abs(p[0])).toBeLessThan(SPRING_PICNIC_SPEC.matWidth / 2 - 0.35);
+      expect(Math.abs(p[2])).toBeLessThan(SPRING_PICNIC_SPEC.matDepth / 2 - 0.30);
+    }
+
+    // Stage 8-6-3: all 14 cherry trunks & 56 roots sit cleanly on groundY (embedded below groundY, never floating)
+    const groundY = bd.springMeadow!.groundY;
+    for (const tr of layout.trunks) {
+      const bottomY = tr.p[1] - (2.12 * tr.s[1]) / 2;
+      expect(bottomY).toBeCloseTo(groundY - 0.06, 2); // embedded 6cm cleanly into flat meadow
+      expect(tr.c).toBe("#8B6248"); // uniform spring cherry bark color across all 14 trees
+    }
+    for (const rt of layout.roots) {
+      expect(rt.c).toBe("#8B6248");
+      // Outer tip of tilted root (r[0] = 0.34, half-length = s[2]) embeds cleanly underground
+      const outerTipY = rt.p[1] - rt.s[2] * Math.sin(rt.r[0]);
+      expect(outerTipY).toBeLessThan(groundY);
+      // Inner root end rises slightly above groundY inside the trunk base (uniform exposure, zero floating)
+      expect(rt.p[1]).toBeGreaterThan(groundY);
+      expect(rt.p[1]).toBeLessThan(groundY + 0.04);
+    }
+
+    // Exact fence rail post-to-post connection (< 1mm error)
+    let railIdx = 0;
+    for (const run of layout.fenceRuns) {
+      for (let i = 0; i < run.length - 1; i++) {
+        const [x0, z0] = run[i]!;
+        const [x1, z1] = run[i + 1]!;
+        for (let k = 0; k < 2; k++) {
+          const rail = layout.fenceRails[railIdx++]!;
+          const dir = new THREE.Vector3(0, 1, 0).applyEuler(new THREE.Euler(rail.r[0], rail.r[1], rail.r[2], "XYZ"));
+          const half = rail.s[1] * 0.5;
+          const e0x = rail.p[0] - dir.x * half, e0z = rail.p[2] - dir.z * half;
+          const e1x = rail.p[0] + dir.x * half, e1z = rail.p[2] + dir.z * half;
+          const dA = Math.hypot(e0x - x0, e0z - z0) + Math.hypot(e1x - x1, e1z - z1);
+          const dB = Math.hypot(e0x - x1, e0z - z1) + Math.hypot(e1x - x0, e1z - z0);
+          expect(Math.min(dA, dB)).toBeLessThan(0.001);
+        }
+      }
+    }
+
+    // Default camera NDC check: pond clearly visible on screen-left, picnic clearly visible on screen-right
+    const cam = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 100);
+    cam.position.set(8.5, 7.8, 8.5);
+    cam.lookAt(0, 0.9, 0);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    const project = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).project(cam);
+    expect(project(layout.pond.x, bd.springMeadow!.groundY, layout.pond.z).x).toBeLessThan(-0.55);
+    expect(project(layout.picnic.x, bd.springMeadow!.groundY, layout.picnic.z).x).toBeGreaterThan(0.55);
+    expect(project(layout.picnic.x, bd.springMeadow!.groundY, layout.picnic.z).x).toBeLessThan(0.92);
+  });
+});
+
+import { SPRING_PETAL_GUST_CONFIG, evaluatePetalGust } from "@/components/room/ThemeBackdrop";
+
+describe("stage 8-6-2 / 8-6-3 periodic spring petal wind gust", () => {
+  it("keeps calm 46 petals on entry, triggers a smooth 8s gust every 70s (2s up / 4s peak / 2s down) up to 138 petals & 2.5x speed, and disables under reduced motion", () => {
+    const bd = getThemeBackdrop("spring");
+    const petalLayer = bd.layers.find((l) => l.mode === "petal");
+    expect(petalLayer?.count).toBe(46);
+
+    // Other themes never have petal layers
+    for (const id of ["basic", "summer", "autumn", "winter"] as const) {
+      expect(getThemeBackdrop(id).layers.some((l) => l.mode === "petal")).toBe(false);
+    }
+
+    // Config matches 70s interval, 2s ramp-up + 4s peak + 2s ramp-down = 8s, 3x count, 2.5x speed
+    expect(SPRING_PETAL_GUST_CONFIG).toEqual({
+      intervalSec: 70,
+      rampUpSec: 2.0,
+      holdSec: 4.0,
+      rampDownSec: 2.0,
+      durationSec: 8.0,
+      maxCountMultiplier: 3,
+      maxSpeedMultiplier: 2.5,
+    });
+
+    // Calm on initial entry (0..69.9s)
+    expect(evaluatePetalGust(0, 46, false)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+    expect(evaluatePetalGust(69.9, 46, false)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+
+    // Ramp-up (70.0..72.0s): midpoint at 71.0s is smoothstep(0.5) = 0.5
+    const upMid = evaluatePetalGust(71.0, 46, false);
+    expect(upMid.phase).toBe("ramp-up");
+    expect(upMid.intensity).toBeCloseTo(0.5, 5);
+    expect(upMid.activeCount).toBe(92);
+    expect(upMid.speedMult).toBeCloseTo(1.75, 5);
+
+    // Peak hold (72.0..76.0s): 3x count (138) and 2.5x speed
+    for (const t of [72.0, 74.0, 75.99]) {
+      const peak = evaluatePetalGust(t, 46, false);
+      expect(peak.phase).toBe("peak");
+      expect(peak.intensity).toBe(1);
+      expect(peak.activeCount).toBe(138);
+      expect(peak.speedMult).toBeCloseTo(2.5, 5);
+    }
+
+    // Ramp-down (76.0..78.0s): midpoint at 77.0s returns smoothly through 0.5
+    const downMid = evaluatePetalGust(77.0, 46, false);
+    expect(downMid.phase).toBe("ramp-down");
+    expect(downMid.intensity).toBeCloseTo(0.5, 5);
+    expect(downMid.activeCount).toBe(92);
+    expect(downMid.speedMult).toBeCloseTo(1.75, 5);
+
+    // Returns seamlessly to calm at 78.0s and repeats every 70s (140s + 3s = peak #2)
+    expect(evaluatePetalGust(78.0, 46, false)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+    expect(evaluatePetalGust(139.9, 46, false)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+    expect(evaluatePetalGust(143.0, 46, false)).toMatchObject({ phase: "peak", intensity: 1, activeCount: 138, speedMult: 2.5 });
+
+    // Reduced-motion (still=true) keeps gust completely disabled even during peak window
+    expect(evaluatePetalGust(74.0, 46, true)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+    expect(evaluatePetalGust(143.0, 46, true)).toEqual({ intensity: 0, activeCount: 46, speedMult: 1, phase: "calm" });
+  });
+});
+
+import {
+  buildSummerBeachLayout,
+  summerBeachSurfaceY,
+  summerShoreDistance,
+} from "@/components/room/summerLayout";
+import {
+  getElongatedShellGeo,
+  getFanShellGeo,
+  getHollowBucketGeo,
+  getOvalShellGeo,
+  getSeaweedGeo,
+  getSpiralShellGeo,
+  getStarfishGeo,
+} from "@/components/room/SummerBeachProps";
+
+describe("stage 8-6-3 summer beach exterior props (shells, starfish, seaweed, sandcastle, tools & footprints)", () => {
+  it("builds valid counts, exact beach grounding, room/ocean/palm exclusion, and visible camera framing", () => {
+    const layout = buildSummerBeachLayout(DEFAULT_BOUNDS);
+    const cx = (DEFAULT_BOUNDS.minX + DEFAULT_BOUNDS.maxX) / 2;
+    const cz = (DEFAULT_BOUNDS.minZ + DEFAULT_BOUNDS.maxZ) / 2;
+
+    // Requested prop counts
+    expect(layout.shells.length).toBeGreaterThanOrEqual(20);
+    expect(layout.shells.length).toBeLessThanOrEqual(25);
+    expect(layout.shellsByKind.fan.length).toBeGreaterThanOrEqual(4);
+    expect(layout.shellsByKind.spiral.length).toBeGreaterThanOrEqual(4);
+    expect(layout.shellsByKind.oval.length).toBeGreaterThanOrEqual(4);
+    expect(layout.shellsByKind.elongated.length).toBeGreaterThanOrEqual(4);
+    expect(layout.starfish.length).toBeGreaterThanOrEqual(5);
+    expect(layout.starfish.length).toBeLessThanOrEqual(7);
+    expect(layout.seaweed.length).toBeGreaterThanOrEqual(3);
+    expect(layout.seaweed.length).toBeLessThanOrEqual(4);
+    expect(layout.footprints.length).toBeGreaterThanOrEqual(10);
+    expect(layout.footprints.length).toBeLessThanOrEqual(14);
+
+    // Alternating left/right barefoot footprints strictly on flat dry sand
+    for (let i = 0; i < layout.footprints.length; i++) {
+      const fp = layout.footprints[i]!;
+      expect(fp.side).toBe(i % 2 === 0 ? "left" : "right");
+      expect(summerShoreDistance(fp.x, fp.z, cx, cz)).toBeLessThanOrEqual(-1.45);
+      expect(summerBeachSurfaceY(fp.x, fp.z, cx, cz)).toBeCloseTo(-0.22, 4);
+    }
+
+    const outsideRoom = (x: number, z: number, pad = 0.4) =>
+      x < DEFAULT_BOUNDS.minX - pad || x > DEFAULT_BOUNDS.maxX + pad ||
+      z < DEFAULT_BOUNDS.minZ - pad || z > DEFAULT_BOUNDS.maxZ + pad;
+    const clearOfPalm = (x: number, z: number) =>
+      Math.hypot(x - layout.palmPos[0], z - layout.palmPos[1]) > 1.0;
+
+    // Exact beach grounding & room/ocean/palm exclusion for shells, starfish, seaweed, sandcastle & tools
+    for (const sh of layout.shells) {
+      expect(outsideRoom(sh.p[0], sh.p[2], 0.45)).toBe(true);
+      expect(clearOfPalm(sh.p[0], sh.p[2])).toBe(true);
+      expect(summerShoreDistance(sh.p[0], sh.p[2], cx, cz)).toBeLessThan(-0.6);
+      expect(sh.p[1]).toBeCloseTo(summerBeachSurfaceY(sh.p[0], sh.p[2], cx, cz) + 0.004, 3);
+    }
+    for (const st of layout.starfish) {
+      expect(outsideRoom(st.p[0], st.p[2], 0.5)).toBe(true);
+      expect(clearOfPalm(st.p[0], st.p[2])).toBe(true);
+      expect(summerShoreDistance(st.p[0], st.p[2], cx, cz)).toBeLessThan(-1.0);
+      expect(st.p[1]).toBeCloseTo(summerBeachSurfaceY(st.p[0], st.p[2], cx, cz) + 0.008, 3);
+    }
+    for (const sw of layout.seaweed) {
+      expect(outsideRoom(sw.x, sw.z, 0.5)).toBe(true);
+      const d = summerShoreDistance(sw.x, sw.z, cx, cz);
+      expect(d).toBeGreaterThan(-1.25); // concentrated near shoreline
+      expect(d).toBeLessThan(-0.5);     // above ocean water line
+      expect(sw.y).toBeCloseTo(summerBeachSurfaceY(sw.x, sw.z, cx, cz), 4);
+      expect(sw.y).toBeGreaterThan(-0.34); // above ocean levelY
+    }
+    expect(outsideRoom(layout.sandcastle.x, layout.sandcastle.z, 1.2)).toBe(true);
+    expect(clearOfPalm(layout.sandcastle.x, layout.sandcastle.z)).toBe(true);
+    expect(layout.sandcastle.y).toBeCloseTo(-0.22, 4);
+
+    for (const t of [layout.tools.bucket, layout.tools.shovel, layout.tools.rake, layout.tools.mold]) {
+      expect(outsideRoom(t.x, t.z, 0.6)).toBe(true);
+      expect(t.y).toBeCloseTo(-0.22, 4);
+      expect(Math.hypot(t.x - layout.sandcastle.x, t.z - layout.sandcastle.z)).toBeLessThan(1.5);
+    }
+
+    // Geometry integrity: all cached geometries rest at y >= 0 (no sunken/inverted parts) & seaweed lies flat
+    for (const geo of [
+      getFanShellGeo(),
+      getSpiralShellGeo(),
+      getOvalShellGeo(),
+      getElongatedShellGeo(),
+      getStarfishGeo(),
+      getHollowBucketGeo(),
+    ]) {
+      geo.computeBoundingBox();
+      expect(geo.boundingBox!.min.y).toBeGreaterThanOrEqual(-0.005);
+      expect(geo.boundingBox!.max.y).toBeGreaterThan(0.1);
+    }
+    const swGeo = getSeaweedGeo();
+    swGeo.computeBoundingBox();
+    expect(swGeo.boundingBox!.min.y).toBeGreaterThanOrEqual(0);
+    expect(swGeo.boundingBox!.max.y).toBeLessThan(0.05); // thin, lying flat on sand
+
+    // Default camera NDC check: sandcastle focal scene is clearly visible inside the viewport
+    const cam = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 100);
+    cam.position.set(8.5, 7.8, 8.5);
+    cam.lookAt(0, 0.9, 0);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    const castleNdc = new THREE.Vector3(layout.sandcastle.x, layout.sandcastle.y, layout.sandcastle.z).project(cam);
+    expect(Math.abs(castleNdc.x)).toBeLessThan(0.92);
+    expect(Math.abs(castleNdc.y)).toBeLessThan(0.92);
+  });
+});
+
+import { resolvePersonalDisplayTheme } from "@/routes/personal-room";
+import { isPersonalThemeOwned } from "./store";
+
+describe("stage 9 personal-room theme purchase, unlock, free preview & persistence", () => {
+  it("covers all 16 release, free-preview, purchase, guard, shop-unlock, persistence & isolation scenarios", () => {
+    // 1 & 2. New user starts on free basic theme; all 4 seasonal themes released at 1 ticket each; legacy stays retired
+    useStore.getState().resetDemo();
+    expect(useStore.getState().theme).toBe("basic");
+    expect(useStore.getState().ownedThemes).toEqual(["basic"]);
+    expect(THEMES.map((t) => [t.id, t.ticketCost])).toEqual([
+      ["basic", 0], ["spring", 1], ["summer", 1], ["autumn", 1], ["winter", 1],
+    ]);
+    for (const legacy of ["witch", "princess", "christmas"] as ThemeId[]) {
+      expect(isAvailableTheme(legacy)).toBe(false);
+    }
+
+    // Seed custom furniture placement & shared room state to verify preservation across preview & theme changes
+    useStore.setState({ clovers: 300, tickets: 0 });
+    expect(useStore.getState().buy("sofa")).toBe(true);
+    const customPlacements = [
+      ...useStore.getState().placements,
+      { uid: "p-sofa-s9", furnitureId: "sofa", x: -0.2, z: 0.9, rot: Math.PI / 2 },
+    ];
+    useStore.getState().setPlacements(customPlacements);
+    const sharedBefore = JSON.stringify(useStore.getState().sharedRooms);
+    const diariesBefore = JSON.stringify(useStore.getState().diaries);
+    const cloversBefore = useStore.getState().clovers;
+    const snapshotsBefore = JSON.stringify(useStore.getState().snapshots);
+
+    // 3, 4 & 5. Free preview works even with 0 tickets, mutates zero store data, and exits cleanly back to saved theme
+    const previewOn = resolvePersonalDisplayTheme(useStore.getState().theme, useStore.getState().ownedThemes, "winter");
+    expect(previewOn).toEqual({
+      activeThemeId: "basic",
+      previewThemeId: "winter",
+      displayThemeId: "winter",
+      isPreviewing: true,
+    });
+    const previewOff = resolvePersonalDisplayTheme(useStore.getState().theme, useStore.getState().ownedThemes, null);
+    expect(previewOff).toEqual({
+      activeThemeId: "basic",
+      previewThemeId: null,
+      displayThemeId: "basic",
+      isPreviewing: false,
+    });
+    expect(useStore.getState().theme).toBe("basic");
+    expect(useStore.getState().ownedThemes).toEqual(["basic"]);
+    expect(useStore.getState().tickets).toBe(0);
+    expect(useStore.getState().clovers).toBe(cloversBefore);
+    expect(JSON.stringify(useStore.getState().snapshots)).toBe(snapshotsBefore);
+
+    // 7 & 10. 0 tickets blocks purchase (never negative, never uses clovers); direct apply of unowned theme is blocked
+    expect(useStore.getState().applyPersonalTheme("spring")).toBe(false);
+    expect(useStore.getState().purchasePersonalTheme("spring")).toEqual({
+      ok: false,
+      reason: "insufficient_tickets",
+      required: 1,
+      owned: 0,
+    });
+    expect(useStore.getState().tickets).toBe(0);
+    expect(useStore.getState().clovers).toBe(cloversBefore);
+    expect(useStore.getState().ownedThemes).toEqual(["basic"]);
+    expect(useStore.getState().theme).toBe("basic");
+
+    // Shop stays locked for unowned spring before purchase
+    expect(getShopThemeTabs(false).map((t) => t.id)).toEqual(["basic", "spring", "summer", "autumn", "winter"]);
+    expect(isShopThemeOwned("spring", useStore.getState().ownedThemes)).toBe(false);
+    expect(canPurchaseInShopTheme("spring", useStore.getState().ownedThemes, "vanity", useStore.getState().owned)).toBe(false);
+
+    // 6 & 8. First purchase with 1 ticket deducts atomically, unlocks permanently, applies immediately; duplicate purchase blocked
+    useStore.setState({ tickets: 2 });
+    const buySpring = useStore.getState().purchasePersonalTheme("spring");
+    expect(buySpring).toEqual({ ok: true, themeId: "spring", spentTickets: 1 });
+    expect(useStore.getState().tickets).toBe(1);
+    expect(useStore.getState().clovers).toBe(cloversBefore); // clovers never touched
+    expect(useStore.getState().theme).toBe("spring");
+    expect(isPersonalThemeOwned("spring", useStore.getState().ownedThemes)).toBe(true);
+
+    // Rapid duplicate purchase call is strictly blocked with 0 additional deduction
+    const dupSpring = useStore.getState().purchasePersonalTheme("spring");
+    expect(dupSpring).toEqual({ ok: false, reason: "already_owned", required: 0, owned: 1 });
+    expect(useStore.getState().tickets).toBe(1);
+
+    // Unknown / legacy theme purchase & apply strictly rejected
+    expect(useStore.getState().purchasePersonalTheme("witch")).toMatchObject({ ok: false, reason: "invalid" });
+    expect(useStore.getState().purchasePersonalTheme("nonexistent" as ThemeId)).toMatchObject({ ok: false, reason: "invalid" });
+    expect(useStore.getState().tickets).toBe(1);
+
+    // 11. Shop unlocks immediately for purchased spring theme while unowned summer stays locked
+    expect(isShopThemeOwned("spring", useStore.getState().ownedThemes)).toBe(true);
+    expect(canPurchaseInShopTheme("spring", useStore.getState().ownedThemes, "vanity", useStore.getState().owned)).toBe(true);
+    expect(canPurchaseInShopTheme("spring", useStore.getState().ownedThemes, "sofa", useStore.getState().owned)).toBe(false); // already owned furniture
+    expect(isShopThemeOwned("summer", useStore.getState().ownedThemes)).toBe(false);
+    expect(canPurchaseInShopTheme("summer", useStore.getState().ownedThemes, "vanity", useStore.getState().owned)).toBe(false);
+
+    // 9, 12 & 14. Free switching between owned themes preserves placements, furniture ownership & basic room color/lighting
+    useStore.getState().setBasicRoomColor("mint");
+    expect(useStore.getState().purchasePersonalTheme("autumn")).toEqual({ ok: true, themeId: "autumn", spentTickets: 1 });
+    expect(useStore.getState().tickets).toBe(0);
+    for (const seq of ["basic", "spring", "autumn", "basic", "spring"] as ThemeId[]) {
+      expect(useStore.getState().applyPersonalTheme(seq)).toBe(true);
+      expect(useStore.getState().theme).toBe(seq);
+      expect(useStore.getState().tickets).toBe(0);
+    }
+    expect(useStore.getState().placements).toEqual(customPlacements);
+    expect(useStore.getState().owned).toContain("sofa");
+    expect(useStore.getState().basicRoomColor).toBe("mint");
+
+    // 15. Anti-bypass guard: even if an unowned theme were forced into savedTheme, display resolves safely back to "basic"
+    const forged = resolvePersonalDisplayTheme("winter", useStore.getState().ownedThemes, null);
+    expect(forged).toEqual({
+      activeThemeId: "basic",
+      previewThemeId: null,
+      displayThemeId: "basic",
+      isPreviewing: false,
+    });
+    // Previewing an already-owned theme is ignored (isPreviewing stays false)
+    expect(resolvePersonalDisplayTheme("basic", useStore.getState().ownedThemes, "spring").isPreviewing).toBe(false);
+
+    // 13. Persistence round-trip: persisted snapshot keeps theme, ownedThemes, tickets, owned furniture & placements
+    const persistOpts = useStore.persist.getOptions();
+    const persisted = persistOpts.partialize!(useStore.getState());
+    expect(persisted.theme).toBe("spring");
+    expect(persisted.ownedThemes).toEqual(["basic", "spring", "autumn"]);
+    expect(persisted.tickets).toBe(0);
+    expect(persisted.owned).toContain("sofa");
+    expect(persisted.placements).toEqual(customPlacements);
+
+    // 16. Shared rooms & diaries untouched
+    expect(JSON.stringify(useStore.getState().sharedRooms)).toBe(sharedBefore);
+    expect(JSON.stringify(useStore.getState().diaries)).toBe(diariesBefore);
   });
 });

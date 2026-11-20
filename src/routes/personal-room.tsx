@@ -1,10 +1,10 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/room/FurnitureThumbnail";
 import type { SelectedFurnitureScreenPos } from "@/components/room/Room3D";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
-import { ROOM_COLORS, THEMES, PERSONAL_THEME_CATALOG, isPreviewablePersonalTheme, previewThemeById, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
+import { ROOM_COLORS, THEMES, previewThemeById, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import {
   arePlacementsEqual,
   clonePlacements,
@@ -18,7 +18,7 @@ import {
   restoreFurnitureToInitial,
   rotatePlacement,
 } from "@/lib/placement";
-import { useStore, type Placement } from "@/lib/store";
+import { isPersonalThemeOwned, useStore, type Placement } from "@/lib/store";
 
 export const Route = createFileRoute("/personal-room")({
   head: () => ({
@@ -32,13 +32,33 @@ export const Route = createFileRoute("/personal-room")({
   component: () => <PinGate><PersonalRoom /></PinGate>,
 });
 
-/** Statically false in production builds, so the preview UI and logic are removed by the bundler. */
-const DEV_PREVIEW_ENABLED = import.meta.env.DEV;
+/**
+ * Resolves the effective display theme for personal-room rendering.
+ * Free preview is strictly temporary in-memory rendering for unowned available themes;
+ * exiting preview, navigating away, or refreshing always falls back to the saved active theme.
+ */
+export function resolvePersonalDisplayTheme(
+  savedTheme: ThemeId,
+  ownedThemes: readonly ThemeId[],
+  previewTheme: ThemeId | null,
+): { activeThemeId: ThemeId; previewThemeId: ThemeId | null; displayThemeId: ThemeId; isPreviewing: boolean } {
+  const activeThemeId: ThemeId =
+    isAvailableTheme(savedTheme) && isPersonalThemeOwned(savedTheme, ownedThemes) ? savedTheme : "basic";
+  const previewThemeId: ThemeId | null =
+    previewTheme && isAvailableTheme(previewTheme) && !isPersonalThemeOwned(previewTheme, ownedThemes)
+      ? previewTheme
+      : null;
+  return {
+    activeThemeId,
+    previewThemeId,
+    displayThemeId: previewThemeId ?? activeThemeId,
+    isPreviewing: previewThemeId !== null,
+  };
+}
 
 /**
  * Resolves the active RoomColors for personal-room rendering.
- * Whenever the displayed theme is `"basic"` (including during developer preview of `"basic"`),
- * overlays the user's saved `basicRoomColor` while keeping `id: "basic"`.
+ * Whenever the displayed theme is `"basic"`, overlays the user's saved `basicRoomColor` while keeping `id: "basic"`.
  * Seasonal themes always use their own theme palette untouched.
  */
 export function resolvePersonalRoomColors(theme: ReturnType<typeof previewThemeById>, basicRoomColorId?: string | null) {
@@ -74,12 +94,20 @@ function PersonalRoom() {
   const [msg, setMsg] = useState<string | null>(null);
   const [door, setDoor] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
-  // Dev-only theme preview: in-memory only, never passed to changeTheme or persisted.
-  const [devPreview, setDevPreview] = useState<ThemeId | null>(null);
-  const preview = DEV_PREVIEW_ENABLED && devPreview && isPreviewablePersonalTheme(devPreview) ? devPreview : null;
-  const activeThemeId: ThemeId = isAvailableTheme(s.theme) ? s.theme : "basic";
-  const theme = preview ? previewThemeById(preview) : themeById(activeThemeId);
-  // 기본 테마 (일반 모드 & 개발자 미리보기 모두): 사용자가 저장한 방 색상을 유지하고 id는 "basic"으로 보존
+  // General-user free preview: strictly in-memory, never persisted, never mutates store data.
+  const [previewTheme, setPreviewTheme] = useState<ThemeId | null>(null);
+  // Theme purchase confirmation modal & ticket shortage modal state.
+  const [confirmThemeId, setConfirmThemeId] = useState<ThemeId | null>(null);
+  const [ticketShortage, setTicketShortage] = useState<{ themeName: string; required: number; owned: number } | null>(null);
+  const purchasingRef = useRef(false);
+
+  const { activeThemeId, previewThemeId, displayThemeId, isPreviewing } = resolvePersonalDisplayTheme(
+    s.theme,
+    s.ownedThemes,
+    previewTheme,
+  );
+  const theme = themeById(displayThemeId);
+  // 기본 테마: 사용자가 저장한 방 색상을 유지하고 id는 "basic"으로 보존
   const colors = resolvePersonalRoomColors(theme, s.basicRoomColor);
 
   const activePlacements = useMemo(() => {
@@ -110,6 +138,10 @@ function PersonalRoom() {
 
   /** Enters decorating mode and captures the initial placement baseline for per-furniture restoration. */
   const startDecorating = (openInventory = true) => {
+    if (isPreviewing) {
+      flash("미리보기 중에는 가구를 편집할 수 없어요. 미리보기를 종료한 뒤 꾸며보세요!");
+      return;
+    }
     setThemeOpen(false);
     setInitialPlacements(clonePlacements(s.placements));
     setDecorating(true);
@@ -151,6 +183,7 @@ function PersonalRoom() {
   }, [s.pendingInstallId]);
 
   const handlePlacementsChange = (nextList: Placement[]) => {
+    if (isPreviewing) return;
     if (pendingPlacement) {
       const nextPending = nextList.find((p) => p.uid === pendingPlacement.uid) ?? null;
       setPendingPlacement(nextPending);
@@ -326,13 +359,62 @@ function PersonalRoom() {
     };
   }, [decorating, sel, selDef, selectedScreenPos, invOpen]);
 
-  const applyTheme = (t: ThemeId) => {
-    if (!isAvailableTheme(t)) return;
+  /** Applies an already-owned theme immediately at 0 cost. Strictly blocks unowned themes. */
+  const handleApplyOwnedTheme = (t: ThemeId) => {
+    if (!isAvailableTheme(t) || !isPersonalThemeOwned(t, s.ownedThemes)) return;
+    setPreviewTheme(null);
     if (t === activeThemeId) return;
-    const cost = s.ownedThemes.includes(t) ? 0 : themeById(t).ticketCost;
-    if (!s.changeTheme(t)) flash(`테마 변경권이 부족해요 (필요: 🎟️ ${cost})`);
-    else flash(cost ? `${themeById(t).name} 테마를 구매했어요! 이제 언제든 무료로 바꿀 수 있어요 🎟️ -${cost}` : `${themeById(t).name} 테마로 바꿨어요!`);
+    if (s.applyPersonalTheme(t)) {
+      flash(`${themeById(t).name} 테마로 바꿨어요!`);
+    }
   };
+
+  /** Starts free temporary in-memory preview for an unowned theme (works even with 0 tickets). */
+  const handleStartPreview = (t: ThemeId) => {
+    if (!isAvailableTheme(t) || isPersonalThemeOwned(t, s.ownedThemes)) return;
+    setDecorating(false);
+    setInvOpen(false);
+    selectPlacement(null);
+    setPendingPlacement(null);
+    setPreviewTheme(t);
+    setThemeOpen(false);
+  };
+
+  /** Opens purchase confirmation modal for an unowned theme (no state mutated until confirmed). */
+  const handleRequestBuyTheme = (t: ThemeId) => {
+    if (!isAvailableTheme(t) || isPersonalThemeOwned(t, s.ownedThemes)) return;
+    setConfirmThemeId(t);
+  };
+
+  /** Confirms theme purchase with rapid-click guard, atomic ticket deduction + unlock + apply. */
+  const handleConfirmPurchaseTheme = () => {
+    if (!confirmThemeId || purchasingRef.current) return;
+    purchasingRef.current = true;
+    try {
+      const targetId = confirmThemeId;
+      const targetDef = themeById(targetId);
+      const res = s.purchasePersonalTheme(targetId);
+      setConfirmThemeId(null);
+      if (res.ok) {
+        setPreviewTheme(null);
+        flash(`${targetDef.name} 테마를 구매했어요! 바로 적용되었어요 🎉 (🎟️ -${res.spentTickets})`);
+      } else if (res.reason === "insufficient_tickets") {
+        // Keep previewTheme active if the user was previewing
+        setTicketShortage({
+          themeName: targetDef.name,
+          required: res.required,
+          owned: res.owned,
+        });
+      } else if (res.reason === "already_owned") {
+        setPreviewTheme(null);
+        s.applyPersonalTheme(targetId);
+      }
+    } finally {
+      purchasingRef.current = false;
+    }
+  };
+
+  const confirmThemeDef = confirmThemeId && isAvailableTheme(confirmThemeId) ? themeById(confirmThemeId) : null;
 
   return (
     <div className="relative h-screen overflow-hidden" style={{ background: theme.bg }}>
@@ -341,9 +423,9 @@ function PersonalRoom() {
       <RoomView
         colors={colors}
         placements={activePlacements}
-        editable={decorating}
-        selected={selected}
-        placingUid={pendingPlacement?.uid ?? null}
+        editable={decorating && !isPreviewing}
+        selected={isPreviewing ? null : selected}
+        placingUid={isPreviewing ? null : (pendingPlacement?.uid ?? null)}
         onSelect={selectPlacement}
         onPlacementsChange={handlePlacementsChange}
         onSelectedScreenPos={setSelectedScreenPos}
@@ -352,10 +434,25 @@ function PersonalRoom() {
         showCharacter
       />
 
-      {DEV_PREVIEW_ENABLED && preview && (
-        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 border-border bg-butter px-4 py-2 text-sm shadow-soft">
-          <span>🧪 개발자 미리보기: {previewThemeById(preview).name}</span>
-          <button onClick={() => setDevPreview(null)} className="rounded-full bg-card px-3 py-1 font-display hover:bg-pink">미리보기 종료</button>
+      {isPreviewing && previewThemeId && (
+        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-full border-2 border-border bg-butter/95 px-4 py-2 text-sm shadow-soft backdrop-blur-sm">
+          <span className="font-display">
+            👀 {themeById(previewThemeId).emoji} {themeById(previewThemeId).name} 테마 무료 미리보기 중
+          </span>
+          <button
+            type="button"
+            onClick={() => handleRequestBuyTheme(previewThemeId)}
+            className="rounded-full bg-primary px-3 py-1 font-display text-xs text-primary-foreground transition hover:opacity-95"
+          >
+            🎟️ 구매하기 ({themeById(previewThemeId).ticketCost}장)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreviewTheme(null)}
+            className="rounded-full bg-card px-3 py-1 font-display text-xs text-foreground transition hover:bg-pink"
+          >
+            미리보기 종료
+          </button>
         </div>
       )}
 
@@ -444,42 +541,93 @@ function PersonalRoom() {
       {/* furniture menu (closed on entry) */}
       <div className="absolute bottom-6 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center gap-3">
         {themeOpen && !decorating && (
-          <div className="animate-float-up w-[min(36rem,90vw)] rounded-3xl bg-card p-4 shadow-soft">
+          <div className="animate-float-up w-[min(42rem,92vw)] rounded-3xl bg-card p-4 shadow-soft">
             <div className="mb-3 flex items-center justify-between">
-              <span className="font-display">🎨 테마 <span className="text-sm text-muted-foreground">· 보유 🎟️ {s.tickets}</span></span>
-              <button onClick={() => setThemeOpen(false)} className="rounded-full px-3 py-1 text-sm hover:bg-muted" aria-label="닫기">✕</button>
+              <span className="font-display">🎨 테마 <span className="text-sm text-muted-foreground">· 보유 🎟️ {s.tickets}장</span></span>
+              <button type="button" onClick={() => setThemeOpen(false)} className="rounded-full px-3 py-1 text-sm hover:bg-muted" aria-label="닫기">✕</button>
             </div>
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               {THEMES.map((t) => {
-                const own = s.ownedThemes.includes(t.id);
+                const own = isPersonalThemeOwned(t.id, s.ownedThemes);
+                const isApplied = activeThemeId === t.id && !isPreviewing;
+                const isCurPreview = previewThemeId === t.id;
                 return (
-                  <button key={t.id} onClick={() => applyTheme(t.id)}
-                    className={`flex w-28 flex-col items-center rounded-2xl p-3 text-sm transition ${activeThemeId === t.id ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-pink"}`}>
-                    <span className="text-2xl">{t.emoji}</span>{t.name}
-                    <span className="text-[11px] opacity-80">{activeThemeId === t.id ? "적용 중" : own ? "보유 · 무료 적용" : `🔒 🎟️ ${t.ticketCost}`}</span>
-                  </button>
+                  <div
+                    key={t.id}
+                    className={`flex flex-col items-center gap-1.5 rounded-2xl border-2 p-3 text-center text-sm transition ${
+                      isApplied
+                        ? "border-primary bg-primary/10"
+                        : isCurPreview
+                          ? "border-butter bg-butter/40"
+                          : "border-transparent bg-muted/75"
+                    }`}
+                  >
+                    <div className="relative flex items-center justify-center">
+                      <span className="text-2xl">{t.emoji}</span>
+                      {!own && (
+                        <span
+                          aria-label="잠금"
+                          className="absolute -right-4 -top-1 text-xs"
+                        >
+                          🔒
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-display text-sm text-foreground">{t.name}</span>
+                    {own ? (
+                      <>
+                        <span className="text-[11px] text-muted-foreground">
+                          {isApplied ? "적용 중" : t.id === "basic" ? "무료 보유" : "보유"}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isApplied}
+                          onClick={() => handleApplyOwnedTheme(t.id)}
+                          className={`mt-auto w-full rounded-xl py-1.5 font-display text-xs transition ${
+                            isApplied
+                              ? "bg-primary text-primary-foreground opacity-90"
+                              : "bg-card text-foreground shadow-sm hover:bg-pink"
+                          }`}
+                        >
+                          {isApplied ? "적용 중 ✓" : "적용"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-muted-foreground">
+                          🎟️ 테마권 {t.ticketCost}장
+                        </span>
+                        <div className="mt-auto flex w-full flex-col gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleStartPreview(t.id)}
+                            className={`w-full rounded-xl py-1 font-display text-[11px] transition ${
+                              isCurPreview
+                                ? "bg-butter text-foreground"
+                                : "bg-card text-foreground shadow-sm hover:bg-butter"
+                            }`}
+                          >
+                            {isCurPreview ? "미리보기 중" : "무료 미리보기"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestBuyTheme(t.id)}
+                            className="w-full rounded-xl bg-primary py-1 font-display text-[11px] text-primary-foreground transition hover:opacity-95"
+                          >
+                            테마 구매
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 );
               })}
             </div>
-            {DEV_PREVIEW_ENABLED && (
-              <div className="mt-4 border-t border-border pt-3">
-                <div className="mb-2 text-center text-sm text-muted-foreground">🧪 개발자 전용 · 전체 테마 미리보기 (저장·차감 없음)</div>
-                <div className="flex flex-wrap justify-center gap-2">
-                  {PERSONAL_THEME_CATALOG.map((t) => (
-                    <button key={t.id} onClick={() => setDevPreview(t.id)}
-                      className={`rounded-full border-2 border-border px-3 py-1 text-sm ${preview === t.id ? "bg-butter" : "bg-card hover:bg-butter"}`}>
-                      {t.emoji} {t.name}
-                    </button>
-                  ))}
-                  {preview && <button onClick={() => setDevPreview(null)} className="rounded-full border-2 border-border bg-pink px-3 py-1 text-sm">미리보기 종료</button>}
-                </div>
-              </div>
-            )}
-            {!preview && activeThemeId === "basic" && (
+            {!isPreviewing && activeThemeId === "basic" && (
               <div className="mt-4 flex items-center justify-center gap-3 border-t border-border pt-3">
                 <span className="text-sm text-muted-foreground">방 색상</span>
                 {ROOM_COLORS.map((r) => (
-                  <button key={r.id} title={r.name} onClick={() => s.setBasicRoomColor(r.id)}
+                  <button key={r.id} type="button" title={r.name} onClick={() => s.setBasicRoomColor(r.id)}
                     className={`h-7 w-7 rounded-full border-2 ${s.basicRoomColor === r.id ? "border-primary scale-110" : "border-border"}`}
                     style={{ background: r.wall }} />
                 ))}
@@ -552,7 +700,7 @@ function PersonalRoom() {
           ) : (
             <>
               <Btn variant="soft" onClick={() => setThemeOpen((v) => !v)}>🎨 테마</Btn>
-              <Btn onClick={() => startDecorating(true)}>🪑 가구 꾸미기</Btn>
+              <Btn disabled={isPreviewing} onClick={() => startDecorating(true)}>🪑 가구 꾸미기</Btn>
             </>
           )}
           <Btn variant="soft" onClick={() => nav({ to: "/character" })}>👤 캐릭터 꾸미기</Btn>
@@ -572,6 +720,110 @@ function PersonalRoom() {
           </button>
         </div>
       </Modal>
+
+      {/* Theme Purchase Confirmation Modal */}
+      {confirmThemeDef && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-sm"
+          onClick={() => setConfirmThemeId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="theme-purchase-confirm-title"
+            className="flex w-full max-w-sm flex-col items-center rounded-3xl border border-border bg-cream p-6 text-center shadow-soft animate-pop"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex h-14 w-14 items-center justify-center rounded-full bg-card text-3xl shadow-soft">
+              {confirmThemeDef.emoji}
+            </div>
+            <h3 id="theme-purchase-confirm-title" className="font-display text-xl text-foreground">
+              {confirmThemeDef.name} 테마를 구매할까요?
+            </h3>
+            <div className="mt-3 w-full space-y-2 rounded-2xl bg-card p-4 text-sm shadow-soft">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">구매 비용</span>
+                <span className="font-display text-foreground">🎟️ 테마권 {confirmThemeDef.ticketCost}장</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-border pt-2">
+                <span className="text-muted-foreground">보유 테마권</span>
+                <span className={`font-display ${s.tickets >= confirmThemeDef.ticketCost ? "text-foreground" : "text-rose-500"}`}>
+                  🎟️ {s.tickets}장
+                </span>
+              </div>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+              한 번 구매한 테마는 언제든 자유롭게 사용할 수 있어요!
+            </p>
+            <div className="mt-5 flex w-full gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmThemeId(null)}
+                className="flex-1 rounded-2xl bg-muted py-3 font-display text-sm text-foreground transition hover:bg-pink"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPurchaseTheme}
+                className="flex-1 rounded-2xl bg-primary py-3 font-display text-sm text-primary-foreground transition hover:opacity-95"
+              >
+                구매하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ticket Shortage Notice Modal (preserves active preview state) */}
+      {ticketShortage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-foreground/35 p-4 backdrop-blur-sm"
+          onClick={() => setTicketShortage(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ticket-shortage-title"
+            className="flex w-full max-w-sm flex-col items-center rounded-3xl border border-border bg-cream p-6 text-center shadow-soft animate-pop"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex h-14 w-14 items-center justify-center rounded-full bg-card text-3xl shadow-soft">
+              🎟️
+            </div>
+            <h3 id="ticket-shortage-title" className="font-display text-xl text-foreground">
+              테마권이 부족해요!
+            </h3>
+            <p className="mt-1.5 text-sm text-muted-foreground">
+              {ticketShortage.themeName} 테마를 구매하기 위한 테마권이 부족해요.
+            </p>
+            <div className="mt-4 w-full space-y-2 rounded-2xl bg-card p-4 text-sm shadow-soft">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">필요한 테마권</span>
+                <span className="font-display text-foreground">{ticketShortage.required}장</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">보유 테마권</span>
+                <span className="font-display text-foreground">{ticketShortage.owned}장</span>
+              </div>
+              <div className="flex items-center justify-between border-t border-border pt-2">
+                <span className="text-muted-foreground">부족한 테마권</span>
+                <span className="font-display text-rose-500">{Math.max(0, ticketShortage.required - ticketShortage.owned)}장</span>
+              </div>
+            </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+              일기를 꾸준히 작성하면 누적 일수 보상으로 테마권을 받을 수 있어요!
+            </p>
+            <button
+              type="button"
+              onClick={() => setTicketShortage(null)}
+              className="mt-4 w-full rounded-2xl bg-primary py-3 font-display text-sm text-primary-foreground transition hover:opacity-95"
+            >
+              확인
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
