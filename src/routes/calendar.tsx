@@ -1,9 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { RoomView } from "@/components/room/RoomView";
 import { EmotionFace, TopBar } from "@/components/ui-kit";
 import type { EmotionId } from "@/lib/ai/analyzer";
+import { authClient } from "@/lib/auth/client";
 import { themeById } from "@/lib/catalog";
+import { syncUserDiariesWithSession } from "@/lib/diary/client";
 import { dateKey, useStore, type Diary } from "@/lib/store";
 
 export const Route = createFileRoute("/calendar")({
@@ -34,6 +36,11 @@ function Calendar() {
   const attendance = useStore((s) => s.attendance);
   const [cursor, setCursor] = useState(() => { const d = new Date(); d.setDate(1); return d; });
   const [picked, setPicked] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!authClient.connected) return;
+    void authClient.getSession().then((u) => syncUserDiariesWithSession(u?.id ?? null));
+  }, []);
 
   const byDate = useMemo(() => {
     const m: Record<string, Diary[]> = {};
@@ -80,7 +87,11 @@ function Calendar() {
                   </Link>
                 ))}
                 {picked === today ? (
-                  <Link to="/diary/mood" className="mt-auto rounded-2xl bg-primary py-3 text-center font-display text-lg text-primary-foreground shadow-pop transition hover:-translate-y-0.5">✏️ 오늘의 일기 쓰기</Link>
+                  pickedDiaries.length === 0 ? (
+                    <Link to="/diary/mood" className="mt-auto rounded-2xl bg-primary py-3 text-center font-display text-lg text-primary-foreground shadow-pop transition hover:-translate-y-0.5">✏️ 오늘의 일기 쓰기</Link>
+                  ) : (
+                    <p className="mt-auto text-center text-xs text-muted-foreground">오늘의 일기를 작성했어요 (일기를 눌러 수정·삭제)</p>
+                  )
                 ) : picked < today ? (
                   <p className="mt-auto text-center text-xs text-muted-foreground">지난 일기는 읽기만 할 수 있어요</p>
                 ) : (

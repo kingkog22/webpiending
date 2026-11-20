@@ -178,6 +178,8 @@ interface State {
   rewardEpochAt?: number | undefined;
   /** True once the one-time v14 dev/test personal economy initialization has run. */
   personalEconomyV14Initialized?: boolean | undefined;
+  /** Authenticated user ID that owns the currently cached diaries (null when signed out / unlinked). */
+  diaryOwnerId?: string | null | undefined;
   diaries: Diary[];
   owned: string[];
   placements: Placement[];
@@ -225,10 +227,16 @@ interface State {
   introSeen: boolean;
   hydrated: boolean;
 
-  addDiary: (d: Omit<Diary, "id" | "createdAt">) => AddDiaryResult;
+  addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
   /** edits a diary written today; returns false if the date is not today. Never grants rewards. */
   updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
+  /** deletes a diary by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
+  deleteDiary: (id: string) => boolean;
+  /** replaces cached diaries for the given authenticated user (or clears when switching accounts). */
+  setDiariesForUser: (userId: string | null, diaries: Diary[]) => void;
+  /** clears cached diaries on logout so previous account's diaries never remain on screen. */
+  clearUserDiaries: () => void;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
   changeTheme: (t: ThemeId) => boolean;
@@ -286,6 +294,7 @@ const initial = () => {
     initialGrantClaimed: true,
     rewardEpochAt: undefined as number | undefined,
     personalEconomyV14Initialized: true,
+    diaryOwnerId: null as string | null,
     diaries: [] as Diary[],
     owned: [...FIXED_FURNITURE_IDS] as string[],
     placements,
@@ -358,8 +367,8 @@ export const useStore = create<State>()(
 
       addDiary: (input) => {
         const s = get();
-        const now = Date.now();
-        const diary: Diary = { ...input, id: uid(), createdAt: now };
+        const now = input.createdAt ?? Date.now();
+        const diary: Diary = { ...input, id: input.id ?? uid(), createdAt: now };
         const paid = s.diaryRewardDates ?? [];
         const eligPrev = eligibleDiaries(s.diaries, s.rewardEpochAt);
         const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
@@ -423,6 +432,14 @@ export const useStore = create<State>()(
       },
       updateDiaryKeywords: (id, kws) =>
         set({ diaries: get().diaries.map((d) => (d.id === id ? { ...d, selectedKeywords: kws } : d)) }),
+      deleteDiary: (id) => {
+        const s = get();
+        if (!s.diaries.some((d) => d.id === id)) return false;
+        set({ diaries: s.diaries.filter((d) => d.id !== id) });
+        return true;
+      },
+      setDiariesForUser: (userId, diaries) => set({ diaryOwnerId: userId, diaries }),
+      clearUserDiaries: () => set({ diaryOwnerId: null, diaries: [] }),
       setPlacements: (rawPlacements) => {
         const cur = get().placements ?? [];
         const base = basePlacements();

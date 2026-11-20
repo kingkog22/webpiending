@@ -7,19 +7,21 @@ const schemaPath = path.resolve(__dirname, "../../supabase/schema.sql");
 const schemaSql = fs.readFileSync(schemaPath, "utf-8");
 const executableSql = schemaSql.replace(/--.*$/gm, "");
 
-describe("Step 2: supabase/schema.sql member profile & security policy verification", () => {
-  it("defines only the public.profiles table with UNIQUE nickname constraint and no destructive SQL", () => {
+describe("Step 2 & Step 5: supabase/schema.sql member profile & emotion diaries security verification", () => {
+  it("defines public.profiles and public.diaries tables with UNIQUE constraints and no destructive SQL", () => {
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.profiles/i);
     expect(executableSql).toMatch(/id uuid PRIMARY KEY REFERENCES auth\.users\(id\) ON DELETE CASCADE/i);
     expect(executableSql).toMatch(/nickname text CONSTRAINT profiles_nickname_key UNIQUE/i);
+
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.diaries/i);
+    expect(executableSql).toMatch(/CONSTRAINT diaries_user_id_date_key UNIQUE \(user_id, date\)/i);
 
     // Ensure no destructive table/data commands exist in executable SQL
     expect(executableSql).not.toMatch(/\bDROP\s+TABLE\b/i);
     expect(executableSql).not.toMatch(/\bTRUNCATE\b/i);
     expect(executableSql).not.toMatch(/\bDELETE\s+FROM\b/i);
 
-    // Ensure out-of-scope tables are not created in Step 2
-    expect(executableSql).not.toMatch(/CREATE TABLE.*personal_diaries/i);
+    // Ensure out-of-scope tables are not created yet
     expect(executableSql).not.toMatch(/CREATE TABLE.*personal_states/i);
     expect(executableSql).not.toMatch(/CREATE TABLE.*shared_rooms/i);
   });
@@ -32,12 +34,26 @@ describe("Step 2: supabase/schema.sql member profile & security policy verificat
     expect(schemaSql).toMatch(/CREATE POLICY "profiles_update_own"[\s\S]*?USING \(auth\.uid\(\) = id\)/i);
   });
 
+  it("enforces owner-only CRUD RLS policies and updated_at trigger on public.diaries", () => {
+    expect(schemaSql).toMatch(/ALTER TABLE public\.diaries ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.diaries FORCE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/REVOKE ALL ON TABLE public\.diaries FROM PUBLIC, anon/i);
+    expect(schemaSql).toMatch(/GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\.diaries TO authenticated/i);
+
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_select_own"[\s\S]*?FOR SELECT[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \(auth\.uid\(\) = user_id\)[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_delete_own"[\s\S]*?FOR DELETE[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
+
+    expect(schemaSql).toMatch(/CREATE TRIGGER trg_diaries_updated_at[\s\S]*?BEFORE UPDATE ON public\.diaries/i);
+    expect(schemaSql).toMatch(/NOTIFY pgrst, 'reload schema'/i);
+  });
+
   it("does not lock nickname updates permanently (deferred policy)", () => {
     expect(schemaSql).not.toMatch(/OLD\.nickname IS NOT NULL/i);
   });
 
   it("secures SECURITY DEFINER functions with explicit owner, search_path, auth check, and least-privilege EXECUTE grants", () => {
-    // Auto profile creation trigger function
     expect(schemaSql).toMatch(
       /FUNCTION public\.handle_new_user\(\)[\s\S]*?SECURITY DEFINER[\s\S]*?SET search_path = public, pg_temp/i,
     );
@@ -45,7 +61,6 @@ describe("Step 2: supabase/schema.sql member profile & security policy verificat
     expect(schemaSql).toMatch(/REVOKE ALL ON FUNCTION public\.handle_new_user\(\) FROM PUBLIC, anon, authenticated/i);
     expect(schemaSql).toMatch(/CREATE TRIGGER on_auth_user_created[\s\S]*?AFTER INSERT ON auth\.users/i);
 
-    // Nickname check RPC function with in-function auth.uid() verification
     expect(schemaSql).toMatch(
       /FUNCTION public\.check_nickname_available\(target_nickname text\)[\s\S]*?RETURNS boolean[\s\S]*?SECURITY DEFINER[\s\S]*?SET search_path = public, pg_temp/i,
     );

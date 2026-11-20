@@ -1,11 +1,13 @@
 -- =============================================================================
--- Webpiending Backend Schema — Step 2: Member Profiles & Security Policies
+-- Webpiending Backend Schema — Step 2 & Step 5: Member Profiles & Emotion Diaries
 -- =============================================================================
 -- Scope of this migration:
 --   1. public.profiles table (1:1 with auth.users, unique nickname per member)
 --   2. Row Level Security (RLS) protecting other users' profile data from exposure
 --   3. Safe SECURITY DEFINER trigger to auto-create a profile upon signup
 --   4. Safe SECURITY DEFINER RPC function for nickname availability checks
+--   5. public.diaries table (personal emotion diaries, 1 per user per KST date)
+--   6. Row Level Security (RLS) and updated_at trigger for public.diaries
 --
 -- Idempotency & Data Safety:
 --   - Safe to re-run multiple times without errors (IF NOT EXISTS / CREATE OR REPLACE / DROP IF EXISTS).
@@ -16,14 +18,8 @@
 --   - Concurrent requests between check and save are atomically guarded by the
 --     UNIQUE constraint (profiles_nickname_key) on public.profiles.nickname
 --     (PostgreSQL error code 23505 unique_violation).
---
--- Out of scope for Step 2 (planned for future backend phases):
---   - Personal room state, diaries (UNIQUE(user_id, date) in KST), attendance,
---     gacha, and shared rooms are NOT created in this step.
---   - Personal room themes are confirmed as 5 types:
---     ('basic', 'spring', 'summer', 'autumn', 'winter') and will use flexible
---     text / text[] columns in future tables.
---   - Permanent prohibition of nickname changes after initial setup is on hold.
+--   - Personal diaries enforce UNIQUE (user_id, date) via diaries_user_id_date_key
+--     so each user can write at most one diary per KST date (YYYY-MM-DD).
 -- =============================================================================
 
 -- 1. Member Profiles Table
@@ -45,7 +41,7 @@ COMMENT ON TABLE public.profiles IS 'Webpiending member profile linked 1:1 with 
 COMMENT ON COLUMN public.profiles.id IS 'References auth.users.id (UUID).';
 COMMENT ON COLUMN public.profiles.nickname IS 'Unique member nickname (2-12 chars, Korean/English/digits/underscore). Null until set. Authoritative concurrency guard via UNIQUE constraint.';
 
--- 2. Automatic updated_at Timestamp Trigger
+-- 2. Automatic updated_at Timestamp Trigger for public.profiles
 CREATE OR REPLACE FUNCTION public.set_profiles_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -68,11 +64,10 @@ CREATE TRIGGER trg_profiles_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_profiles_updated_at();
 
--- 3. Row Level Security (RLS) — Prevent exposing other users' profiles
+-- 3. Row Level Security (RLS) for public.profiles — Prevent exposing other users' profiles
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles FORCE ROW LEVEL SECURITY;
 
--- Table-level privileges: revoke from PUBLIC and anon, allow authenticated only through RLS
 REVOKE ALL ON TABLE public.profiles FROM PUBLIC, anon;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.profiles TO authenticated;
 
@@ -90,8 +85,6 @@ CREATE POLICY "profiles_insert_own"
   TO authenticated
   WITH CHECK (auth.uid() = id);
 
--- Note: Permanent nickname change lock is deferred per project requirements;
--- authenticated users may set or update their own nickname subject to UNIQUE & format checks.
 DROP POLICY IF EXISTS "profiles_update_own" ON public.profiles;
 CREATE POLICY "profiles_update_own"
   ON public.profiles
@@ -116,7 +109,6 @@ END;
 $$;
 
 ALTER FUNCTION public.handle_new_user() OWNER TO postgres;
--- Trigger function should never be callable directly via client RPC
 REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
@@ -126,10 +118,6 @@ CREATE TRIGGER on_auth_user_created
   EXECUTE FUNCTION public.handle_new_user();
 
 -- 5. Safe Nickname Availability RPC Function
--- Verifies caller authentication inside the function, validates format, and checks
--- whether another user owns the nickname without exposing any profile rows.
--- Final duplicate prevention under concurrent requests is guaranteed by the
--- UNIQUE constraint (profiles_nickname_key) on public.profiles.nickname.
 CREATE OR REPLACE FUNCTION public.check_nickname_available(target_nickname text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -173,9 +161,101 @@ END;
 $$;
 
 ALTER FUNCTION public.check_nickname_available(text) OWNER TO postgres;
--- Restrict RPC execution to authenticated users only
 REVOKE ALL ON FUNCTION public.check_nickname_available(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.check_nickname_available(text) TO authenticated;
 
--- 6. Reload PostgREST schema cache immediately so the RPC endpoint is available right away
+-- =============================================================================
+-- 6. Personal Emotion Diaries Table (public.diaries) — Step 5
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.diaries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE DEFAULT auth.uid(),
+  date text NOT NULL,
+  score smallint NOT NULL,
+  text text NOT NULL,
+  emotion text NOT NULL,
+  keywords text[] NOT NULL DEFAULT '{}',
+  selected_keywords text[] NOT NULL DEFAULT '{}',
+  summary text NOT NULL DEFAULT '',
+  analysis_source text NOT NULL DEFAULT 'sample',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT diaries_user_id_date_key UNIQUE (user_id, date),
+  CONSTRAINT diaries_date_format_check CHECK (date ~ '^\d{4}-\d{2}-\d{2}$'),
+  CONSTRAINT diaries_score_range_check CHECK (score BETWEEN 1 AND 10),
+  CONSTRAINT diaries_text_not_empty_check CHECK (char_length(btrim(text)) > 0),
+  CONSTRAINT diaries_emotion_valid_check CHECK (
+    emotion IN ('joy', 'calm', 'excited', 'sad', 'angry', 'tired')
+  ),
+  CONSTRAINT diaries_analysis_source_check CHECK (
+    analysis_source IN ('sample', 'ai')
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_diaries_user_id_date
+  ON public.diaries (user_id, date DESC);
+
+COMMENT ON TABLE public.diaries IS 'Personal emotion diaries (1 diary per user per KST date YYYY-MM-DD).';
+COMMENT ON COLUMN public.diaries.date IS 'Diary date in KST (YYYY-MM-DD). Unique per user_id.';
+
+-- 7. Automatic updated_at Timestamp Trigger for public.diaries
+CREATE OR REPLACE FUNCTION public.set_diaries_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+ALTER FUNCTION public.set_diaries_updated_at() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.set_diaries_updated_at() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_diaries_updated_at() TO authenticated;
+
+DROP TRIGGER IF EXISTS trg_diaries_updated_at ON public.diaries;
+CREATE TRIGGER trg_diaries_updated_at
+  BEFORE UPDATE ON public.diaries
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_diaries_updated_at();
+
+-- 8. Row Level Security (RLS) for public.diaries — Owner-only CRUD
+ALTER TABLE public.diaries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.diaries FORCE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.diaries FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.diaries TO authenticated;
+
+DROP POLICY IF EXISTS "diaries_select_own" ON public.diaries;
+CREATE POLICY "diaries_select_own"
+  ON public.diaries
+  FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "diaries_insert_own" ON public.diaries;
+CREATE POLICY "diaries_insert_own"
+  ON public.diaries
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "diaries_update_own" ON public.diaries;
+CREATE POLICY "diaries_update_own"
+  ON public.diaries
+  FOR UPDATE
+  TO authenticated
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "diaries_delete_own" ON public.diaries;
+CREATE POLICY "diaries_delete_own"
+  ON public.diaries
+  FOR DELETE
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+-- 9. Reload PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
+import { useStore } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
 import { validateEmail, validateNickname, validatePassword } from "./validation";
 
@@ -274,6 +275,8 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
       if (error) {
         return { ok: false, ...mapSupabaseAuthError(error) };
       }
+      useStore.getState().clearUserDiaries();
+      useStore.setState({ unlocked: false });
       return { ok: true, data: undefined };
     },
 

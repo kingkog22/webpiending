@@ -1,8 +1,9 @@
-import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn, EmotionFace, Modal, PinGate, TopBar } from "@/components/ui-kit";
 import { activeAnalyzer, type AnalysisResult } from "@/lib/ai/analyzer";
 import { furnitureById, type Reward } from "@/lib/catalog";
+import { diaryClient } from "@/lib/diary/client";
 import { EMOTIONS } from "@/lib/emotions";
 import { dateKey, useStore, type Diary } from "@/lib/store";
 
@@ -28,12 +29,17 @@ const rewardText = (r: Reward) =>
 function NewDiary() {
   const nav = useNavigate();
   const { score } = Route.useSearch();
+  const diaries = useStore((s) => s.diaries);
   const addDiary = useStore((s) => s.addDiary);
-  const date = dateKey(); // diaries can only be written for today
+  const date = dateKey(); // diaries can only be written for today (KST)
+  const existingToday = diaries.find((d) => d.date === date);
+
   const [text, setText] = useState("");
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<{
     diary: Diary;
     earned: number;
@@ -44,6 +50,7 @@ function NewDiary() {
   if (!score) return <Navigate to="/diary/mood" replace />;
 
   const analyze = async () => {
+    setErrorMsg(null);
     setLoading(true);
     const r = await activeAnalyzer.analyze(text, score);
     setAnalysis(r);
@@ -51,11 +58,59 @@ function NewDiary() {
     setLoading(false);
   };
 
-  const save = () => {
-    if (!analysis) return;
+  const save = async () => {
+    if (!analysis || saving) return;
+    setErrorMsg(null);
+
+    if (existingToday) {
+      setErrorMsg("오늘의 일기는 이미 작성했어요. 하루에 한 편만 작성할 수 있어요.");
+      return;
+    }
+
+    if (diaryClient.connected) {
+      setSaving(true);
+      const dbRes = await diaryClient.createDiary({
+        date,
+        score,
+        text,
+        emotion: analysis.emotion,
+        keywords: analysis.keywords,
+        selectedKeywords: selected,
+        summary: analysis.summary,
+        analysisSource: analysis.source,
+      });
+      setSaving(false);
+
+      if (!dbRes.ok) {
+        setErrorMsg(dbRes.message);
+        return;
+      }
+
+      const res = addDiary({
+        id: dbRes.data.id,
+        createdAt: dbRes.data.createdAt,
+        date: dbRes.data.date,
+        score: dbRes.data.score,
+        text: dbRes.data.text,
+        emotion: dbRes.data.emotion,
+        keywords: dbRes.data.keywords,
+        selectedKeywords: dbRes.data.selectedKeywords,
+        summary: dbRes.data.summary,
+        analysisSource: dbRes.data.analysisSource,
+      });
+      setResult(res);
+      return;
+    }
+
     const res = addDiary({
-      date, score, text, emotion: analysis.emotion, keywords: analysis.keywords,
-      selectedKeywords: selected, summary: analysis.summary, analysisSource: analysis.source,
+      date,
+      score,
+      text,
+      emotion: analysis.emotion,
+      keywords: analysis.keywords,
+      selectedKeywords: selected,
+      summary: analysis.summary,
+      analysisSource: analysis.source,
     });
     setResult(res);
   };
@@ -67,16 +122,31 @@ function NewDiary() {
         <div className="mb-5 flex justify-center gap-2 text-xs" aria-label="작성 단계"><span className="chip text-muted-foreground">① 기분 {score}점</span><span className={`chip ${!analysis ? "border-primary text-primary" : "text-muted-foreground"}`}>② 일기</span><span className={`chip ${analysis ? "border-primary text-primary" : "text-muted-foreground"}`}>③ 키워드</span></div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-display text-lg">📔 오늘 · {Number(date.slice(5, 7))}월 {Number(date.slice(8))}일</span>
-          <span className="text-sm text-muted-foreground">하루에 여러 번 써도 괜찮아요</span>
+          <span className="text-sm text-muted-foreground">하루에 한 편, 오늘의 마음을 기록해요</span>
         </div>
+
+        {existingToday && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-butter/80 px-4 py-3 text-sm">
+            <span>오늘 작성한 일기가 이미 있어요. (하루 1편)</span>
+            <Link to="/diary/$id" params={{ id: existingToday.id }} className="font-display text-clover underline">
+              오늘 일기 보러 가기 →
+            </Link>
+          </div>
+        )}
 
         <textarea
           value={text}
-          onChange={(e) => { setText(e.target.value); setAnalysis(null); }}
+          onChange={(e) => { setText(e.target.value); setAnalysis(null); setErrorMsg(null); }}
           placeholder="오늘 있었던 일, 솔직한 마음을 적어보세요…"
           aria-label="나의 일기 내용"
           className="mt-5 min-h-72 w-full resize-none rounded-2xl border-2 border-input bg-background p-4 text-lg leading-8 outline-none focus:border-ring sm:min-h-80"
         />
+
+        {errorMsg && (
+          <p className="mt-3 rounded-2xl bg-destructive/10 px-4 py-3 text-sm text-destructive" role="alert">
+            {errorMsg}
+          </p>
+        )}
 
         {!analysis ? (
           <Btn className="mt-5 h-12 w-full text-lg" disabled={!text.trim() || loading} onClick={analyze}>
@@ -100,7 +170,9 @@ function NewDiary() {
                 );
               })}
             </div>
-            <Btn className="mt-6 h-12 w-full text-lg" onClick={save}>💾 일기 저장하기</Btn>
+            <Btn className="mt-6 h-12 w-full text-lg" disabled={saving} onClick={save}>
+              {saving ? "저장 중…" : "💾 일기 저장하기"}
+            </Btn>
           </div>
         )}
       </section>

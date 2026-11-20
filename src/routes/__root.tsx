@@ -11,6 +11,8 @@ import {
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
+import { authClient } from "../lib/auth/client";
+import { syncUserDiariesWithSession } from "../lib/diary/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { useStore } from "../lib/store";
 import { AttendancePopup } from "../components/AttendancePopup";
@@ -90,11 +92,22 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const hydrated = useStore((s) => s.hydrated);
   useEffect(() => {
-    Promise.resolve(useStore.persist.rehydrate()).then(() => {
+    let unsubAuth: (() => void) | undefined;
+    Promise.resolve(useStore.persist.rehydrate()).then(async () => {
       // common entry point: attendance is judged here for every route (start screen or direct URL)
       useStore.getState().checkInToday();
+      if (authClient.connected) {
+        const sessionUser = await authClient.getSession();
+        await syncUserDiariesWithSession(sessionUser?.id ?? null);
+        unsubAuth = authClient.onAuthStateChange((nextUser) => {
+          void syncUserDiariesWithSession(nextUser?.id ?? null);
+        });
+      }
       useStore.setState({ hydrated: true });
     });
+    return () => {
+      unsubAuth?.();
+    };
   }, []);
   return (
     <QueryClientProvider client={queryClient}>
