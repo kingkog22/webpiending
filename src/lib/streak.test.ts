@@ -940,7 +940,7 @@ describe("stage 5-1 spring theme space & backdrop", () => {
     expect(basic.wallPattern).toBe("plain"); // basic: no wall motif at all
     expect(basic.door).toBeUndefined();
     expect(getThemeBackdrop("basic").layers.some((l) => l.mode === "petal")).toBe(false);
-    for (const id of ["summer", "autumn", "winter"]) {
+    for (const id of ["autumn", "winter"]) {
       expect(getThemeRoomShell(id).wallPattern).toBeUndefined();
       expect(getThemeBackdrop(id).layers.some((l) => l.mode === "petal")).toBe(false);
     }
@@ -955,7 +955,7 @@ describe("stage 5-2 & 5-3 spring furniture (all 19 personal furniture pieces)", 
     expect(expectedIds).toHaveLength(19);
     expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
 
-    for (const id of ["basic", "summer", "autumn", "winter"]) {
+    for (const id of ["basic", "autumn", "winter"]) {
       expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
       for (const f of expectedIds) {
         expect(getFurnitureSeasonalVariant(f, id).hasCustomOrnament).toBe(false);
@@ -1090,5 +1090,244 @@ describe("stage 5-3-2 spring furniture refinements & clover shortage guidance", 
     // Duplicate purchase of already-owned sofa is blocked
     expect(useStore.getState().buy("sofa")).toBe(false);
     expect(useStore.getState().clovers).toBe(54);
+  });
+});
+
+import { SUMMER_PALETTE } from "@/components/room/themeSystem";
+
+describe("stage 6-1 summer theme space & exterior backdrop", () => {
+  it("configures summer room shell with pastel sky walls, sand floor, mint shell door, and cream starfish clock", () => {
+    const sh = getThemeRoomShell("summer");
+    expect(sh.wall).toBe(SUMMER_PALETTE.sky);
+    expect(sh.wall2).toBe(SUMMER_PALETTE.sky);
+    expect(sh.wallPattern).toBe("summer");
+    expect(sh.floorPattern).toBe("sand");
+    expect(getThemeRoomShell("basic").floorPattern).toBe("plank");
+    expect(getThemeRoomShell("spring").floorPattern).toBe("plank");
+    expect(sh.dark).toBe(false);
+    expect(sh.door?.panel).toBe(SUMMER_PALETTE.mint);
+    expect(sh.door?.frame).toBe(SUMMER_PALETTE.cream);
+    expect(sh.door?.shell).toBeTruthy();
+    expect(sh.clock?.body).toBe(SUMMER_PALETTE.cream);
+    expect(sh.clock?.center).toBe(SUMMER_PALETTE.aqua);
+    expect(sh.clock?.starfish).toBe(SUMMER_PALETTE.aqua);
+  });
+
+  it("configures summer exterior backdrop with sky-to-cream horizon, sun, fog, beachfront sand, ocean, clouds and 1 palm tree", () => {
+    const bd = getThemeBackdrop("summer");
+    expect(bd.sky).toEqual([SUMMER_PALETTE.sky, SUMMER_PALETTE.cream]);
+    expect(bd.sun).toBeTruthy();
+    expect(bd.fog).toBeTruthy();
+    expect(bd.ocean).toBeDefined();
+    expect(bd.ocean!.levelY).toBeLessThan(-0.2);
+    expect(bd.ocean!.clouds).toBe(true);
+    expect(bd.ocean!.beach).toBe(true);
+    expect(bd.ocean!.islands).toBe(false);
+    expect(bd.ocean!.palmCount).toBe(1);
+    expect(bd.ocean!.glintCount).toBeLessThanOrEqual(60);
+    expect(bd.layers.reduce((n, l) => n + l.count, 0)).toBeLessThanOrEqual(60);
+  });
+
+  it("isolates basic & spring themes, keeps summer furniture fallback only, and protects user data during preview", () => {
+    expect(getThemeRoomShell("basic").wallPattern).toBe("plain");
+    expect(getThemeRoomShell("spring").wallPattern).toBe("blossom");
+    expect(getThemeBackdrop("basic").ocean).toBeUndefined();
+    expect(getThemeBackdrop("spring").ocean).toBeUndefined();
+    expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
+
+    expect(isAvailableTheme("summer")).toBe(false);
+    expect(isPreviewablePersonalTheme("summer")).toBe(true);
+    expect(previewThemeById("summer").name).toBe("여름");
+
+    useStore.getState().resetDemo();
+    useStore.setState({ tickets: 3 });
+    expect(useStore.getState().changeTheme("summer")).toBe(false);
+    expect(useStore.getState().theme).toBe("basic");
+    expect(useStore.getState().tickets).toBe(3);
+  });
+});
+
+describe("stage 6-2 & 6-3 summer furniture (all 19 personal furniture pieces)", () => {
+  it("registers summer-only renderers for all 19 personal furniture pieces while isolating basic, spring, autumn, winter & legacy", () => {
+    const expectedIds = PERSONAL_FURNITURE.map((f) => f.id).sort();
+    expect(expectedIds).toHaveLength(19);
+    expect(Object.keys(getThemeDesignSpec("summer").furnitureRenderers ?? {}).sort()).toEqual(expectedIds);
+
+    for (const f of expectedIds) {
+      expect(getFurnitureSeasonalVariant(f, "summer").hasCustomOrnament).toBe(true);
+      expect(getFurnitureSeasonalVariant(f, "basic").hasCustomOrnament).toBe(false);
+    }
+    expect(Object.keys(getThemeDesignSpec("spring").furnitureRenderers ?? {})).toHaveLength(19);
+    for (const id of ["basic", "autumn", "winter"]) {
+      expect(getThemeDesignSpec(id).furnitureRenderers).toBeUndefined();
+    }
+    // Legacy/shared items not in personal catalog stay untouched
+    expect(getFurnitureSeasonalVariant("cauldron", "summer").hasCustomOrnament).toBe(false);
+    expect(getFurnitureSeasonalVariant("vase", "summer").hasCustomOrnament).toBe(false);
+  });
+
+  it("keeps all 19 catalog specs unchanged and preserves unreleased preview-only data protection for summer", () => {
+    expect(PERSONAL_SHOP_FURNITURE).toHaveLength(16);
+    expect(furnitureById("bed")).toMatchObject({ price: 0, footprint: [1.6, 2.4], surface: { height: 0.63 } });
+    expect(furnitureById("desk")).toMatchObject({ price: 0, footprint: [2, 1], surface: { height: 0.87 } });
+    expect(furnitureById("chair")).toMatchObject({ price: 0, footprint: [0.6, 0.6] });
+    expect(furnitureById("sofa")).toMatchObject({ price: 50, footprint: [2, 0.9] });
+    expect(furnitureById("roundtable")).toMatchObject({ price: 50, footprint: [1.1, 1.1], surface: { height: 0.68 } });
+    expect(furnitureById("sidetable")).toMatchObject({ price: 50, footprint: [0.7, 0.7], surface: { height: 0.58 } });
+    expect(furnitureById("bookshelf")).toMatchObject({ price: 100, footprint: [1.4, 0.6], surface: { height: 1.8 } });
+    expect(furnitureById("wardrobe")).toMatchObject({ price: 100, footprint: [1.4, 0.8] });
+    expect(furnitureById("dresser")).toMatchObject({ price: 100, footprint: [1.2, 0.65], surface: { height: 0.92 } });
+    expect(furnitureById("lamp")).toMatchObject({ price: 50, footprint: [0.45, 0.45], kind: "top" });
+    expect(furnitureById("rug")).toMatchObject({ price: 50, footprint: [2.0, 1.6], kind: "flat" });
+    expect(furnitureById("plant")).toMatchObject({ price: 50, footprint: [0.6, 0.6], kind: "top" });
+    expect(furnitureById("partition")).toMatchObject({ price: 100, footprint: [1.5, 0.25] });
+    expect(furnitureById("frame")).toMatchObject({ price: 50, footprint: [0.5, 0.35], kind: "top" });
+    expect(furnitureById("fullmirror")).toMatchObject({ price: 100, footprint: [0.75, 0.45] });
+    expect(furnitureById("vanity")).toMatchObject({ price: 180, footprint: [1.3, 0.7], surface: { height: 0.78 } });
+    expect(furnitureById("indoortree")).toMatchObject({ price: 180, footprint: [1.1, 1.1] });
+    expect(furnitureById("tvstand")).toMatchObject({ price: 180, footprint: [1.8, 0.65], surface: { height: 0.52 } });
+    expect(furnitureById("cushion")).toMatchObject({ price: 50, footprint: [0.42, 0.42], kind: "cushion", snapTargets: ["bed", "sofa"] });
+    expect(isAvailableTheme("summer")).toBe(false);
+    expect(isPreviewablePersonalTheme("summer")).toBe(true);
+    expect(previewThemeById("summer").name).toBe("여름");
+  });
+});
+
+describe("stage 6-4 summer shop preview & ownership audit", () => {
+  it("isolates summer thumbnail cache keys from basic and spring for all 16 shop items (including dresser & rug)", () => {
+    for (const item of PERSONAL_SHOP_FURNITURE) {
+      const kBasic = thumbnailCacheKey(item.id, "basic");
+      const kSpring = thumbnailCacheKey(item.id, "spring");
+      const kSummer = thumbnailCacheKey(item.id, "summer");
+      expect(kSummer).toBe(`summer:${item.id}`);
+      expect(kSummer).not.toBe(kBasic);
+      expect(kSummer).not.toBe(kSpring);
+      expect(parseThumbnailCacheKey(kSummer)).toEqual({ themeId: "summer", furnitureId: item.id });
+    }
+  });
+
+  it("handles summer locked/unlocked ownership states and preview notices without mutating store data", () => {
+    expect(isShopThemeOwned("summer", ["basic"])).toBe(false);
+    expect(isShopThemeOwned("summer", ["basic", "summer"])).toBe(true);
+
+    const ownedLocked = getShopPreviewNotice({
+      themeName: "여름",
+      themeOwned: false,
+      furnitureOwned: true,
+      placed: false,
+    });
+    expect(ownedLocked.tone).toBe("locked");
+    expect(ownedLocked.text).toContain("여름 테마 미보유");
+    expect(ownedLocked.text).toContain("추가 비용 없이");
+
+    const unownedLocked = getShopPreviewNotice({
+      themeName: "여름",
+      themeOwned: false,
+      furnitureOwned: false,
+      placed: false,
+    });
+    expect(unownedLocked.tone).toBe("locked");
+    expect(unownedLocked.text).toContain("미리보기 전용");
+  });
+});
+
+import { resolvePersonalRoomColors } from "@/routes/personal-room";
+import { canPurchaseInShopTheme } from "@/routes/shop";
+
+describe("stage 6-4-1 basic preview room color fix & unlocked-theme purchase policy", () => {
+  it("preserves user basicRoomColor during basic dev preview and restores it after seasonal preview", () => {
+    for (const rc of ROOM_COLORS) {
+      const basicPreviewTheme = previewThemeById("basic");
+      const basicColors = resolvePersonalRoomColors(basicPreviewTheme, rc.id);
+      expect(basicColors.id).toBe("basic");
+      expect(basicColors.wall).toBe(rc.wall);
+      expect(basicColors.wall2).toBe(rc.wall2);
+      expect(basicColors.floor).toBe(rc.floor);
+      expect((basicColors as { roomColorId?: string }).roomColorId).toBe(rc.id);
+
+      // Seasonal preview uses its own palette untouched
+      const summerPreview = resolvePersonalRoomColors(previewThemeById("summer"), rc.id);
+      expect(summerPreview.id).toBe("summer");
+      expect(summerPreview.wall).toBe(previewThemeById("summer").wall);
+
+      // Switching back from seasonal preview to basic preview restores saved room color
+      const restored = resolvePersonalRoomColors(previewThemeById("basic"), rc.id);
+      expect(restored.wall).toBe(rc.wall);
+      expect((restored as { roomColorId?: string }).roomColorId).toBe(rc.id);
+    }
+  });
+
+  it("enforces unlocked-theme purchase policy across all seasons and updates preview notices", () => {
+    const ownedThemes: ThemeId[] = ["basic"];
+    const ownedFurniture = ["bed", "desk", "chair", "sofa"];
+
+    // Locked seasons: neither unowned nor owned furniture can be purchased
+    for (const season of ["spring", "summer", "autumn", "winter"] as ThemeId[]) {
+      expect(canPurchaseInShopTheme(season, ownedThemes, "vanity", ownedFurniture)).toBe(false);
+      expect(canPurchaseInShopTheme(season, ownedThemes, "sofa", ownedFurniture)).toBe(false);
+    }
+
+    // Basic theme (always unlocked): unowned purchasable, owned blocked from duplicate purchase
+    expect(canPurchaseInShopTheme("basic", ownedThemes, "vanity", ownedFurniture)).toBe(true);
+    expect(canPurchaseInShopTheme("basic", ownedThemes, "sofa", ownedFurniture)).toBe(false);
+
+    // Unlocked seasonal theme: unowned purchasable, already-owned usable with no extra purchase
+    const withSummer: ThemeId[] = ["basic", "summer"];
+    expect(canPurchaseInShopTheme("summer", withSummer, "vanity", ownedFurniture)).toBe(true);
+    expect(canPurchaseInShopTheme("summer", withSummer, "sofa", ownedFurniture)).toBe(false);
+
+    // Updated preview notices for locked themes (no pre-buy wording)
+    const lockedUnowned = getShopPreviewNotice({
+      themeName: "여름",
+      themeOwned: false,
+      furnitureOwned: false,
+      placed: false,
+    });
+    expect(lockedUnowned.text).toContain("해금한 후 구매할 수 있어요");
+    expect(lockedUnowned.text).not.toContain("구매해 두면");
+
+    const lockedOwned = getShopPreviewNotice({
+      themeName: "여름",
+      themeOwned: false,
+      furnitureOwned: true,
+      placed: false,
+    });
+    expect(lockedOwned.text).toContain("추가 비용 없이 사용할 수 있어요");
+  });
+});
+
+import { resolveRoomLighting, roomStyle } from "@/components/room/Room3D";
+
+describe("stage 6-4-2 basic room color & lighting isolation across repeated theme switches", () => {
+  it("produces identical roomStyle and explicit lighting (including #ffffff ambientColor) before and after spring/summer previews for all 6 room colors", () => {
+    for (const rc of ROOM_COLORS) {
+      const initialColors = resolvePersonalRoomColors(themeById("basic"), rc.id);
+      const initialStyle = roomStyle(initialColors);
+      const initialLighting = resolveRoomLighting(initialStyle);
+
+      // Verify basic always resolves explicit non-undefined ambientColor (#ffffff) & shadowRadius (1)
+      expect(initialLighting.ambientColor).toBe("#ffffff");
+      expect(initialLighting.ambientIntensity).toBe(0.6);
+      expect(initialLighting.directionalIntensity).toBe(1.6);
+      expect(initialLighting.shadowRadius).toBe(1);
+      expect(initialStyle.p.wall).toBe(rc.wall);
+      expect(initialStyle.p.wall2).toBe(rc.wall2);
+      expect(initialStyle.p.floor).toBe(rc.floor);
+
+      // Cycle through spring & summer previews
+      const springLighting = resolveRoomLighting(roomStyle(resolvePersonalRoomColors(previewThemeById("spring"), rc.id)));
+      const summerLighting = resolveRoomLighting(roomStyle(resolvePersonalRoomColors(previewThemeById("summer"), rc.id)));
+      expect(springLighting.ambientColor).toBe("#FFF1E2");
+      expect(summerLighting.ambientColor).toBe("#EEF8FF");
+
+      // Return to basic preview and then exit preview -> must match initial state identically
+      const afterPreviewColors = resolvePersonalRoomColors(previewThemeById("basic"), rc.id);
+      expect(roomStyle(afterPreviewColors)).toEqual(initialStyle);
+      expect(resolveRoomLighting(roomStyle(afterPreviewColors))).toEqual(initialLighting);
+
+      const afterExitColors = resolvePersonalRoomColors(themeById("basic"), rc.id);
+      expect(roomStyle(afterExitColors)).toEqual(initialStyle);
+      expect(resolveRoomLighting(roomStyle(afterExitColors))).toEqual(initialLighting);
+    }
   });
 });

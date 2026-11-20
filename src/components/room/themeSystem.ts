@@ -20,6 +20,27 @@ import {
   SpringVanity,
   SpringWardrobe,
 } from "./springFurniture";
+import {
+  SummerBed,
+  SummerBookshelf,
+  SummerChair,
+  SummerCushion,
+  SummerDesk,
+  SummerDresser,
+  SummerFrame,
+  SummerFullMirror,
+  SummerIndoorTree,
+  SummerLamp,
+  SummerPartition,
+  SummerPlant,
+  SummerRoundTable,
+  SummerRug,
+  SummerSideTable,
+  SummerSofa,
+  SummerTvStand,
+  SummerVanity,
+  SummerWardrobe,
+} from "./summerFurniture";
 import type { SeasonalThemeId, ThemeId } from "@/lib/catalog";
 
 /** Active personal-room theme IDs (basic + 4 seasons). */
@@ -62,15 +83,15 @@ export interface ThemeRoomShellConfig {
   bg: string;
   light: string;
   dark: boolean;
-  floorPattern: "plank" | "tile";
+  floorPattern: "plank" | "tile" | "sand";
   motif: string;
   motifColor: string;
   ambientIntensity: number;
   directionalIntensity: number;
   sparkle?: { color: string; size: number; speed: number } | undefined;
   candles?: boolean | undefined;
-  /** "blossom" draws a small cherry-blossom pattern on walls (default: text motif scatter) */
-  wallPattern?: "text" | "blossom" | "plain" | undefined;
+  /** "blossom" draws cherry blossoms, "summer" draws shells/starfish/droplets, "plain" draws solid wall */
+  wallPattern?: "text" | "blossom" | "summer" | "plain" | undefined;
   /** warm tint of the ambient light (default: white) */
   ambientColor?: string | undefined;
   /** key light position relative to the room center (default [5, 9, 6]) */
@@ -86,14 +107,18 @@ export type ThemeParticleMode = "float" | "snow" | "twinkle" | "petal";
 /** Optional per-theme door colors (defaults = the original basic door). */
 export interface ThemeDoorLook {
   frame?: string; doorway?: string; panel?: string; panelHover?: string; inset?: string; knob?: string;
-  /** small blossom ornament on the door panel */
+  /** small blossom ornament on the door panel (spring) */
   blossom?: string;
+  /** small seashell motif ornament on the door panel (summer) */
+  shell?: string;
 }
 /** Optional per-theme wall-clock colors (defaults = the original basic clock). */
 export interface ThemeClockLook {
   body?: string; hourHand?: string; minuteHand?: string; secondHand?: string; center?: string;
-  /** small blossom ornament on the clock rim */
+  /** small blossom ornament on the clock rim (spring) */
   blossom?: string;
+  /** small starfish ornament on the clock rim (summer) */
+  starfish?: string;
 }
 
 export interface ThemeParticleLayer {
@@ -103,6 +128,26 @@ export interface ThemeParticleLayer {
   size: number;
   speed: number;
   opacity: number;
+}
+
+export interface ThemeOceanConfig {
+  /** Water surface Y height (kept safely below the room floor bottom at y = -0.20) */
+  levelY: number;
+  /** Deep/emerald to bright aqua to horizon water gradient */
+  colors: [string, string, string];
+  /** Wave vertical amplitude & speed */
+  waveAmp: number;
+  waveSpeed: number;
+  /** Water sparkle glint count (rendered via single InstancedMesh) */
+  glintCount: number;
+  /** Drifting 3D cumulus clouds */
+  clouds: boolean;
+  /** Legacy detached islands toggle (false for continuous beachfront) */
+  islands: boolean;
+  /** Continuous beachfront sand plane under & beside the room with curved shoreline */
+  beach: boolean;
+  /** Number of palm trees on the beach */
+  palmCount: number;
 }
 
 /**
@@ -115,6 +160,8 @@ export interface ThemeBackdropConfig {
   glow?: { color: string; intensity: number; pulse?: string | undefined } | undefined;
   /** soft sun disc glowing behind the room (sprite, never blocks the view) */
   sun?: { color: string; opacity: number; size: number } | undefined;
+  /** optional seaside ocean + clouds + sand islands exterior (summer) */
+  ocean?: ThemeOceanConfig | undefined;
 }
 
 /**
@@ -245,6 +292,73 @@ const SPRING_BACKDROP: ThemeBackdropConfig = {
   sun: { color: "#FFF0B8", opacity: 0.55, size: 22 },
 };
 
+/** Summer palette (6-1): sky #B8DFF5, mint #BCE5DB, cream #FFF5E6, sand #DEC39C, aqua #79CFCF. */
+export const SUMMER_PALETTE = {
+  sky: "#B8DFF5",
+  mint: "#BCE5DB",
+  cream: "#FFF5E6",
+  sand: "#DEC39C",
+  aqua: "#79CFCF",
+} as const;
+
+const SUMMER_ROOM_SHELL: ThemeRoomShellConfig = {
+  wall: SUMMER_PALETTE.sky,
+  wall2: SUMMER_PALETTE.sky,
+  floor: "#EFE1C8",
+  trim: SUMMER_PALETTE.cream,
+  bg: "#D8EFFA",
+  light: "#FFF7E2",
+  dark: false,
+  floorPattern: "sand",
+  motif: "✦",
+  motifColor: "rgba(255,245,230,0.58)",
+  wallPattern: "summer",
+  ambientIntensity: 0.68,
+  directionalIntensity: 1.55,
+  ambientColor: "#EEF8FF",
+  lightOffset: [5, 9.5, 6],
+  shadowRadius: 4,
+  door: {
+    frame: SUMMER_PALETTE.cream,
+    doorway: "#5d7d8a",
+    panel: SUMMER_PALETTE.mint,
+    panelHover: "#CBECE3",
+    inset: "#D9F2EB",
+    knob: SUMMER_PALETTE.cream,
+    shell: SUMMER_PALETTE.cream,
+  },
+  clock: {
+    body: SUMMER_PALETTE.cream,
+    hourHand: "#4A6675",
+    minuteHand: "#698796",
+    secondHand: SUMMER_PALETTE.aqua,
+    center: SUMMER_PALETTE.aqua,
+    starfish: SUMMER_PALETTE.aqua,
+  },
+};
+
+const SUMMER_BACKDROP: ThemeBackdropConfig = {
+  sky: [SUMMER_PALETTE.sky, SUMMER_PALETTE.cream],
+  layers: [
+    // soft sunlit sea-breeze sparkles outside the room
+    { mode: "float", color: SUMMER_PALETTE.cream, count: 28, size: 0.14, speed: 0.08, opacity: 0.55 },
+  ],
+  fog: "#E5F4FA",
+  glow: { color: "#FFF0C8", intensity: 0.42 },
+  sun: { color: "#FFF4CC", opacity: 0.62, size: 24 },
+  ocean: {
+    levelY: -0.34,
+    colors: ["#4EB8B8", "#7AD5D5", "#B5E4F3"],
+    waveAmp: 0.055,
+    waveSpeed: 0.8,
+    glintCount: 36,
+    clouds: true,
+    islands: false,
+    beach: true,
+    palmCount: 1,
+  },
+};
+
 /**
  * Central registry of the 5 personal-room themes (basic + 4 seasons).
  * In Stage 4-2, seasonal entries inherit the safe baseline structure so each season (spring, summer, autumn, winter)
@@ -288,8 +402,30 @@ export const PERSONAL_THEME_SYSTEM: Record<PersonalThemeId, PersonalThemeDesignS
   summer: {
     id: "summer",
     furniture: { ...BASIC_FURNITURE_TOKENS },
-    roomShell: { ...BASIC_ROOM_SHELL, motif: "✦" },
-    backdrop: { ...BASIC_BACKDROP },
+    roomShell: SUMMER_ROOM_SHELL,
+    backdrop: SUMMER_BACKDROP,
+    // 6-2 & 6-3: summer-only designs for all 19 personal-room furniture pieces
+    furnitureRenderers: {
+      bed: () => createElement(SummerBed),
+      desk: ({ onDiaryClick }) => createElement(SummerDesk, { onDiaryClick }),
+      chair: () => createElement(SummerChair),
+      sofa: () => createElement(SummerSofa),
+      roundtable: () => createElement(SummerRoundTable),
+      sidetable: () => createElement(SummerSideTable),
+      bookshelf: () => createElement(SummerBookshelf),
+      wardrobe: () => createElement(SummerWardrobe),
+      dresser: () => createElement(SummerDresser),
+      lamp: () => createElement(SummerLamp),
+      rug: () => createElement(SummerRug),
+      plant: () => createElement(SummerPlant),
+      partition: () => createElement(SummerPartition),
+      frame: () => createElement(SummerFrame),
+      fullmirror: () => createElement(SummerFullMirror),
+      vanity: () => createElement(SummerVanity),
+      indoortree: () => createElement(SummerIndoorTree),
+      tvstand: () => createElement(SummerTvStand),
+      cushion: () => createElement(SummerCushion),
+    },
   },
   autumn: {
     id: "autumn",

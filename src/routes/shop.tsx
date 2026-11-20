@@ -24,6 +24,18 @@ export function isShopThemeOwned(themeId: ThemeId, ownedThemes: ThemeId[]): bool
   return themeId === "basic" || ownedThemes.includes(themeId);
 }
 
+/** Pure purchase eligibility guard enforcing unlocked-theme policy on all seasonal themes. */
+export function canPurchaseInShopTheme(
+  themeId: ThemeId,
+  ownedThemes: ThemeId[],
+  furnitureId: string,
+  ownedFurniture: string[],
+): boolean {
+  if (!isShopThemeOwned(themeId, ownedThemes)) return false;
+  if (ownedFurniture.includes(furnitureId)) return false;
+  return Boolean(furnitureById(furnitureId));
+}
+
 /** Pure clover-shortage calculation used by all shop purchase entry points (cards + 3D preview modal). */
 export function computeCloverShortage(required: number, ownedClovers: number): {
   required: number;
@@ -80,19 +92,16 @@ function Shop() {
   const ownedShopCount = PERSONAL_SHOP_FURNITURE.filter((f) => owned.includes(f.id)).length;
 
   const handleBuy = (id: string) => {
+    if (!canPurchaseInShopTheme(activeTab.id, ownedThemes, id, owned)) return;
     const def = furnitureById(id);
-    if (!def || owned.includes(id)) return;
+    if (!def) return;
     const check = computeCloverShortage(def.price, clovers);
     if (check.isShort) {
       setShortageInfo({ required: check.required, owned: check.owned, shortage: check.shortage });
       return;
     }
     if (buy(id)) {
-      setMsg(
-        themeOwned
-          ? `${def.name} 구매 완료! '설치하기'를 눌러 방에 바로 배치해 보세요 🎉`
-          : `${def.name} 구매 완료! 기본룸에서 바로 설치할 수 있으며, ${activeTab.name} 테마 해금 시 추가 비용 없이 사용할 수 있어요 🎉`,
-      );
+      setMsg(`${def.name} 구매 완료! '설치하기'를 눌러 방에 바로 배치해 보세요 🎉`);
     }
   };
 
@@ -254,6 +263,15 @@ function Shop() {
                       설치하기
                     </button>
                   )
+                ) : !themeOwned ? (
+                  <button
+                    type="button"
+                    disabled
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-auto w-full whitespace-nowrap rounded-2xl bg-muted py-2 text-xs text-muted-foreground"
+                  >
+                    🔒 테마 해금 후 구매
+                  </button>
                 ) : (
                   <button
                     type="button"

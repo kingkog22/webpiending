@@ -35,12 +35,12 @@ export function getShopPreviewNotice({
     if (furnitureOwned) {
       return {
         tone: "locked",
-        text: `🔒 ${themeName} 테마 미보유 · 이미 보유한 가구예요! ${themeName} 테마를 해금하면 추가 비용 없이 바로 사용할 수 있어요.`,
+        text: `🔒 ${themeName} 테마 미보유 · 이미 보유한 가구예요! ${themeName} 테마를 해금하면 추가 비용 없이 사용할 수 있어요.`,
       };
     }
     return {
       tone: "locked",
-      text: `🔒 ${themeName} 테마·가구 미보유 · 미리보기 전용이에요. 가구를 구매해 두면 ${themeName} 테마 해금 시 추가 비용 없이 사용할 수 있어요.`,
+      text: `🔒 ${themeName} 테마 미보유 · ${themeName} 테마를 해금한 후 구매할 수 있어요. (현재는 미리보기 전용)`,
     };
   }
   if (furnitureOwned) {
@@ -124,9 +124,11 @@ export function FurniturePreviewModal({
           <div className="flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-xl md:text-2xl">{currentDef.name}</h2>
-              <span className="rounded-full bg-cream px-3 py-0.5 font-display text-xs md:text-sm">
-                🍀 {currentDef.price}
-              </span>
+              {themeOwned && (
+                <span className="rounded-full bg-cream px-3 py-0.5 font-display text-xs md:text-sm">
+                  🍀 {currentDef.price}
+                </span>
+              )}
               <span
                 className={`rounded-full px-2.5 py-0.5 text-xs font-display ${
                   themeOwned ? "bg-butter/80 text-foreground" : "bg-muted text-muted-foreground"
@@ -194,7 +196,7 @@ export function FurniturePreviewModal({
                   disabled
                   className="flex-1 whitespace-nowrap rounded-2xl bg-muted py-3 font-display text-sm text-muted-foreground"
                 >
-                  🔒 {themeDef.name} 테마 해금 후 적용 가능
+                  🔒 테마 해금 후 사용
                 </button>
               ) : placed ? (
                 <button
@@ -213,6 +215,14 @@ export function FurniturePreviewModal({
                   설치하기
                 </button>
               )
+            ) : !themeOwned ? (
+              <button
+                type="button"
+                disabled
+                className="flex-1 whitespace-nowrap rounded-2xl bg-muted py-3 font-display text-sm text-muted-foreground"
+              >
+                🔒 테마 해금 후 구매
+              </button>
             ) : (
               onBuy && (
                 <button

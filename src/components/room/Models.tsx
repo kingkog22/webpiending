@@ -338,7 +338,7 @@ function PastelRug() {
   );
 }
 
-export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string }
+export interface DiaryLook { back?: string; spine?: string; cover?: string; label?: string; emblem?: string; blossom?: string; shell?: string }
 
 export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefined; look?: DiaryLook | undefined }) {
   const cover = useRef<THREE.Group>(null);
@@ -379,7 +379,9 @@ export function DiaryBook({ onClick, look }: { onClick?: (() => void) | undefine
         <RBox p={[0.25, 0.062, -0.04]} s={[0.24, 0.012, 0.28]} c={K.label} rad={0.005} r={0.85} />
         {K.blossom
           ? <Blossom color={K.blossom} center="#FCE8A6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0.4]} scale={2.6} />
-          : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
+          : K.shell
+            ? <ShellOrnament color={K.shell} accent="#FFF5E6" position={[0.25, 0.071, -0.04]} rotation={[-Math.PI / 2, 0, 0]} scale={2.4} />
+            : <RBox p={[0.25, 0.068, -0.04]} s={[0.16, 0.008, 0.16]} c={K.emblem} rad={0.004} r={0.82} />}
         {/* decorative clasp strap on the right edge */}
         <RBox p={[0.48, 0.044, 0]} s={[0.045, 0.036, 0.1]} c={S.cream} rad={0.008} r={0.85} />
       </group>
@@ -437,6 +439,50 @@ export function Blossom({ color, center = "#FFF0B8", position, rotation, scale =
   );
 }
 
+/** Tiny 3D seashell ornament (faces +z). Used for summer door/desk/diary accents. */
+export function ShellOrnament({ color, accent = "#79CFCF", position, rotation, scale = 1 }: {
+  color: string; accent?: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: number;
+}) {
+  return (
+    <group position={position} rotation={rotation ?? [0, 0, 0]} scale={scale}>
+      {[-0.55, -0.27, 0, 0.27, 0.55].map((ang, i) => (
+        <group key={i} position={[0, -0.025, 0]} rotation={[0, 0, ang]}>
+          <mesh position={[0, 0.045, 0]} scale={[0.42, 1.3, 0.3]}>
+            <sphereGeometry args={[0.032, 10, 8]} />
+            <meshStandardMaterial color={color} roughness={0.84} />
+          </mesh>
+        </group>
+      ))}
+      <mesh position={[0, -0.028, 0.005]} scale={[1.15, 0.55, 0.45]}>
+        <sphereGeometry args={[0.026, 10, 8]} />
+        <meshStandardMaterial color={accent} roughness={0.82} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Tiny 3D five-armed starfish ornament (faces +z). Used for summer clock & dresser accents. */
+export function StarfishOrnament({ color, center = "#FFF5E6", position, rotation, scale = 1 }: {
+  color: string; center?: string; position: [number, number, number]; rotation?: [number, number, number]; scale?: number;
+}) {
+  return (
+    <group position={position} rotation={rotation ?? [0, 0, 0]} scale={scale}>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <group key={i} rotation={[0, 0, (i * Math.PI * 2) / 5]}>
+          <mesh position={[0, 0.036, 0]} scale={[0.48, 1.45, 0.34]}>
+            <sphereGeometry args={[0.028, 10, 8]} />
+            <meshStandardMaterial color={color} roughness={0.84} />
+          </mesh>
+        </group>
+      ))}
+      <mesh position={[0, 0, 0.008]}>
+        <sphereGeometry args={[0.016, 10, 8]} />
+        <meshStandardMaterial color={center} roughness={0.85} />
+      </mesh>
+    </group>
+  );
+}
+
 export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
   const L = {
     body: "#ffb3c1", hourHand: "#5b4636", minuteHand: "#8a6f5a", secondHand: "#ff8fa3", center: "#ff8fa3",
@@ -475,6 +521,15 @@ export function Clock({ look }: { look?: ThemeClockLook | undefined } = {}) {
       </group>
       <mesh position={[0, 0, 0.075]}><cylinderGeometry args={[0.022, 0.022, 0.01, 12]} /><meshStandardMaterial color={L.center} /></mesh>
       {L.blossom && <Blossom color={L.blossom} position={[0.31, 0.31, 0.05]} scale={1.1} />}
+      {L.starfish && (
+        <>
+          <mesh position={[0, 0, 0.044]}>
+            <torusGeometry args={[0.375, 0.014, 10, 36]} />
+            <meshStandardMaterial color={L.starfish} roughness={0.82} />
+          </mesh>
+          <StarfishOrnament color={L.starfish} position={[0.31, 0.31, 0.056]} rotation={[0, 0, -0.3]} scale={1.25} />
+        </>
+      )}
     </group>
   );
 }
@@ -513,6 +568,7 @@ export function Door({ onClick, look }: { onClick?: (() => void) | undefined; lo
         <Box p={[0.045, 1.4, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
         <Box p={[0.045, 0.6, 0.45]} s={[0.01, 0.6, 0.6]} c={L.inset} />
         {L.blossom && <Blossom color={L.blossom} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2} />}
+        {L.shell && <ShellOrnament color={L.shell} position={[0.056, 1.4, 0.45]} rotation={[0, Math.PI / 2, 0]} scale={2.1} />}
         <mesh position={[0.08, 1.0, 0.77]}>
           <sphereGeometry args={[0.06, 16, 16]} />
           <Mat color={L.knob} rough={0.3} />

@@ -35,6 +35,26 @@ export const Route = createFileRoute("/personal-room")({
 /** Statically false in production builds, so the preview UI and logic are removed by the bundler. */
 const DEV_PREVIEW_ENABLED = import.meta.env.DEV;
 
+/**
+ * Resolves the active RoomColors for personal-room rendering.
+ * Whenever the displayed theme is `"basic"` (including during developer preview of `"basic"`),
+ * overlays the user's saved `basicRoomColor` while keeping `id: "basic"`.
+ * Seasonal themes always use their own theme palette untouched.
+ */
+export function resolvePersonalRoomColors(theme: ReturnType<typeof previewThemeById>, basicRoomColorId?: string | null) {
+  if (theme.id !== "basic") return theme;
+  const basicColor = ROOM_COLORS.find((r) => r.id === basicRoomColorId);
+  if (!basicColor) return theme;
+  return {
+    ...theme,
+    wall: basicColor.wall,
+    wall2: basicColor.wall2,
+    floor: basicColor.floor,
+    roomColorId: basicColor.id,
+    id: theme.id,
+  };
+}
+
 function PersonalRoom() {
   const nav = useNavigate();
   const s = useStore();
@@ -59,12 +79,8 @@ function PersonalRoom() {
   const preview = DEV_PREVIEW_ENABLED && devPreview && isPreviewablePersonalTheme(devPreview) ? devPreview : null;
   const activeThemeId: ThemeId = isAvailableTheme(s.theme) ? s.theme : "basic";
   const theme = preview ? previewThemeById(preview) : themeById(activeThemeId);
-  // 기본 테마 only: user-picked wall/floor colors (saved, restored when returning to 기본).
-  // Only wall/floor + roomColorId are overlaid — the theme id stays "basic" (never overwritten by the color id).
-  const basicColor = ROOM_COLORS.find((r) => r.id === s.basicRoomColor);
-  const colors = !preview && activeThemeId === "basic" && basicColor
-    ? { ...theme, wall: basicColor.wall, wall2: basicColor.wall2, floor: basicColor.floor, roomColorId: basicColor.id, id: theme.id }
-    : theme;
+  // 기본 테마 (일반 모드 & 개발자 미리보기 모두): 사용자가 저장한 방 색상을 유지하고 id는 "basic"으로 보존
+  const colors = resolvePersonalRoomColors(theme, s.basicRoomColor);
 
   const activePlacements = useMemo(() => {
     if (!pendingPlacement) return s.placements;

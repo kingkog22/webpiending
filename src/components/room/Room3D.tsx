@@ -1,6 +1,6 @@
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
 import { ContactShadows, Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
@@ -35,13 +35,14 @@ interface Palette { wall: string; wall2: string; floor: string; trim: string; bg
 interface RoomStyle {
   p: Palette;
   dark: boolean;
-  floor: "plank" | "tile";
+  floor: "plank" | "tile" | "sand";
   motif: string;
   motifColor: string;
   sparkle?: { color: string; size: number; speed: number };
   candles?: boolean;
-  /** optional per-theme extras (spring etc.); undefined = original look */
+  /** optional per-theme extras (spring / summer etc.); undefined = original look */
   blossomWall?: boolean;
+  summerWall?: boolean;
   /** true = no wall motif at all (basic personal room) */
   plainWall?: boolean;
   ambientIntensity?: number;
@@ -63,6 +64,7 @@ function shellStyle(id: string): RoomStyle {
     ...(sh.sparkle ? { sparkle: sh.sparkle } : {}),
     ...(sh.candles ? { candles: true } : {}),
     ...(sh.wallPattern === "blossom" ? { blossomWall: true } : {}),
+    ...(sh.wallPattern === "summer" ? { summerWall: true } : {}),
     ...(sh.wallPattern === "plain" ? { plainWall: true } : {}),
     ambientIntensity: sh.ambientIntensity,
     directionalIntensity: sh.directionalIntensity,
@@ -84,7 +86,7 @@ const THEME_STYLES: Record<string, RoomStyle> = {
   christmas: { p: { wall: "#dfece2", wall2: "#cde0d2", floor: "#b8875c", trim: "#fff8ef", bg: "#f1f6ef", light: "#ffe9c9" }, dark: false, floor: "plank", motif: "❄", motifColor: "rgba(255,255,255,0.6)" },
 };
 /** Theme ids get their full style; custom wall/floor colors keep the user's colors on B's basic look. */
-function roomStyle(c: RoomColors): RoomStyle {
+export function roomStyle(c: RoomColors): RoomStyle {
   const t = c.id && c.id !== "basic" ? THEME_STYLES[c.id] : undefined;
   if (t) return t;
   const b = THEME_STYLES["basic"]!;
@@ -93,6 +95,39 @@ function roomStyle(c: RoomColors): RoomStyle {
   if (!custom) return b;
   return { ...b, p: { ...b.p, wall: c.wall, wall2: c.wall2, floor: c.floor } };
 }
+
+/**
+ * Resolves every lighting & environment parameter explicitly with concrete defaults
+ * so switching from a seasonal theme back to basic never leaves stale R3F light props.
+ */
+export function resolveRoomLighting(st: RoomStyle) {
+  return {
+    bg: st.p.bg,
+    ambientIntensity: st.ambientIntensity ?? (st.dark ? 0.45 : 0.6),
+    ambientColor: st.ambientColor ?? "#ffffff",
+    directionalIntensity: st.directionalIntensity ?? (st.dark ? 1 : 1.6),
+    directionalColor: st.p.light,
+    lightOffset: st.lightOffset ?? ([5, 9, 6] as [number, number, number]),
+    shadowRadius: st.shadowRadius ?? 1,
+    envLightColor: st.p.light,
+  };
+}
+
+/**
+ * Memoized IBL Environment isolated per theme light color.
+ * - `memo` prevents parent re-renders (modal open, hover, room color edits) from recreating `children`
+ *   and re-triggering drei's `useLayoutEffect` cubemap capture.
+ * - `frames={2}` guarantees the cubemap is captured in `useFrame` AFTER portal `<Lightformer>`s mount,
+ *   preventing a dark/empty IBL cubemap after theme switching.
+ */
+const RoomEnvironment = memo(function RoomEnvironment({ lightColor }: { lightColor: string }) {
+  return (
+    <Environment resolution={64} frames={2}>
+      <Lightformer intensity={1.5} position={[0, 5, 0]} scale={[10, 10, 1]} rotation-x={Math.PI / 2} color={lightColor} />
+      <Lightformer intensity={0.8} position={[5, 2, 5]} scale={[10, 2, 1]} color="#ffffff" />
+    </Environment>
+  );
+});
 
 /** Small five-petal cherry blossoms scattered on a soft cream→pink gradient (tile-safe: drawn with wrapped offsets). */
 function drawBlossomWall(c: CanvasRenderingContext2D, top: string, bottom: string, blossom: string, seed: number) {
@@ -114,6 +149,156 @@ function drawBlossomWall(c: CanvasRenderingContext2D, top: string, bottom: strin
     const r = 3 + ((i + seed) % 3);
     const rot = (i * 1.3 + seed) % 6.28;
     for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) flower(fx + ox, fy + oy, r, rot);
+  }
+}
+
+/** Subtle tile-safe seaside pattern (scallop shells, spiral conch shells, starfish, droplets) on pastel sky-blue wall for summer. */
+function drawSummerWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  // Scallop shell with scalloped top lobes, bottom hinge ears, and radial ribs
+  const scallop = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(255,250,240,0.68)";
+    c.strokeStyle = "rgba(116,184,200,0.44)";
+    c.lineWidth = 1.05;
+    // Hinge base ears
+    c.beginPath();
+    c.ellipse(0, r * 0.52, r * 0.44, r * 0.16, 0, 0, Math.PI * 2);
+    c.fill();
+    // Main ribbed fan body with 5 scalloped lobes along upper rim
+    c.beginPath();
+    c.moveTo(-r * 0.34, r * 0.48);
+    const lobes = 5;
+    const startA = -Math.PI * 0.88;
+    const endA = -Math.PI * 0.12;
+    for (let k = 0; k < lobes; k++) {
+      const a0 = startA + ((endA - startA) * k) / lobes;
+      const a1 = startA + ((endA - startA) * (k + 1)) / lobes;
+      const am = (a0 + a1) * 0.5;
+      const x1 = Math.cos(a1) * r;
+      const y1 = r * 0.36 + Math.sin(a1) * r;
+      const cxp = Math.cos(am) * (r * 1.2);
+      const cyp = r * 0.36 + Math.sin(am) * (r * 1.2);
+      if (k === 0) c.lineTo(Math.cos(a0) * r, r * 0.36 + Math.sin(a0) * r);
+      c.quadraticCurveTo(cxp, cyp, x1, y1);
+    }
+    c.lineTo(r * 0.34, r * 0.48);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    // Radial ribs from bottom hinge to upper rim
+    c.beginPath();
+    for (let k = 1; k < lobes; k++) {
+      const a = startA + ((endA - startA) * k) / lobes;
+      c.moveTo(0, r * 0.46);
+      c.lineTo(Math.cos(a) * (r * 0.94), r * 0.36 + Math.sin(a) * (r * 0.94));
+    }
+    c.stroke();
+    c.restore();
+  };
+
+  // Spiral conch shell (3 stacked tapered whorls + pointed spire)
+  const conch = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(255,247,234,0.66)";
+    c.strokeStyle = "rgba(121,192,202,0.44)";
+    c.lineWidth = 1.0;
+    const whorls: [number, number, number, number][] = [
+      [0, r * 0.34, r * 0.62, r * 0.34],
+      [0, -r * 0.04, r * 0.48, r * 0.27],
+      [0, -r * 0.36, r * 0.32, r * 0.2],
+    ];
+    for (const [wx, wy, rx, ry] of whorls) {
+      c.beginPath();
+      c.ellipse(wx, wy, rx, ry, -0.18, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+    }
+    // Pointed spire tip
+    c.beginPath();
+    c.moveTo(-r * 0.18, -r * 0.46);
+    c.quadraticCurveTo(0, -r * 0.98, r * 0.18, -r * 0.46);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.restore();
+  };
+
+  const starfish = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(121,207,207,0.38)";
+    c.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = (k * Math.PI) / 5 - Math.PI / 2;
+      const rad = k % 2 === 0 ? r : r * 0.44;
+      if (k === 0) c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    c.closePath(); c.fill(); c.restore();
+  };
+
+  const droplet = (x: number, y: number, r: number) => {
+    c.fillStyle = "rgba(255,255,255,0.48)";
+    c.beginPath();
+    c.moveTo(x, y - r * 1.25);
+    c.quadraticCurveTo(x + r * 0.85, y + r * 0.25, x, y + r * 0.85);
+    c.quadraticCurveTo(x - r * 0.85, y + r * 0.25, x, y - r * 1.25);
+    c.fill();
+  };
+
+  for (let i = 0; i < 12; i++) {
+    const fx = (i * 85 + seed * 37) % 256;
+    const fy = (i * 63 + seed * 29 + (i % 3) * 31) % 256;
+    const rot = ((i * 0.85 + seed) % 0.9) - 0.45;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      const kind = i % 4;
+      if (kind === 0) scallop(fx + ox, fy + oy, 11, rot);
+      else if (kind === 1) conch(fx + ox, fy + oy, 10.5, rot);
+      else if (kind === 2) starfish(fx + ox, fy + oy, 7.6, rot);
+      else droplet(fx + ox, fy + oy, 4.4);
+    }
+  }
+}
+
+/** Soft, fine-grained cream-beige sand texture with gentle wind ripples (tile-safe CanvasTexture, zero 3D grains). */
+function drawSandFloor(c: CanvasRenderingContext2D, base: string) {
+  c.fillStyle = base;
+  c.fillRect(0, 0, 256, 256);
+
+  // Gentle wind-sculpted sinusoidal ripples (tileable along X and Y)
+  for (let row = 0; row < 6; row++) {
+    const baseY = (row + 0.5) * (256 / 6);
+    c.beginPath();
+    for (let x = 0; x <= 256; x += 8) {
+      const y = baseY + Math.sin((x / 256) * Math.PI * 2 + row * 1.1) * 7.5;
+      if (x === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = "rgba(255,251,242,0.44)";
+    c.lineWidth = 7;
+    c.stroke();
+
+    c.beginPath();
+    for (let x = 0; x <= 256; x += 8) {
+      const y = baseY + 5.5 + Math.sin((x / 256) * Math.PI * 2 + row * 1.1) * 7.5;
+      if (x === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = "rgba(198,169,129,0.16)";
+    c.lineWidth = 4.5;
+    c.stroke();
+  }
+
+  // Fine soft sand grains (deterministic pseudo-random speckles, no harsh noise)
+  let s = 1337;
+  const rand = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * 256;
+    const y = rand() * 256;
+    const r = 0.7 + rand() * 0.9;
+    c.fillStyle = i % 2 === 0 ? "rgba(255,252,244,0.36)" : "rgba(196,166,126,0.22)";
+    c.fillRect(x, y, r, r);
   }
 }
 
@@ -545,6 +730,10 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const st = roomStyle(colors);
   const p = st.p;
   const floorTex = useCanvasTex((c) => {
+    if (st.floor === "sand") {
+      drawSandFloor(c, p.floor);
+      return;
+    }
     c.fillStyle = p.floor; c.fillRect(0, 0, 256, 256);
     if (st.floor === "tile") {
       for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
@@ -564,42 +753,42 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const plainWall = !!st.plainWall && !members;
   const wallTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
+    if (st.summerWall) { drawSummerWall(c, p.wall, "#D2ECFA", 7); return; }
     c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
     if (plainWall) return; // basic: clean solid wall, no motif at any room color
     c.fillStyle = st.motifColor;
     c.font = "20px serif";
     for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
-  }, [p.wall, st.motif, st.motifColor, st.blossomWall, plainWall]);
+  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, plainWall]);
   wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
-  // side (left) wall: same blossom pattern for blossom themes, otherwise a flat wall2 fill
+  // side (left) wall: matches back wall pattern for blossom & summer themes, otherwise a flat wall2 fill
   const sideTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall2, "#F8DADD", st.motifColor, 3); return; }
+    if (st.summerWall) { drawSummerWall(c, p.wall2, "#D2ECFA", 3); return; }
     c.fillStyle = p.wall2; c.fillRect(0, 0, 256, 256);
-  }, [p.wall2, st.motifColor, st.blossomWall]);
+  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall]);
   sideTex.repeat.set((D + 0.3) / 4, 3.4 / 4);
   const S = Math.max(W, D) / 2 + 1;
-  const lo = st.lightOffset ?? [5, 9, 6];
+  const lighting = resolveRoomLighting(st);
+  const lo = lighting.lightOffset;
 
   return (
     <>
-      <color attach="background" args={[p.bg]} />
-      <ambientLight intensity={st.ambientIntensity ?? (st.dark ? 0.45 : 0.6)} {...(st.ambientColor ? { color: st.ambientColor } : {})} />
+      <color attach="background" args={[lighting.bg]} />
+      <ambientLight intensity={lighting.ambientIntensity} color={lighting.ambientColor} />
       <directionalLight
         position={[CX + lo[0], lo[1], CZ + lo[2]]}
-        intensity={st.directionalIntensity ?? (st.dark ? 1 : 1.6)}
-        color={p.light}
+        intensity={lighting.directionalIntensity}
+        color={lighting.directionalColor}
         castShadow
         shadow-mapSize={[1024, 1024]}
-        shadow-radius={st.shadowRadius ?? 1}
+        shadow-radius={lighting.shadowRadius}
         shadow-camera-left={-S}
         shadow-camera-right={S}
         shadow-camera-top={S}
         shadow-camera-bottom={-S}
       />
-      <Environment resolution={64}>
-        <Lightformer intensity={1.5} position={[0, 5, 0]} scale={[10, 10, 1]} rotation-x={Math.PI / 2} color={p.light} />
-        <Lightformer intensity={0.8} position={[5, 2, 5]} scale={[10, 2, 1]} color="#ffffff" />
-      </Environment>
+      <RoomEnvironment key={lighting.envLightColor} lightColor={lighting.envLightColor} />
 
       {/* immersive surroundings outside the walls; keyed so a theme switch disposes the old effect */}
       <ThemeBackdrop key={THEME_STYLES[colors.id ?? ""] ? colors.id : "basic"} themeId={colors.id} bounds={stableB} />
@@ -607,16 +796,16 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
       {/* floor (grows toward +x/+z; back & left walls stay put so saved coordinates never move) */}
       <mesh position={[CX + 0.15 / 2 - 0.075, -0.1, CZ - 0.075 + 0.15 / 2]} receiveShadow>
         <boxGeometry args={[W + 0.3, 0.2, D + 0.3]} />
-        <meshStandardMaterial map={floorTex} roughness={0.8} />
+        <meshStandardMaterial color="#ffffff" map={floorTex} roughness={0.8} />
       </mesh>
       {/* walls */}
       <mesh position={[B.minX - 0.075, 1.6, CZ - 0.075]} receiveShadow>
         <boxGeometry args={[0.15, 3.4, D + 0.3]} />
-        <meshStandardMaterial map={sideTex} />
+        <meshStandardMaterial color="#ffffff" map={sideTex} />
       </mesh>
       <mesh position={[CX - 0.075, 1.6, B.minZ - 0.075]} receiveShadow>
         <boxGeometry args={[W + 0.3, 3.4, 0.15]} />
-        <meshStandardMaterial map={wallTex} />
+        <meshStandardMaterial color="#ffffff" map={wallTex} />
       </mesh>
       {/* baseboard trims */}
       <mesh position={[CX, 0.1, B.minZ + 0.03]}><boxGeometry args={[W, 0.2, 0.06]} /><meshStandardMaterial color={p.trim} /></mesh>
