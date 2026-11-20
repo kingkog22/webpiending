@@ -169,6 +169,29 @@ export interface AddDiaryResult {
   totalDiaryDays?: number;
 }
 
+export interface PersonalRoomRemoteState {
+  theme: ThemeId;
+  ownedThemes: ThemeId[];
+  basicRoomColor: string;
+  owned: string[];
+  placements: Placement[];
+  snapshots: Record<string, RoomSnapshot>;
+  clovers: number;
+  tickets: number;
+  fashionTickets: number;
+  initialGrantClaimed: boolean;
+  diaryRewardDates: string[];
+  claimedStreaks: number[];
+  claimedTicketMilestones: number[];
+  pendingStreakFashion: number[];
+  streakTicketPaid: number[];
+  attendance: Record<string, AttendanceRecord>;
+  limitedClaims: Record<string, LimitedClaim>;
+  characterLook: CharacterLook;
+  ownedFashion: string[];
+  gachaHistory: GachaRecord[];
+}
+
 interface State {
   clovers: number;
   tickets: number;
@@ -180,6 +203,8 @@ interface State {
   personalEconomyV14Initialized?: boolean | undefined;
   /** Authenticated user ID that owns the currently cached diaries (null when signed out / unlinked). */
   diaryOwnerId?: string | null | undefined;
+  /** Authenticated user ID that owns the currently cached personal room & reward state (null when signed out / unlinked). */
+  roomOwnerId?: string | null | undefined;
   diaries: Diary[];
   owned: string[];
   placements: Placement[];
@@ -237,6 +262,10 @@ interface State {
   setDiariesForUser: (userId: string | null, diaries: Diary[]) => void;
   /** clears cached diaries on logout so previous account's diaries never remain on screen. */
   clearUserDiaries: () => void;
+  /** hydrates personal room, theme, furniture placements, streak, and reward state from Supabase for the given user. */
+  applyRemotePersonalRoom: (userId: string, remote: PersonalRoomRemoteState) => void;
+  /** resets personal room, theme, furniture, streak, and reward cache to initial defaults on logout or account switch. */
+  resetPersonalStateForGuest: () => void;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
   changeTheme: (t: ThemeId) => boolean;
@@ -295,6 +324,7 @@ const initial = () => {
     rewardEpochAt: undefined as number | undefined,
     personalEconomyV14Initialized: true,
     diaryOwnerId: null as string | null,
+    roomOwnerId: null as string | null,
     diaries: [] as Diary[],
     owned: [...FIXED_FURNITURE_IDS] as string[],
     placements,
@@ -344,6 +374,16 @@ const defaultStateCache: Record<string, SharedRoomState> = {};
 /** stable reference (safe inside zustand selectors); defaults are never mutated, only replaced */
 export const sharedStateOf = (s: Pick<State, "sharedRoomStates">, roomId: string): SharedRoomState =>
   s.sharedRoomStates?.[roomId] ?? (defaultStateCache[roomId] ??= defaultSharedState());
+
+let personalStateSyncListener: ((state: State) => void) | null = null;
+export function registerPersonalStateSync(fn: ((state: State) => void) | null): void {
+  personalStateSyncListener = fn;
+}
+function notifyPersonalStateMutated(state: State): void {
+  if (state.roomOwnerId && personalStateSyncListener) {
+    personalStateSyncListener(state);
+  }
+}
 
 export function computeStreak(diaries: Diary[], asOf?: string): number {
   const days = new Set(diaries.map((d) => d.date));
@@ -421,6 +461,7 @@ export const useStore = create<State>()(
           claimedStreaks: [...claimedStreaks, ...newRewards.map((r) => r.days)],
           claimedTicketMilestones: [...claimedTicketMilestones, ...newTicketMilestones.map((m) => m.count)],
         });
+        notifyPersonalStateMutated(get());
         return { diary, earned, rewards: newRewards, ticketRewards: newTicketMilestones, streak, totalDiaryDays };
       },
       updateDiary: (id, patch) => {
@@ -440,6 +481,59 @@ export const useStore = create<State>()(
       },
       setDiariesForUser: (userId, diaries) => set({ diaryOwnerId: userId, diaries }),
       clearUserDiaries: () => set({ diaryOwnerId: null, diaries: [] }),
+      applyRemotePersonalRoom: (userId, remote) =>
+        set((s) => ({
+          roomOwnerId: userId,
+          theme: remote.theme,
+          ownedThemes: remote.ownedThemes,
+          basicRoomColor: remote.basicRoomColor,
+          owned: remote.owned,
+          placements: remote.placements,
+          snapshots: remote.snapshots,
+          clovers: remote.clovers,
+          tickets: remote.tickets,
+          fashionTickets: remote.fashionTickets,
+          initialGrantClaimed: remote.initialGrantClaimed,
+          diaryRewardDates: remote.diaryRewardDates,
+          claimedStreaks: remote.claimedStreaks,
+          claimedTicketMilestones: remote.claimedTicketMilestones,
+          pendingStreakFashion: remote.pendingStreakFashion,
+          streakTicketPaid: remote.streakTicketPaid,
+          attendance: remote.attendance,
+          limitedClaims: remote.limitedClaims,
+          characterLooks: { ...s.characterLooks, [ME.id]: remote.characterLook },
+          ownedFashion: remote.ownedFashion,
+          gachaHistory: remote.gachaHistory,
+        })),
+      resetPersonalStateForGuest: () => {
+        const init = initial();
+        set((s) => ({
+          roomOwnerId: null,
+          diaryOwnerId: null,
+          diaries: [],
+          clovers: init.clovers,
+          tickets: init.tickets,
+          fashionTickets: init.fashionTickets,
+          initialGrantClaimed: init.initialGrantClaimed,
+          owned: init.owned,
+          placements: init.placements,
+          theme: init.theme,
+          ownedThemes: init.ownedThemes,
+          basicRoomColor: init.basicRoomColor,
+          snapshots: init.snapshots,
+          claimedStreaks: init.claimedStreaks,
+          claimedTicketMilestones: init.claimedTicketMilestones,
+          diaryRewardDates: init.diaryRewardDates,
+          pendingStreakFashion: init.pendingStreakFashion,
+          streakTicketPaid: init.streakTicketPaid,
+          attendance: init.attendance,
+          limitedClaims: init.limitedClaims,
+          characterLooks: { ...s.characterLooks, [ME.id]: DEFAULT_LOOK },
+          ownedFashion: init.ownedFashion,
+          gachaHistory: init.gachaHistory,
+          unlocked: false,
+        }));
+      },
       setPlacements: (rawPlacements) => {
         const cur = get().placements ?? [];
         const base = basePlacements();
@@ -474,12 +568,14 @@ export const useStore = create<State>()(
         });
         const today = dateKey();
         set({ placements, snapshots: { ...get().snapshots, [today]: { date: today, theme: get().theme, placements } } });
+        notifyPersonalStateMutated(get());
       },
       buy: (id) => {
         const f = furnitureById(id);
         const s = get();
         if (!f || f.fixed || f.price <= 0 || s.owned.includes(id) || s.clovers < f.price) return false;
         set({ clovers: s.clovers - f.price, owned: [...s.owned, id] });
+        notifyPersonalStateMutated(get());
         return true;
       },
       changeTheme: (t) => {
@@ -490,9 +586,13 @@ export const useStore = create<State>()(
         if (s.tickets < cost) return false;
         const today = dateKey();
         set({ theme: t, tickets: s.tickets - cost, ownedThemes: owned ? s.ownedThemes : [...s.ownedThemes, t], snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } } });
+        notifyPersonalStateMutated(get());
         return true;
       },
-      setBasicRoomColor: (c) => set({ basicRoomColor: c }),
+      setBasicRoomColor: (c) => {
+        set({ basicRoomColor: c });
+        notifyPersonalStateMutated(get());
+      },
       createSharedRoom: (name) => {
         const room: SharedRoom = { id: uid(), name, code: genCode(), hostId: ME.id, members: [{ ...ME, x: 0, z: 0.8, isDemo: false }], createdAt: Date.now() };
         set({ sharedRooms: [...get().sharedRooms, room] });
@@ -580,7 +680,10 @@ export const useStore = create<State>()(
         return true;
       },
       setPin: (pin) => set({ pin, unlocked: true }),
-      setMyLook: (look) => set((s) => ({ characterLooks: { ...s.characterLooks, [ME.id]: look } })),
+      setMyLook: (look) => {
+        set((s) => ({ characterLooks: { ...s.characterLooks, [ME.id]: look } }));
+        notifyPersonalStateMutated(get());
+      },
       addSharedDiary: (roomId, text) => {
         const s = get();
         const room = s.sharedRooms.find((r) => r.id === roomId);
@@ -671,16 +774,23 @@ export const useStore = create<State>()(
           clovers += rec.clovers;
         }
         set({ attendance, limitedClaims: claims, clovers, tickets, fashionTickets, owned, ownedFashion, initialGrantClaimed });
+        notifyPersonalStateMutated(get());
         return rec;
       },
       markAttendancePopupSeen: (date) => {
         const r = get().attendance?.[date];
-        if (r && !r.popupSeen) set({ attendance: { ...get().attendance, [date]: { ...r, popupSeen: true } } });
+        if (r && !r.popupSeen) {
+          set({ attendance: { ...get().attendance, [date]: { ...r, popupSeen: true } } });
+          notifyPersonalStateMutated(get());
+        }
       },
       drawFashion: (payment) => {
         const s = get();
         const r = performDraw({ clovers: s.clovers, fashionTickets: s.fashionTickets ?? 0, ownedFashion: s.ownedFashion ?? [] }, payment);
-        if (r.ok) set({ ...r.next, gachaHistory: [...(s.gachaHistory ?? []), r.record] });
+        if (r.ok) {
+          set({ ...r.next, gachaHistory: [...(s.gachaHistory ?? []), r.record] });
+          notifyPersonalStateMutated(get());
+        }
         return r;
       },
       syncRoomBadges: (roomId) => {

@@ -14,6 +14,7 @@ import appCss from "../styles.css?url";
 import { authClient } from "../lib/auth/client";
 import { syncUserDiariesWithSession } from "../lib/diary/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { syncUserRoomWithSession } from "../lib/room/client";
 import { useStore } from "../lib/store";
 import { AttendancePopup } from "../components/AttendancePopup";
 
@@ -94,14 +95,30 @@ function RootComponent() {
   useEffect(() => {
     let unsubAuth: (() => void) | undefined;
     Promise.resolve(useStore.persist.rehydrate()).then(async () => {
-      // common entry point: attendance is judged here for every route (start screen or direct URL)
-      useStore.getState().checkInToday();
       if (authClient.connected) {
         const sessionUser = await authClient.getSession();
-        await syncUserDiariesWithSession(sessionUser?.id ?? null);
+        const userId = sessionUser?.id ?? null;
+        await Promise.all([
+          syncUserRoomWithSession(userId),
+          syncUserDiariesWithSession(userId),
+        ]);
+        if (userId) {
+          useStore.getState().checkInToday();
+        }
         unsubAuth = authClient.onAuthStateChange((nextUser) => {
-          void syncUserDiariesWithSession(nextUser?.id ?? null);
+          const nextId = nextUser?.id ?? null;
+          void Promise.all([
+            syncUserRoomWithSession(nextId),
+            syncUserDiariesWithSession(nextId),
+          ]).then(() => {
+            if (nextId) {
+              useStore.getState().checkInToday();
+            }
+          });
         });
+      } else {
+        // common entry point in offline/demo mode
+        useStore.getState().checkInToday();
       }
       useStore.setState({ hydrated: true });
     });

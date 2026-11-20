@@ -1,11 +1,10 @@
 /**
- * Supabase Database Schema Type Definitions (Step 2: Member Profiles & Step 5: Emotion Diaries)
+ * Supabase Database Schema Type Definitions
+ * (Step 2: Member Profiles, Step 5: Emotion Diaries, Step 6: Personal Room · Streak · Rewards)
  *
- * Future schema notes:
+ * Theme note:
  * - Confirmed personal room seasonal themes (5): "basic" | "spring" | "summer" | "autumn" | "winter"
  *   (stored as flexible `text` / `text[]` in DB to avoid breaking migrations when themes evolve).
- * - Personal diaries enforce UNIQUE(user_id, date) based on KST (YYYY-MM-DD).
- * - Clovers, tickets, and reward ledgers will be mutated only via server-side transactional RPCs.
  */
 
 export type ConfirmedPersonalThemeId = "basic" | "spring" | "summer" | "autumn" | "winter";
@@ -76,6 +75,90 @@ export type DiaryUpdate = {
   updated_at?: string;
 };
 
+export type UserRoomRow = {
+  user_id: string;
+  theme: string;
+  owned_themes: string[];
+  basic_room_color: string;
+  owned_furniture: string[];
+  placements: unknown;
+  snapshots: unknown;
+  clovers: number;
+  tickets: number;
+  fashion_tickets: number;
+  initial_grant_claimed: boolean;
+  streak_count: number;
+  last_diary_date: string | null;
+  diary_reward_dates: string[];
+  claimed_streaks: number[];
+  claimed_ticket_milestones: number[];
+  pending_streak_fashion: number[];
+  streak_ticket_paid: number[];
+  attendance: unknown;
+  limited_claims: unknown;
+  character_look: unknown;
+  owned_fashion: string[];
+  gacha_history: unknown;
+  created_at: string;
+  updated_at: string;
+};
+
+export type UserRoomInsert = {
+  user_id: string;
+  theme?: string;
+  owned_themes?: string[];
+  basic_room_color?: string;
+  owned_furniture?: string[];
+  placements?: unknown;
+  snapshots?: unknown;
+  clovers?: number;
+  tickets?: number;
+  fashion_tickets?: number;
+  initial_grant_claimed?: boolean;
+  streak_count?: number;
+  last_diary_date?: string | null;
+  diary_reward_dates?: string[];
+  claimed_streaks?: number[];
+  claimed_ticket_milestones?: number[];
+  pending_streak_fashion?: number[];
+  streak_ticket_paid?: number[];
+  attendance?: unknown;
+  limited_claims?: unknown;
+  character_look?: unknown;
+  owned_fashion?: string[];
+  gacha_history?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type UserRoomUpdate = {
+  user_id?: string;
+  theme?: string;
+  owned_themes?: string[];
+  basic_room_color?: string;
+  owned_furniture?: string[];
+  placements?: unknown;
+  snapshots?: unknown;
+  clovers?: number;
+  tickets?: number;
+  fashion_tickets?: number;
+  initial_grant_claimed?: boolean;
+  streak_count?: number;
+  last_diary_date?: string | null;
+  diary_reward_dates?: string[];
+  claimed_streaks?: number[];
+  claimed_ticket_milestones?: number[];
+  pending_streak_fashion?: number[];
+  streak_ticket_paid?: number[];
+  attendance?: unknown;
+  limited_claims?: unknown;
+  character_look?: unknown;
+  owned_fashion?: string[];
+  gacha_history?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -89,6 +172,12 @@ export type Database = {
         Row: DiaryRow;
         Insert: DiaryInsert;
         Update: DiaryUpdate;
+        Relationships: [];
+      };
+      user_rooms: {
+        Row: UserRoomRow;
+        Insert: UserRoomInsert;
+        Update: UserRoomUpdate;
         Relationships: [];
       };
     };

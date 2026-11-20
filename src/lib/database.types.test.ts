@@ -7,8 +7,8 @@ const schemaPath = path.resolve(__dirname, "../../supabase/schema.sql");
 const schemaSql = fs.readFileSync(schemaPath, "utf-8");
 const executableSql = schemaSql.replace(/--.*$/gm, "");
 
-describe("Step 2 & Step 5: supabase/schema.sql member profile & emotion diaries security verification", () => {
-  it("defines public.profiles and public.diaries tables with UNIQUE constraints and no destructive SQL", () => {
+describe("Step 2, Step 5 & Step 6: supabase/schema.sql security & schema verification", () => {
+  it("defines public.profiles, public.diaries, and public.user_rooms tables with no destructive SQL", () => {
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.profiles/i);
     expect(executableSql).toMatch(/id uuid PRIMARY KEY REFERENCES auth\.users\(id\) ON DELETE CASCADE/i);
     expect(executableSql).toMatch(/nickname text CONSTRAINT profiles_nickname_key UNIQUE/i);
@@ -16,13 +16,18 @@ describe("Step 2 & Step 5: supabase/schema.sql member profile & emotion diaries 
     expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.diaries/i);
     expect(executableSql).toMatch(/CONSTRAINT diaries_user_id_date_key UNIQUE \(user_id, date\)/i);
 
+    expect(executableSql).toMatch(/CREATE TABLE IF NOT EXISTS public\.user_rooms/i);
+    expect(executableSql).toMatch(/theme text NOT NULL DEFAULT 'basic'/i);
+    expect(executableSql).toMatch(/owned_themes text\[\] NOT NULL/i);
+    expect(executableSql).toMatch(/owned_furniture text\[\] NOT NULL/i);
+    expect(executableSql).toMatch(/placements jsonb NOT NULL/i);
+
     // Ensure no destructive table/data commands exist in executable SQL
     expect(executableSql).not.toMatch(/\bDROP\s+TABLE\b/i);
     expect(executableSql).not.toMatch(/\bTRUNCATE\b/i);
     expect(executableSql).not.toMatch(/\bDELETE\s+FROM\b/i);
 
-    // Ensure out-of-scope tables are not created yet
-    expect(executableSql).not.toMatch(/CREATE TABLE.*personal_states/i);
+    // Ensure shared_rooms is still untouched
     expect(executableSql).not.toMatch(/CREATE TABLE.*shared_rooms/i);
   });
 
@@ -46,6 +51,20 @@ describe("Step 2 & Step 5: supabase/schema.sql member profile & emotion diaries 
     expect(schemaSql).toMatch(/CREATE POLICY "diaries_delete_own"[\s\S]*?FOR DELETE[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
 
     expect(schemaSql).toMatch(/CREATE TRIGGER trg_diaries_updated_at[\s\S]*?BEFORE UPDATE ON public\.diaries/i);
+  });
+
+  it("enforces owner-only RLS policies, updated_at trigger, and auto-init on public.user_rooms", () => {
+    expect(schemaSql).toMatch(/ALTER TABLE public\.user_rooms ENABLE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/ALTER TABLE public\.user_rooms FORCE ROW LEVEL SECURITY/i);
+    expect(schemaSql).toMatch(/REVOKE ALL ON TABLE public\.user_rooms FROM PUBLIC, anon/i);
+    expect(schemaSql).toMatch(/GRANT SELECT, INSERT, UPDATE ON TABLE public\.user_rooms TO authenticated/i);
+
+    expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_select_own"[\s\S]*?FOR SELECT[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \(auth\.uid\(\) = user_id\)[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
+
+    expect(schemaSql).toMatch(/CREATE TRIGGER trg_user_rooms_updated_at[\s\S]*?BEFORE UPDATE ON public\.user_rooms/i);
+    expect(schemaSql).toMatch(/INSERT INTO public\.user_rooms \(user_id\)/i);
     expect(schemaSql).toMatch(/NOTIFY pgrst, 'reload schema'/i);
   });
 

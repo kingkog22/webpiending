@@ -275,8 +275,7 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
       if (error) {
         return { ok: false, ...mapSupabaseAuthError(error) };
       }
-      useStore.getState().clearUserDiaries();
-      useStore.setState({ unlocked: false });
+      useStore.getState().resetPersonalStateForGuest();
       return { ok: true, data: undefined };
     },
 
