@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_LOOK, type CharacterLook } from "@/components/room/Character";
 import type { AttendanceRecord, LimitedClaim } from "@/lib/attendance";
-import { ECONOMY, type ThemeId } from "@/lib/catalog";
+import { ECONOMY, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import { sanitizeLook } from "@/lib/character";
 import type { Database, UserRoomRow, UserRoomUpdate } from "@/lib/database.types";
 import type { GachaRecord } from "@/lib/gacha";
@@ -56,9 +56,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 export function rowToPersonalRoomState(row: UserRoomRow): PersonalRoomRemoteState {
-  const theme = (typeof row.theme === "string" && row.theme.trim() ? row.theme.trim() : "basic") as ThemeId;
+  const rawTheme = (typeof row.theme === "string" && row.theme.trim() ? row.theme.trim() : "basic") as ThemeId;
+  const theme: ThemeId = isAvailableTheme(rawTheme) ? rawTheme : "basic";
   const rawOwnedThemes = Array.isArray(row.owned_themes) ? row.owned_themes : [];
-  const ownedThemes = Array.from(new Set<string>(["basic", theme, ...rawOwnedThemes])) as ThemeId[];
+  const ownedThemes = Array.from(new Set<string>(["basic", rawTheme, ...rawOwnedThemes])) as ThemeId[];
 
   const rawOwnedFurniture = Array.isArray(row.owned_furniture) ? row.owned_furniture : [];
   const owned = Array.from(new Set<string>([...FIXED_FURNITURE_IDS, ...rawOwnedFurniture]));

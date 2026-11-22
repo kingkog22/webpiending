@@ -93,6 +93,17 @@ describe("Step 6: Supabase Personal Room · Theme · Furniture · Streak · Rewa
     expect(state.diaryRewardDates).toHaveLength(5);
   });
 
+  it("safely falls back to 'basic' when DB UserRoomRow has a retired theme while preserving ownedThemes history", () => {
+    const retiredRow: UserRoomRow = {
+      ...sampleRoomRow,
+      theme: "witch",
+      owned_themes: ["basic", "witch", "spring"],
+    };
+    const state = rowToPersonalRoomState(retiredRow);
+    expect(state.theme).toBe("basic");
+    expect(state.ownedThemes).toEqual(["basic", "witch", "spring"]);
+  });
+
   it("loads existing user room or auto-initializes a default user_rooms row on first entry", async () => {
     // Case 1: existing row
     const { client, upsertMock } = createMockRoomSupabase();

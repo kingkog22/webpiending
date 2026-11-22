@@ -19,12 +19,9 @@ import {
   furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
 
-export const dateKey = (d: Date = new Date()) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
+/** Korea Standard Time date key (UTC+9, no DST) — all personal/shared diaries, attendance, and snapshots are dated in KST. */
+export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+export const dateKey = (d: Date = new Date()) => kstDateKey(d);
 const daysAgo = (n: number) => {
   const d = new Date();
   d.setDate(d.getDate() - n);
@@ -91,9 +88,6 @@ export interface SharedRoom {
 }
 
 export const ME = { id: "me", name: "나", color: "#ffb7c5" };
-
-/** Korea Standard Time date key (UTC+9, no DST) — shared-room diaries are dated in KST. */
-export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
 
 /** A diary written inside one shared room. Flat, row-like shape so it maps 1:1 to a future DB table. */
 export interface SharedDiary {
