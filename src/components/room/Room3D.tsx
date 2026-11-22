@@ -1,11 +1,21 @@
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
 import { ContactShadows, Environment, Lightformer, OrbitControls, Sparkles } from "@react-three/drei";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { furnitureById } from "@/lib/catalog";
 import { findPath } from "@/lib/pathing";
 import { ThemeBackdrop } from "./ThemeBackdrop";
-import { DEFAULT_BOUNDS, isMovablePlacement, movePlacement, type RoomBounds } from "@/lib/placement";
+import { drawMapleLeaf } from "./mapleLeaf";
+import { getThemeRoomShell, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
+import {
+  arePlacementsEqual,
+  clonePlacements,
+  DEFAULT_BOUNDS,
+  isMovablePlacement,
+  movePlacement,
+  placeCushionOn,
+  type RoomBounds,
+} from "@/lib/placement";
 import type { Member, Placement } from "@/lib/store";
 import { Character, Clock, Door, FurnitureModel } from "./Models";
 import type { CharacterLook, CharacterPose } from "./Character";
@@ -17,6 +27,8 @@ export interface RoomColors {
   wall: string;
   wall2: string;
   floor: string;
+  /** basic-room wall/floor color preset id (kept separate from the theme id) */
+  roomColorId?: string | undefined;
 }
 
 /** Room shell palettes. basic/witch are source B's PALETTE values; princess/christmas follow the same system. */
@@ -24,24 +36,386 @@ interface Palette { wall: string; wall2: string; floor: string; trim: string; bg
 interface RoomStyle {
   p: Palette;
   dark: boolean;
-  floor: "plank" | "tile";
+  floor: "plank" | "tile" | "sand";
   motif: string;
   motifColor: string;
   sparkle?: { color: string; size: number; speed: number };
   candles?: boolean;
+  /** optional per-theme extras (spring / summer / autumn etc.); undefined = original look */
+  blossomWall?: boolean;
+  summerWall?: boolean;
+  autumnWall?: boolean;
+  winterWall?: boolean;
+  /** true = no wall motif at all (basic personal room) */
+  plainWall?: boolean;
+  ambientIntensity?: number;
+  directionalIntensity?: number;
+  ambientColor?: string;
+  lightOffset?: [number, number, number];
+  shadowRadius?: number;
+  door?: ThemeDoorLook;
+  clock?: ThemeClockLook;
+}
+function shellStyle(id: string): RoomStyle {
+  const sh = getThemeRoomShell(id);
+  return {
+    p: { wall: sh.wall, wall2: sh.wall2, floor: sh.floor, trim: sh.trim, bg: sh.bg, light: sh.light },
+    dark: sh.dark,
+    floor: sh.floorPattern,
+    motif: sh.motif,
+    motifColor: sh.motifColor,
+    ...(sh.sparkle ? { sparkle: sh.sparkle } : {}),
+    ...(sh.candles ? { candles: true } : {}),
+    ...(sh.wallPattern === "blossom" ? { blossomWall: true } : {}),
+    ...(sh.wallPattern === "summer" ? { summerWall: true } : {}),
+    ...(sh.wallPattern === "autumn" ? { autumnWall: true } : {}),
+    ...(sh.wallPattern === "winter" ? { winterWall: true } : {}),
+    ...(sh.wallPattern === "plain" ? { plainWall: true } : {}),
+    ambientIntensity: sh.ambientIntensity,
+    directionalIntensity: sh.directionalIntensity,
+    ...(sh.ambientColor ? { ambientColor: sh.ambientColor } : {}),
+    ...(sh.lightOffset ? { lightOffset: sh.lightOffset } : {}),
+    ...(sh.shadowRadius ? { shadowRadius: sh.shadowRadius } : {}),
+    ...(sh.door ? { door: sh.door } : {}),
+    ...(sh.clock ? { clock: sh.clock } : {}),
+  };
 }
 const THEME_STYLES: Record<string, RoomStyle> = {
-  basic: { p: { wall: "#f6e7d3", wall2: "#efd9bd", floor: "#c89a6b", trim: "#fffaf2", bg: "#fdf3e6", light: "#fff1dc" }, dark: false, floor: "plank", motif: "✿", motifColor: "rgba(255,255,255,0.35)" },
+  basic: shellStyle("basic"),
+  spring: shellStyle("spring"),
+  summer: shellStyle("summer"),
+  autumn: shellStyle("autumn"),
+  winter: shellStyle("winter"),
   witch: { p: { wall: "#3b3350", wall2: "#2f2942", floor: "#4b4a50", trim: "#7cc9a0", bg: "#1d1a28", light: "#c8b8ff" }, dark: true, floor: "tile", motif: "☾", motifColor: "rgba(255,230,150,0.35)", sparkle: { color: "#9ef0c0", size: 3, speed: 0.3 }, candles: true },
   princess: { p: { wall: "#f9dce6", wall2: "#f2c9d7", floor: "#e3b994", trim: "#fff7fa", bg: "#fff1f5", light: "#ffe8f0" }, dark: false, floor: "plank", motif: "♥", motifColor: "rgba(255,255,255,0.45)", sparkle: { color: "#ffd1e3", size: 2.5, speed: 0.25 } },
   christmas: { p: { wall: "#dfece2", wall2: "#cde0d2", floor: "#b8875c", trim: "#fff8ef", bg: "#f1f6ef", light: "#ffe9c9" }, dark: false, floor: "plank", motif: "❄", motifColor: "rgba(255,255,255,0.6)" },
 };
 /** Theme ids get their full style; custom wall/floor colors keep the user's colors on B's basic look. */
-function roomStyle(c: RoomColors): RoomStyle {
-  const t = c.id ? THEME_STYLES[c.id] : undefined;
+export function roomStyle(c: RoomColors): RoomStyle {
+  const t = c.id && c.id !== "basic" ? THEME_STYLES[c.id] : undefined;
   if (t) return t;
   const b = THEME_STYLES["basic"]!;
+  // basic theme keeps id "basic"; its (optional) custom wall/floor colors are applied on top.
+  const custom = c.id === "basic" ? !!c.roomColorId : true;
+  if (!custom) return b;
   return { ...b, p: { ...b.p, wall: c.wall, wall2: c.wall2, floor: c.floor } };
+}
+
+/**
+ * Resolves every lighting & environment parameter explicitly with concrete defaults
+ * so switching from a seasonal theme back to basic never leaves stale R3F light props.
+ */
+export function resolveRoomLighting(st: RoomStyle) {
+  return {
+    bg: st.p.bg,
+    ambientIntensity: st.ambientIntensity ?? (st.dark ? 0.45 : 0.6),
+    ambientColor: st.ambientColor ?? "#ffffff",
+    directionalIntensity: st.directionalIntensity ?? (st.dark ? 1 : 1.6),
+    directionalColor: st.p.light,
+    lightOffset: st.lightOffset ?? ([5, 9, 6] as [number, number, number]),
+    shadowRadius: st.shadowRadius ?? 1,
+    envLightColor: st.p.light,
+  };
+}
+
+/**
+ * Memoized IBL Environment isolated per theme light color.
+ * - `memo` prevents parent re-renders (modal open, hover, room color edits) from recreating `children`
+ *   and re-triggering drei's `useLayoutEffect` cubemap capture.
+ * - `frames={2}` guarantees the cubemap is captured in `useFrame` AFTER portal `<Lightformer>`s mount,
+ *   preventing a dark/empty IBL cubemap after theme switching.
+ */
+const RoomEnvironment = memo(function RoomEnvironment({ lightColor }: { lightColor: string }) {
+  return (
+    <Environment resolution={64} frames={2}>
+      <Lightformer intensity={1.5} position={[0, 5, 0]} scale={[10, 10, 1]} rotation-x={Math.PI / 2} color={lightColor} />
+      <Lightformer intensity={0.8} position={[5, 2, 5]} scale={[10, 2, 1]} color="#ffffff" />
+    </Environment>
+  );
+});
+
+/** Small five-petal cherry blossoms scattered on a soft cream→pink gradient (tile-safe: drawn with wrapped offsets). */
+function drawBlossomWall(c: CanvasRenderingContext2D, top: string, bottom: string, blossom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+  c.fillStyle = blossom;
+  const flower = (x: number, y: number, r: number, rot: number) => {
+    for (let k = 0; k < 5; k++) {
+      const a = rot + (k * Math.PI * 2) / 5;
+      c.beginPath();
+      c.ellipse(x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.8, r * 0.55, a, 0, Math.PI * 2);
+      c.fill();
+    }
+  };
+  for (let i = 0; i < 12; i++) {
+    const fx = ((i * 97 + seed * 41) % 256);
+    const fy = ((i * 61 + seed * 29 + (i % 3) * 37) % 256);
+    const r = 3 + ((i + seed) % 3);
+    const rot = (i * 1.3 + seed) % 6.28;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) flower(fx + ox, fy + oy, r, rot);
+  }
+}
+
+/** Subtle tile-safe seaside pattern (scallop shells, spiral conch shells, starfish, droplets) on pastel sky-blue wall for summer. */
+function drawSummerWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  // Scallop shell with scalloped top lobes, bottom hinge ears, and radial ribs
+  const scallop = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(255,250,240,0.68)";
+    c.strokeStyle = "rgba(116,184,200,0.44)";
+    c.lineWidth = 1.05;
+    // Hinge base ears
+    c.beginPath();
+    c.ellipse(0, r * 0.52, r * 0.44, r * 0.16, 0, 0, Math.PI * 2);
+    c.fill();
+    // Main ribbed fan body with 5 scalloped lobes along upper rim
+    c.beginPath();
+    c.moveTo(-r * 0.34, r * 0.48);
+    const lobes = 5;
+    const startA = -Math.PI * 0.88;
+    const endA = -Math.PI * 0.12;
+    for (let k = 0; k < lobes; k++) {
+      const a0 = startA + ((endA - startA) * k) / lobes;
+      const a1 = startA + ((endA - startA) * (k + 1)) / lobes;
+      const am = (a0 + a1) * 0.5;
+      const x1 = Math.cos(a1) * r;
+      const y1 = r * 0.36 + Math.sin(a1) * r;
+      const cxp = Math.cos(am) * (r * 1.2);
+      const cyp = r * 0.36 + Math.sin(am) * (r * 1.2);
+      if (k === 0) c.lineTo(Math.cos(a0) * r, r * 0.36 + Math.sin(a0) * r);
+      c.quadraticCurveTo(cxp, cyp, x1, y1);
+    }
+    c.lineTo(r * 0.34, r * 0.48);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    // Radial ribs from bottom hinge to upper rim
+    c.beginPath();
+    for (let k = 1; k < lobes; k++) {
+      const a = startA + ((endA - startA) * k) / lobes;
+      c.moveTo(0, r * 0.46);
+      c.lineTo(Math.cos(a) * (r * 0.94), r * 0.36 + Math.sin(a) * (r * 0.94));
+    }
+    c.stroke();
+    c.restore();
+  };
+
+  // Spiral conch shell (3 stacked tapered whorls + pointed spire)
+  const conch = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(255,247,234,0.66)";
+    c.strokeStyle = "rgba(121,192,202,0.44)";
+    c.lineWidth = 1.0;
+    const whorls: [number, number, number, number][] = [
+      [0, r * 0.34, r * 0.62, r * 0.34],
+      [0, -r * 0.04, r * 0.48, r * 0.27],
+      [0, -r * 0.36, r * 0.32, r * 0.2],
+    ];
+    for (const [wx, wy, rx, ry] of whorls) {
+      c.beginPath();
+      c.ellipse(wx, wy, rx, ry, -0.18, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+    }
+    // Pointed spire tip
+    c.beginPath();
+    c.moveTo(-r * 0.18, -r * 0.46);
+    c.quadraticCurveTo(0, -r * 0.98, r * 0.18, -r * 0.46);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.restore();
+  };
+
+  const starfish = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    c.fillStyle = "rgba(121,207,207,0.38)";
+    c.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = (k * Math.PI) / 5 - Math.PI / 2;
+      const rad = k % 2 === 0 ? r : r * 0.44;
+      if (k === 0) c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    c.closePath(); c.fill(); c.restore();
+  };
+
+  const droplet = (x: number, y: number, r: number) => {
+    c.fillStyle = "rgba(255,255,255,0.48)";
+    c.beginPath();
+    c.moveTo(x, y - r * 1.25);
+    c.quadraticCurveTo(x + r * 0.85, y + r * 0.25, x, y + r * 0.85);
+    c.quadraticCurveTo(x - r * 0.85, y + r * 0.25, x, y - r * 1.25);
+    c.fill();
+  };
+
+  for (let i = 0; i < 12; i++) {
+    const fx = (i * 85 + seed * 37) % 256;
+    const fy = (i * 63 + seed * 29 + (i % 3) * 31) % 256;
+    const rot = ((i * 0.85 + seed) % 0.9) - 0.45;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      const kind = i % 4;
+      if (kind === 0) scallop(fx + ox, fy + oy, 11, rot);
+      else if (kind === 1) conch(fx + ox, fy + oy, 10.5, rot);
+      else if (kind === 2) starfish(fx + ox, fy + oy, 7.6, rot);
+      else droplet(fx + ox, fy + oy, 4.4);
+    }
+  }
+}
+
+/** Soft, fine-grained cream-beige sand texture with gentle wind ripples (tile-safe CanvasTexture, zero 3D grains). */
+function drawSandFloor(c: CanvasRenderingContext2D, base: string) {
+  c.fillStyle = base;
+  c.fillRect(0, 0, 256, 256);
+
+  // Gentle wind-sculpted sinusoidal ripples (tileable along X and Y)
+  for (let row = 0; row < 6; row++) {
+    const baseY = (row + 0.5) * (256 / 6);
+    c.beginPath();
+    for (let x = 0; x <= 256; x += 8) {
+      const y = baseY + Math.sin((x / 256) * Math.PI * 2 + row * 1.1) * 7.5;
+      if (x === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = "rgba(255,251,242,0.44)";
+    c.lineWidth = 7;
+    c.stroke();
+
+    c.beginPath();
+    for (let x = 0; x <= 256; x += 8) {
+      const y = baseY + 5.5 + Math.sin((x / 256) * Math.PI * 2 + row * 1.1) * 7.5;
+      if (x === 0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = "rgba(198,169,129,0.16)";
+    c.lineWidth = 4.5;
+    c.stroke();
+  }
+
+  // Fine soft sand grains (deterministic pseudo-random speckles, no harsh noise)
+  let s = 1337;
+  const rand = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * 256;
+    const y = rand() * 256;
+    const r = 0.7 + rand() * 0.9;
+    c.fillStyle = i % 2 === 0 ? "rgba(255,252,244,0.36)" : "rgba(196,166,126,0.22)";
+    c.fillRect(x, y, r, r);
+  }
+}
+
+/** Subtle tile-safe autumn wallpaper (orange/gold/brick maple leaves & cute acorns) on warm cream-beige. */
+function drawAutumnWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  // Unified 7-lobe maple leaf (soft edges, small stem, subtle centre & branch veins) shared with the 3D leaves
+  const maple = (x: number, y: number, r: number, rot: number, col: string) =>
+    drawMapleLeaf(c, x, y, r * 1.1, rot, { fill: col, vein: "rgba(140,72,46,0.4)", stem: "rgba(172,121,85,0.55)" });
+
+  const acorn = (x: number, y: number, r: number, rot: number) => {
+    c.save(); c.translate(x, y); c.rotate(rot);
+    // Warm honey nut body
+    c.fillStyle = "rgba(222,175,116,0.52)";
+    c.beginPath();
+    c.ellipse(0, r * 0.18, r * 0.56, r * 0.66, 0, 0, Math.PI * 2);
+    c.fill();
+    // Textured brown cap
+    c.fillStyle = "rgba(172,121,85,0.55)";
+    c.beginPath();
+    c.ellipse(0, -r * 0.28, r * 0.68, r * 0.34, 0, Math.PI, Math.PI * 2);
+    c.closePath();
+    c.fill();
+    // Tiny top stem
+    c.strokeStyle = "rgba(145,98,66,0.55)";
+    c.lineWidth = 1.4;
+    c.beginPath(); c.moveTo(0, -r * 0.6); c.lineTo(0, -r * 0.95); c.stroke();
+    c.restore();
+  };
+
+  const leafColors = [
+    "rgba(217,139,80,0.46)",  // maple orange
+    "rgba(235,186,98,0.48)",  // pumpkin gold
+    "rgba(184,109,85,0.42)",  // brick red
+  ];
+  // Generous spacing (10 motifs per tile) so wallpaper stays cozy and uncluttered
+  for (let i = 0; i < 10; i++) {
+    const fx = (i * 93 + seed * 43) % 256;
+    const fy = (i * 71 + seed * 31 + (i % 3) * 29) % 256;
+    const rot = ((i * 1.1 + seed) % 1.0) - 0.5;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      if (i % 4 === 3) acorn(fx + ox, fy + oy, 7.2, rot);
+      else maple(fx + ox, fy + oy, 8.6, rot, leafColors[i % leafColors.length]!);
+    }
+  }
+}
+
+/** Delicate tile-safe winter wallpaper (varied white 6-branch snowflakes & soft dots) on ice-blue gradient. */
+function drawWinterWall(c: CanvasRenderingContext2D, top: string, bottom: string, seed: number) {
+  const g = c.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, top); g.addColorStop(1, bottom);
+  c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+
+  const drawFlake = (x: number, y: number, r: number, rot: number, alpha: number, detailed: boolean) => {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.strokeStyle = `rgba(255,255,255,${alpha})`;
+    c.fillStyle = `rgba(255,255,255,${alpha})`;
+    c.lineCap = "round";
+    c.lineWidth = Math.max(1.1, r * 0.13);
+    for (let k = 0; k < 6; k++) {
+      c.save();
+      c.rotate((k * Math.PI) / 3);
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.lineTo(0, -r);
+      c.stroke();
+      if (detailed) {
+        const b1 = r * 0.54;
+        const t1 = r * 0.30;
+        c.beginPath();
+        c.moveTo(-t1 * 0.65, -b1 - t1 * 0.55);
+        c.lineTo(0, -b1);
+        c.lineTo(t1 * 0.65, -b1 - t1 * 0.55);
+        c.stroke();
+      }
+      c.restore();
+    }
+    c.beginPath();
+    c.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  };
+
+  // Generous spacing (9 snowflakes + 7 tiny snow dots per tile) so wallpaper stays calm and uncluttered
+  const radii = [10.2, 7.6, 8.8, 6.4, 9.5, 7.2, 8.2, 6.8, 9.0];
+  for (let i = 0; i < 9; i++) {
+    const fx = (i * 89 + seed * 47) % 256;
+    const fy = (i * 73 + seed * 29 + (i % 3) * 31) % 256;
+    const r = radii[i % radii.length]!;
+    const rot = ((i * 0.41 + seed * 0.23) % 1.0) * (Math.PI / 3);
+    const alpha = 0.52 + (i % 3) * 0.11;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      drawFlake(fx + ox, fy + oy, r, rot, alpha, r >= 7.5);
+    }
+  }
+  // Tiny delicate snow specks between flakes
+  for (let i = 0; i < 7; i++) {
+    const dx = (i * 107 + seed * 61 + 37) % 256;
+    const dy = (i * 83 + seed * 41 + 19) % 256;
+    const rad = 1.4 + (i % 3) * 0.55;
+    c.fillStyle = "rgba(255,255,255,0.46)";
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      c.beginPath();
+      c.arc(dx + ox, dy + oy, rad, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
 }
 
 function useCanvasTex(draw: (c: CanvasRenderingContext2D) => void, deps: unknown[]) {
@@ -60,13 +434,35 @@ function useCanvasTex(draw: (c: CanvasRenderingContext2D) => void, deps: unknown
   return tex;
 }
 
+export interface SelectedFurnitureScreenPos {
+  uid: string;
+  /** Horizontal center of the selected furniture in viewport pixels */
+  x: number;
+  /** Bottom anchor of the selected furniture in viewport pixels */
+  bottomY: number;
+  /** Top anchor of the selected furniture in viewport pixels */
+  topY: number;
+  /** Canvas viewport width in pixels */
+  viewportW: number;
+  /** Canvas viewport height in pixels */
+  viewportH: number;
+  /** True while the user is actively dragging a furniture piece */
+  dragging: boolean;
+}
+
 export interface Room3DProps {
   colors: RoomColors;
   placements: Placement[];
   editable?: boolean;
   selected?: string | null;
+  /** UID of a newly installing furniture item being actively positioned by the user */
+  placingUid?: string | null | undefined;
   onSelect?: (uid: string | null) => void;
   onPlacementsChange?: (p: Placement[]) => void;
+  /** Records the pre-change placement snapshot once per atomic user action (e.g. start of a drag gesture). */
+  onRecordUndo?: ((snapshot: Placement[]) => void) | undefined;
+  /** Emits the 2D screen projection of the currently selected furniture for positioning the floating action popup. */
+  onSelectedScreenPos?: ((pos: SelectedFurnitureScreenPos | null) => void) | undefined;
   onDiaryClick?: () => void;
   onDoorClick?: () => void;
   showCharacter?: boolean;
@@ -317,7 +713,16 @@ function NameTag({ text }: { text: string }) {
   return <group ref={holder} />;
 }
 
-interface DragState { id: string; sx: number; sy: number; ox: number; oz: number; moved: boolean }
+interface DragState {
+  id: string;
+  sx: number;
+  sy: number;
+  ox: number;
+  oz: number;
+  moved: boolean;
+  startPlacements: Placement[];
+  recordedUndo: boolean;
+}
 
 function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const { colors, placements, editable, selected, onSelect, onPlacementsChange, members, myId, onMemberMove, setOrbit } = props;
@@ -340,6 +745,60 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     if (editable) issue({ kind: "stop" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editable]);
+
+  const lastScreenPosKey = useRef<string>("");
+  useFrame(({ camera, size }) => {
+    if (!props.onSelectedScreenPos) return;
+    if (!editable || !selected) {
+      if (lastScreenPosKey.current !== "null") {
+        lastScreenPosKey.current = "null";
+        props.onSelectedScreenPos(null);
+      }
+      return;
+    }
+    const p = localP.current.find((q) => q.uid === selected);
+    if (!p) {
+      if (lastScreenPosKey.current !== "null") {
+        lastScreenPosKey.current = "null";
+        props.onSelectedScreenPos(null);
+      }
+      return;
+    }
+    const def = furnitureById(p.furnitureId);
+    const [fw, fd] = def?.footprint ?? [1, 1];
+    const radius = Math.max(fw, fd) * 0.5;
+    const baseY = p.y ?? 0;
+    const approxH =
+      def?.kind === "flat"
+        ? 0.05
+        : def?.kind === "cushion"
+          ? 0.22
+          : def?.surface?.height ?? 1.0;
+
+    const centerV = new THREE.Vector3(p.x, baseY + approxH * 0.35, p.z).project(camera);
+    const bottomV = new THREE.Vector3(p.x + radius * 0.35, baseY, p.z + radius * 0.35).project(camera);
+    const topV = new THREE.Vector3(p.x - radius * 0.2, baseY + approxH, p.z - radius * 0.2).project(camera);
+
+    const x = Math.round((centerV.x * 0.5 + 0.5) * size.width);
+    const yCenter = Math.round((-centerV.y * 0.5 + 0.5) * size.height);
+    const bottomY = Math.round(Math.max(yCenter + 22, (-bottomV.y * 0.5 + 0.5) * size.height + 14));
+    const topY = Math.round(Math.min(yCenter - 22, (-topV.y * 0.5 + 0.5) * size.height - 14));
+    const dragging = !!drag.current?.moved;
+
+    const key = `${p.uid}:${x}:${bottomY}:${topY}:${size.width}:${size.height}:${dragging}`;
+    if (key !== lastScreenPosKey.current) {
+      lastScreenPosKey.current = key;
+      props.onSelectedScreenPos({
+        uid: p.uid,
+        x,
+        bottomY,
+        topY,
+        viewportW: size.width,
+        viewportH: size.height,
+        dragging,
+      });
+    }
+  });
 
   useEffect(() => {
     // Each new gesture starts with no floor press; the floor sets it only if nothing above it took the event.
@@ -372,7 +831,11 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     ray.origin.z -= d.oz;
     const next = movePlacement(localP.current, d.id, ray, B);
     setBlocked(!next);
-    if (next) {
+    if (next && !arePlacementsEqual(localP.current, next)) {
+      if (!d.recordedUndo && !arePlacementsEqual(d.startPlacements, next)) {
+        props.onRecordUndo?.(d.startPlacements);
+        d.recordedUndo = true;
+      }
       localP.current = next;
       onPlacementsChange?.(next);
     }
@@ -383,6 +846,10 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   const st = roomStyle(colors);
   const p = st.p;
   const floorTex = useCanvasTex((c) => {
+    if (st.floor === "sand") {
+      drawSandFloor(c, p.floor);
+      return;
+    }
     c.fillStyle = p.floor; c.fillRect(0, 0, 256, 256);
     if (st.floor === "tile") {
       for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
@@ -397,34 +864,51 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
     }
   }, [p.floor, st.floor]);
   floorTex.repeat.set((W + 0.3) / 4, (D + 0.3) / 4);
+  // Both walls ALWAYS carry a texture map (solid fill when the theme has no pattern) so the material
+  // never toggles between map/no-map — a toggle left stale shader state when switching themes in place.
+  const plainWall = !!st.plainWall && !members;
   const wallTex = useCanvasTex((c) => {
+    if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
+    if (st.summerWall) { drawSummerWall(c, p.wall, "#D2ECFA", 7); return; }
+    if (st.autumnWall) { drawAutumnWall(c, p.wall, "#F4E1C5", 7); return; }
+    if (st.winterWall) { drawWinterWall(c, p.wall, "#D6E8F5", 7); return; }
     c.fillStyle = p.wall; c.fillRect(0, 0, 256, 256);
+    if (plainWall) return; // basic: clean solid wall, no motif at any room color
     c.fillStyle = st.motifColor;
     c.font = "20px serif";
     for (let i = 0; i < 18; i++) c.fillText(st.motif, (i * 53) % 256, (i * 97) % 256);
-  }, [p.wall, st.motif, st.motifColor]);
+  }, [p.wall, st.motif, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, st.winterWall, plainWall]);
   wallTex.repeat.set((W + 0.3) / 4, 3.4 / 4);
+  // side (left) wall: matches back wall pattern for seasonal themes, otherwise a flat wall2 fill
+  const sideTex = useCanvasTex((c) => {
+    if (st.blossomWall) { drawBlossomWall(c, p.wall2, "#F8DADD", st.motifColor, 3); return; }
+    if (st.summerWall) { drawSummerWall(c, p.wall2, "#D2ECFA", 3); return; }
+    if (st.autumnWall) { drawAutumnWall(c, p.wall2, "#F0D9BA", 3); return; }
+    if (st.winterWall) { drawWinterWall(c, p.wall2, "#CDE1F0", 3); return; }
+    c.fillStyle = p.wall2; c.fillRect(0, 0, 256, 256);
+  }, [p.wall2, st.motifColor, st.blossomWall, st.summerWall, st.autumnWall, st.winterWall]);
+  sideTex.repeat.set((D + 0.3) / 4, 3.4 / 4);
   const S = Math.max(W, D) / 2 + 1;
+  const lighting = resolveRoomLighting(st);
+  const lo = lighting.lightOffset;
 
   return (
     <>
-      <color attach="background" args={[p.bg]} />
-      <ambientLight intensity={st.dark ? 0.45 : 0.6} />
+      <color attach="background" args={[lighting.bg]} />
+      <ambientLight intensity={lighting.ambientIntensity} color={lighting.ambientColor} />
       <directionalLight
-        position={[CX + 5, 9, CZ + 6]}
-        intensity={st.dark ? 1 : 1.6}
-        color={p.light}
+        position={[CX + lo[0], lo[1], CZ + lo[2]]}
+        intensity={lighting.directionalIntensity}
+        color={lighting.directionalColor}
         castShadow
         shadow-mapSize={[1024, 1024]}
+        shadow-radius={lighting.shadowRadius}
         shadow-camera-left={-S}
         shadow-camera-right={S}
         shadow-camera-top={S}
         shadow-camera-bottom={-S}
       />
-      <Environment resolution={64}>
-        <Lightformer intensity={1.5} position={[0, 5, 0]} scale={[10, 10, 1]} rotation-x={Math.PI / 2} color={p.light} />
-        <Lightformer intensity={0.8} position={[5, 2, 5]} scale={[10, 2, 1]} color="#ffffff" />
-      </Environment>
+      <RoomEnvironment key={lighting.envLightColor} lightColor={lighting.envLightColor} />
 
       {/* immersive surroundings outside the walls; keyed so a theme switch disposes the old effect */}
       <ThemeBackdrop key={THEME_STYLES[colors.id ?? ""] ? colors.id : "basic"} themeId={colors.id} bounds={stableB} />
@@ -432,16 +916,16 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
       {/* floor (grows toward +x/+z; back & left walls stay put so saved coordinates never move) */}
       <mesh position={[CX + 0.15 / 2 - 0.075, -0.1, CZ - 0.075 + 0.15 / 2]} receiveShadow>
         <boxGeometry args={[W + 0.3, 0.2, D + 0.3]} />
-        <meshStandardMaterial map={floorTex} roughness={0.8} />
+        <meshStandardMaterial color="#ffffff" map={floorTex} roughness={0.8} />
       </mesh>
       {/* walls */}
       <mesh position={[B.minX - 0.075, 1.6, CZ - 0.075]} receiveShadow>
         <boxGeometry args={[0.15, 3.4, D + 0.3]} />
-        <meshStandardMaterial color={p.wall2} />
+        <meshStandardMaterial color="#ffffff" map={sideTex} />
       </mesh>
       <mesh position={[CX - 0.075, 1.6, B.minZ - 0.075]} receiveShadow>
         <boxGeometry args={[W + 0.3, 3.4, 0.15]} />
-        <meshStandardMaterial map={wallTex} />
+        <meshStandardMaterial color="#ffffff" map={wallTex} />
       </mesh>
       {/* baseboard trims */}
       <mesh position={[CX, 0.1, B.minZ + 0.03]}><boxGeometry args={[W, 0.2, 0.06]} /><meshStandardMaterial color={p.trim} /></mesh>
@@ -475,6 +959,18 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
         onClick={(e) => {
           const d = floorDown.current;
           if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return; // furniture press or orbit drag
+          if (editable && props.placingUid) {
+            const before = clonePlacements(localP.current);
+            const next = movePlacement(localP.current, props.placingUid, e.ray, B);
+            setBlocked(!next);
+            if (next && !arePlacementsEqual(before, next)) {
+              props.onRecordUndo?.(before);
+              localP.current = next;
+              onPlacementsChange?.(next);
+            }
+            onSelect?.(props.placingUid);
+            return;
+          }
           onSelect?.(null);
           if (hasAvatar) issue({ kind: "go", x: e.point.x, z: e.point.z });
         }}
@@ -485,10 +981,10 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
 
       {/* fixed: door on left wall far-left, clock on right wall high & far-right */}
       <group position={[B.minX + 0.02, 0, 2.2]}>
-        <Door onClick={props.onDoorClick} />
+        <Door onClick={props.onDoorClick} look={st.door} />
       </group>
       <group position={[2.35, 2.55, B.minZ + 0.02]}>
-        <Clock />
+        <Clock look={st.clock} />
       </group>
 
       {placements.map((p) => (
@@ -502,6 +998,35 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             e.stopPropagation();
             pressAt.current = { x: e.clientX, y: e.clientY };
             if (!editable) return;
+            if (props.placingUid && p.uid !== props.placingUid) {
+              const placingItem = localP.current.find((q) => q.uid === props.placingUid);
+              const placingDef = placingItem ? furnitureById(placingItem.furnitureId) : undefined;
+              const clickedDef = furnitureById(p.furnitureId);
+              if (placingDef?.kind === "cushion" && (p.furnitureId === "bed" || p.furnitureId === "sofa")) {
+                const before = clonePlacements(localP.current);
+                const next = placeCushionOn(localP.current, p.uid, props.placingUid);
+                setBlocked(!next);
+                if (next && !arePlacementsEqual(before, next)) {
+                  props.onRecordUndo?.(before);
+                  localP.current = next;
+                  onPlacementsChange?.(next);
+                }
+                onSelect?.(props.placingUid);
+                return;
+              }
+              if ((placingDef?.kind === "top" && clickedDef?.surface) || clickedDef?.kind === "flat") {
+                const before = clonePlacements(localP.current);
+                const next = movePlacement(localP.current, props.placingUid, e.ray, B);
+                setBlocked(!next);
+                if (next && !arePlacementsEqual(before, next)) {
+                  props.onRecordUndo?.(before);
+                  localP.current = next;
+                  onPlacementsChange?.(next);
+                }
+                onSelect?.(props.placingUid);
+                return;
+              }
+            }
             onSelect?.(p.uid);
             if (!isMovablePlacement(p)) return;
             const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(p.y ?? 0));
@@ -509,7 +1034,16 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             // Small props & cushions follow the cursor directly
             const kind = furnitureById(p.furnitureId)?.kind;
             const top = kind === "top" || kind === "cushion";
-            drag.current = { id: p.uid, sx: e.clientX, sy: e.clientY, ox: hit && !top ? hit.x - p.x : 0, oz: hit && !top ? hit.z - p.z : 0, moved: false };
+            drag.current = {
+              id: p.uid,
+              sx: e.clientX,
+              sy: e.clientY,
+              ox: hit && !top ? hit.x - p.x : 0,
+              oz: hit && !top ? hit.z - p.z : 0,
+              moved: false,
+              startPlacements: clonePlacements(localP.current),
+              recordedUndo: false,
+            };
             setOrbit(false);
           }}
           onClick={(e) => {
@@ -525,7 +1059,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
           }}
           onPointerOut={() => { if (!drag.current) document.body.style.cursor = ""; }}
         >
-          <FurnitureModel id={p.furnitureId} themeId={colors.id} onDiaryClick={props.onDiaryClick} />
+          <FurnitureModel id={p.furnitureId} themeId={colors.id} shared={!!members} onDiaryClick={props.onDiaryClick} />
           {editable && selected === p.uid && (
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} scale={p.furnitureId === "rug" ? [2.0 * 0.53, 1.6 * 0.53, 1] : Math.max(...(furnitureById(p.furnitureId)?.footprint ?? [1, 1])) * 0.62}>
               <ringGeometry args={[0.9, 1.0, 40]} />

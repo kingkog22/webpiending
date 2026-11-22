@@ -16,7 +16,7 @@ import {
 } from "./sharedRoom";
 import {
   ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
-  furnitureById, themeById, type Reward, type ThemeId,
+  furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
 
 export const dateKey = (d: Date = new Date()) => {
@@ -230,6 +230,20 @@ export interface SharedRoomSyncHandlers {
   onSharedCommentDeleted?: (commentId: string) => void;
 }
 
+/** Structured result for personal-room theme purchase (designed to map 1:1 to a future Supabase RPC). */
+export type ThemePurchaseResult =
+  | { ok: true; themeId: ThemeId; spentTickets: number }
+  | {
+      ok: false;
+      reason: "invalid" | "already_owned" | "insufficient_tickets";
+      required: number;
+      owned: number;
+    };
+
+/** Pure ownership helper for personal themes ("basic" is always owned). */
+export const isPersonalThemeOwned = (themeId: ThemeId, ownedThemes: readonly ThemeId[]): boolean =>
+  themeId === "basic" || ownedThemes.includes(themeId);
+
 interface State {
   clovers: number;
   tickets: number;
@@ -291,6 +305,8 @@ interface State {
   unlocked: boolean;
   introSeen: boolean;
   hydrated: boolean;
+  /** One-time session-only furniture install request from the shop (never persisted to localStorage). */
+  pendingInstallId: string | null;
 
   addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
@@ -312,6 +328,14 @@ interface State {
   resetSharedStateForGuest: () => void;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
+  /** Requests a one-time furniture installation transition to the personal room without deducting clovers or mutating placements yet. */
+  requestInstallFurniture: (furnitureId: string) => boolean;
+  /** Consumes and clears the one-time furniture installation request so refresh or re-entry never duplicates installation. */
+  consumePendingInstall: () => string | null;
+  /** Purchases an unowned personal theme with theme tickets and applies it atomically (never uses clovers, blocks duplicates/negative balance). */
+  purchasePersonalTheme: (t: ThemeId) => ThemePurchaseResult;
+  /** Applies an already-owned personal theme at 0 cost (strictly blocks unowned or unavailable themes). */
+  applyPersonalTheme: (t: ThemeId) => boolean;
   changeTheme: (t: ThemeId) => boolean;
   setBasicRoomColor: (c: string) => void;
   createSharedRoom: (name: string) => SharedRoom;
@@ -454,6 +478,7 @@ export const useStore = create<State>()(
       unlocked: false,
       introSeen: false,
       hydrated: false,
+      pendingInstallId: null,
 
       addDiary: (input) => {
         const s = get();
@@ -591,6 +616,7 @@ export const useStore = create<State>()(
           sharedRewards: init.sharedRewards,
           sharedBadges: init.sharedBadges,
           sharedMemberDays: init.sharedMemberDays,
+          pendingInstallId: null,
           unlocked: false,
         }));
       },
@@ -668,16 +694,64 @@ export const useStore = create<State>()(
         notifyPersonalStateMutated(get());
         return true;
       },
-      changeTheme: (t) => {
+      requestInstallFurniture: (id) => {
+        const f = furnitureById(id);
         const s = get();
-        if (t === s.theme) return true;
-        const owned = s.ownedThemes.includes(t);
-        const cost = owned ? 0 : themeById(t).ticketCost;
-        if (s.tickets < cost) return false;
+        if (!f || f.fixed || !s.owned.includes(id) || s.placements.some((p) => p.furnitureId === id)) return false;
+        set({ pendingInstallId: id });
+        return true;
+      },
+      consumePendingInstall: () => {
+        const id = get().pendingInstallId;
+        if (!id) return null;
+        set({ pendingInstallId: null });
+        return id;
+      },
+      purchasePersonalTheme: (t) => {
+        const s = get();
+        const safeTickets = Math.max(0, s.tickets);
+        if (!isAvailableTheme(t)) {
+          return { ok: false, reason: "invalid", required: 0, owned: safeTickets };
+        }
+        if (isPersonalThemeOwned(t, s.ownedThemes)) {
+          return { ok: false, reason: "already_owned", required: 0, owned: safeTickets };
+        }
+        const cost = Math.max(0, themeById(t).ticketCost);
+        if (safeTickets < cost || s.tickets - cost < 0) {
+          return { ok: false, reason: "insufficient_tickets", required: cost, owned: safeTickets };
+        }
         const today = dateKey();
-        set({ theme: t, tickets: s.tickets - cost, ownedThemes: owned ? s.ownedThemes : [...s.ownedThemes, t], snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } } });
+        const nextOwnedThemes = Array.from(new Set<ThemeId>(["basic", ...s.ownedThemes, t]));
+        // Atomic state update: deduct ticket + grant permanent ownership + apply theme + update today's snapshot
+        set({
+          tickets: s.tickets - cost,
+          ownedThemes: nextOwnedThemes,
+          theme: t,
+          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+        });
+        notifyPersonalStateMutated(get());
+        return { ok: true, themeId: t, spentTickets: cost };
+      },
+      applyPersonalTheme: (t) => {
+        if (!isAvailableTheme(t)) return false;
+        const s = get();
+        if (!isPersonalThemeOwned(t, s.ownedThemes)) return false;
+        if (t === s.theme) return true;
+        const today = dateKey();
+        set({
+          theme: t,
+          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+        });
         notifyPersonalStateMutated(get());
         return true;
+      },
+      changeTheme: (t) => {
+        if (!isAvailableTheme(t)) return false;
+        const s = get();
+        if (isPersonalThemeOwned(t, s.ownedThemes)) {
+          return get().applyPersonalTheme(t);
+        }
+        return get().purchasePersonalTheme(t).ok;
       },
       setBasicRoomColor: (c) => {
         set({ basicRoomColor: c });
@@ -983,12 +1057,12 @@ export const useStore = create<State>()(
           sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), next, s.sharedMemberDays?.[roomId]);
         }
       },
-      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [] }),
+      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null }),
     }),
     {
       name: "webpiending-v1",
       skipHydration: true,
-      version: 14,
+      version: 15,
       // v0 → v1: themes become permanently owned; the free theme and the currently applied one count as owned.
       migrate: (persisted, version) => {
         const st = (persisted ?? {}) as Partial<State>;
@@ -1093,9 +1167,17 @@ export const useStore = create<State>()(
           st.claimedTicketMilestones = [];
           st.pendingStreakFashion = [];
         }
+        // v14 → v15: retire witch/princess/christmas from active personal room theme selection.
+        // Safely switches active theme to "basic" if a retired theme was applied; preserves ownedThemes history, snapshots, wallet, and furniture untouched.
+        if (version < 15) {
+          if (!isAvailableTheme(st.theme)) {
+            st.theme = "basic";
+          }
+          st.ownedThemes = Array.from(new Set<ThemeId>(["basic", ...(st.ownedThemes ?? [])]));
+        }
         return st as State;
       },
-      partialize: ({ unlocked, introSeen, hydrated, ...rest }) => rest as unknown as State,
+      partialize: ({ unlocked, introSeen, hydrated, pendingInstallId, ...rest }) => rest as unknown as State,
     },
   ),
 );

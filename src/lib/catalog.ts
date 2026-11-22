@@ -1,5 +1,7 @@
 // Static game data: furniture, themes, streak rewards, clover economy.
-export type ThemeId = "basic" | "witch" | "princess" | "christmas";
+export type SeasonalThemeId = "spring" | "summer" | "autumn" | "winter";
+export type LegacyThemeId = "witch" | "princess" | "christmas";
+export type ThemeId = "basic" | SeasonalThemeId | LegacyThemeId;
 
 /**
  * floor: stands on the floor and blocks space
@@ -124,15 +126,43 @@ export interface ThemeDef {
   wall2: string;
   floor: string;
   bg: string;
+  /** false = design unfinished: hidden from purchase/apply for general users (dev preview only). */
+  released?: boolean | undefined;
 }
 
-export const THEMES: ThemeDef[] = [
-  { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3" },
+/** All 5 personal-room themes released to general users (basic free + 4 seasonal themes at 1 ticket each). */
+export const PERSONAL_THEME_CATALOG: ThemeDef[] = [
+  { id: "basic", name: "기본", emoji: "🏠", ticketCost: 0, wall: "#fbf6ee", wall2: "#f4ece0", floor: "#ead7bf", bg: "#fffaf3", released: true },
+  { id: "spring", name: "봄", emoji: "🌸", ticketCost: 1, wall: "#FFF3E1", wall2: "#FAE3E7", floor: "#EBDCC2", bg: "#FBE3E9", released: true },
+  { id: "summer", name: "여름", emoji: "🌊", ticketCost: 1, wall: "#B8DFF5", wall2: "#B8DFF5", floor: "#EFE1C8", bg: "#D8EFFA", released: true },
+  { id: "autumn", name: "가을", emoji: "🍁", ticketCost: 1, wall: "#F9ECD7", wall2: "#F5E4CA", floor: "#D5AC7D", bg: "#F8E3C6", released: true },
+  { id: "winter", name: "겨울", emoji: "❄️", ticketCost: 1, wall: "#C5DEEF", wall2: "#BCD7EA", floor: "#F2E8DB", bg: "#E6F0F8", released: true },
+];
+
+/** Themes general users can purchase & apply (released only — excludes legacy witch/princess/christmas). */
+export const THEMES: ThemeDef[] = PERSONAL_THEME_CATALOG.filter((t) => t.released !== false);
+
+/** Returns true for any registered personal theme that supports free preview (excludes legacy themes). */
+export const isPreviewablePersonalTheme = (id: string | undefined | null): id is ThemeId =>
+  !!id && THEMES.some((t) => t.id === id);
+
+export const previewThemeById = (id: ThemeId | string): ThemeDef =>
+  PERSONAL_THEME_CATALOG.find((t) => t.id === id) ?? LEGACY_THEMES.find((t) => t.id === id) ?? PERSONAL_THEME_CATALOG[0]!;
+
+/** Legacy themes removed from new purchase/application, preserved only so past diary room snapshots render with their original look. */
+export const LEGACY_THEMES: ThemeDef[] = [
   { id: "witch", name: "마녀", emoji: "🧙", ticketCost: 1, wall: "#d9cdf0", wall2: "#c8b8e8", floor: "#9c87b8", bg: "#efe8fa" },
   { id: "princess", name: "공주", emoji: "👸", ticketCost: 1, wall: "#fbdbe6", wall2: "#f6c8d8", floor: "#f3e1c8", bg: "#fff0f5" },
   { id: "christmas", name: "크리스마스", emoji: "🎅", ticketCost: 1, wall: "#e0efe6", wall2: "#cfe6d8", floor: "#c9a882", bg: "#eef7f1" },
 ];
-export const themeById = (id: ThemeId) => THEMES.find((t) => t.id === id) ?? THEMES[0]!;
+
+/** Returns true only if `id` is registered in the active `THEMES` catalog and can be purchased/applied. */
+export const isAvailableTheme = (id: string | undefined | null): id is ThemeId =>
+  !!id && THEMES.some((t) => t.id === id);
+
+/** Resolves active or legacy snapshot theme definitions; falls back to "basic" only for unknown/unregistered theme ids. */
+export const themeById = (id: ThemeId | string): ThemeDef =>
+  THEMES.find((t) => t.id === id) ?? LEGACY_THEMES.find((t) => t.id === id) ?? THEMES[0]!;
 
 export const ROOM_COLORS = [
   { id: "white", name: "화이트", wall: "#ffffff", wall2: "#f5f5f5", floor: "#efe7dc" },
