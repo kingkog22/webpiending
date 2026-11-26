@@ -18,6 +18,7 @@ import {
   ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
   furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
+import type { ServerPersonalDiaryRewardPayload } from "./database.types";
 
 /** Korea Standard Time date key (UTC+9, no DST) — all personal/shared diaries, attendance, and snapshots are dated in KST. */
 export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -40,8 +41,9 @@ const uid = () => {
 
 export interface Diary {
   id: string;
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (KST)
   createdAt: number;
+  updatedAt?: number | null | undefined;
   score: number;
   text: string;
   emotion: EmotionId;
@@ -50,6 +52,29 @@ export interface Diary {
   summary: string;
   analysisSource: AnalysisResult["source"];
 }
+
+/**
+ * Returns the single representative keyword for a diary (first element of selectedKeywords).
+ * Backward-compatible with legacy diaries that have 0 keywords (returns null) or 2+ keywords (returns the first).
+ */
+export const getRepresentativeKeyword = (
+  diary: Pick<Diary, "selectedKeywords"> | null | undefined,
+): string | null => {
+  if (!diary || !Array.isArray(diary.selectedKeywords)) return null;
+  const first = diary.selectedKeywords.find((k) => typeof k === "string" && k.trim().length > 0);
+  return first ? first.trim() : null;
+};
+
+/**
+ * Returns up to 3 representative keywords for a calendar date cell, ordered from the 3 most recently
+ * created diaries on that date (createdAt DESC). Duplicate representative keywords are preserved.
+ */
+export const getCalendarKeywordsForDate = (diariesOnDate: readonly Diary[]): string[] =>
+  [...diariesOnDate]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 3)
+    .map((d) => getRepresentativeKeyword(d))
+    .filter((k): k is string => k !== null);
 
 export interface Placement {
   uid: string;
@@ -67,6 +92,8 @@ export interface RoomSnapshot {
   date: string;
   theme: ThemeId;
   placements: Placement[];
+  /** Basic room wall/floor color ID saved with this snapshot (optional for legacy snapshot compatibility). */
+  basicRoomColor?: string | undefined;
 }
 
 export interface Member {
@@ -303,10 +330,12 @@ interface State {
   pendingInstallId: string | null;
 
   addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
+  /** applies a diary and reward state already committed atomically by the server RPC without double-paying. */
+  applyServerDiaryCreation: (diary: Diary, serverReward: ServerPersonalDiaryRewardPayload) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
-  /** edits a diary written today; returns false if the date is not today. Never grants rewards. */
+  /** edits a diary written today (KST); returns false if the date is not today. Never grants rewards or alters createdAt. */
   updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
-  /** deletes a diary by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
+  /** deletes a diary written today (KST) by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
   deleteDiary: (id: string) => boolean;
   /** replaces cached diaries for the given authenticated user (or clears when switching accounts). */
   setDiariesForUser: (userId: string | null, diaries: Diary[]) => void;
@@ -453,6 +482,14 @@ export function registerSharedRoomSync(handlers: SharedRoomSyncHandlers | null):
   sharedRoomSyncHandlers = handlers;
 }
 
+/**
+ * Caches server-settled AddDiaryResult by diary ID so that if a caller invokes
+ * `diaryClient.createDiary()` (which commits & applies server rewards) and then calls
+ * `useStore.getState().addDiary({ id: dbRes.data.id, ... })`, the store returns the
+ * server-settled result idempotently without duplicating the diary or double-granting rewards.
+ */
+const settledServerDiaryResults = new Map<string, AddDiaryResult>();
+
 export function computeStreak(diaries: Diary[], asOf?: string): number {
   const days = new Set(diaries.map((d) => d.date));
   let cur = asOf ?? dateKey();
@@ -475,7 +512,24 @@ export const useStore = create<State>()(
       pendingInstallId: null,
 
       addDiary: (input) => {
+        if (input.id && settledServerDiaryResults.has(input.id)) {
+          const settled = settledServerDiaryResults.get(input.id)!;
+          settledServerDiaryResults.delete(input.id);
+          return settled;
+        }
         const s = get();
+        if (input.id && s.diaries.some((d) => d.id === input.id)) {
+          const existing = s.diaries.find((d) => d.id === input.id)!;
+          const elig = eligibleDiaries(s.diaries, s.rewardEpochAt);
+          return {
+            diary: existing,
+            earned: 0,
+            rewards: [],
+            ticketRewards: [],
+            streak: computeStreak(elig, existing.date),
+            totalDiaryDays: (s.diaryRewardDates ?? []).length,
+          };
+        }
         const now = input.createdAt ?? Date.now();
         const diary: Diary = { ...input, id: input.id ?? uid(), createdAt: now };
         const paid = s.diaryRewardDates ?? [];
@@ -514,8 +568,7 @@ export const useStore = create<State>()(
           }),
         );
 
-        const snapshots = { ...s.snapshots };
-        if (!snapshots[input.date]) snapshots[input.date] = { date: input.date, theme: s.theme, placements: s.placements };
+        // 3D room snapshots are completely independent of diary writing and are never created or mutated here.
         set({
           diaries,
           clovers,
@@ -526,26 +579,89 @@ export const useStore = create<State>()(
           ownedFashion,
           pendingStreakFashion,
           diaryRewardDates: nextPaidDates,
-          snapshots,
           claimedStreaks: [...claimedStreaks, ...newRewards.map((r) => r.days)],
           claimedTicketMilestones: [...claimedTicketMilestones, ...newTicketMilestones.map((m) => m.count)],
         });
         notifyPersonalStateMutated(get());
         return { diary, earned, rewards: newRewards, ticketRewards: newTicketMilestones, streak, totalDiaryDays };
       },
+      applyServerDiaryCreation: (diary, serverReward) => {
+        const s = get();
+        const exists = s.diaries.some((d) => d.id === diary.id);
+        const diaries = exists
+          ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
+          : [...s.diaries, diary];
+
+        const milestoneDays = Array.isArray(serverReward.newStreakMilestones)
+          ? serverReward.newStreakMilestones
+          : [];
+        const ticketMilestoneCounts = Array.isArray(serverReward.newTicketMilestones)
+          ? serverReward.newTicketMilestones
+          : [];
+
+        const rewards = STREAK_REWARDS.filter((r) => milestoneDays.includes(r.days));
+        const ticketRewards = TICKET_MILESTONES.filter((m) => ticketMilestoneCounts.includes(m.count));
+
+        set({
+          diaries,
+          clovers: typeof serverReward.clovers === "number" ? serverReward.clovers : s.clovers,
+          tickets: typeof serverReward.tickets === "number" ? serverReward.tickets : s.tickets,
+          diaryRewardDates: Array.isArray(serverReward.diaryRewardDates)
+            ? serverReward.diaryRewardDates
+            : s.diaryRewardDates,
+          claimedStreaks: Array.isArray(serverReward.claimedStreaks)
+            ? serverReward.claimedStreaks
+            : s.claimedStreaks,
+          claimedTicketMilestones: Array.isArray(serverReward.claimedTicketMilestones)
+            ? serverReward.claimedTicketMilestones
+            : s.claimedTicketMilestones,
+        });
+
+        const result: AddDiaryResult = {
+          diary,
+          earned: typeof serverReward.earned === "number" ? serverReward.earned : 0,
+          rewards,
+          ticketRewards,
+          streak: typeof serverReward.streak === "number" ? serverReward.streak : 1,
+          totalDiaryDays:
+            typeof serverReward.totalDiaryDays === "number"
+              ? serverReward.totalDiaryDays
+              : (serverReward.diaryRewardDates ?? s.diaryRewardDates).length,
+        };
+        settledServerDiaryResults.set(diary.id, result);
+        return result;
+      },
       updateDiary: (id, patch) => {
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
         if (!d || d.date !== dateKey() || !patch.text.trim()) return false;
-        set({ diaries: s.diaries.map((x) => (x.id === id ? { ...x, text: patch.text.trim(), score: patch.score } : x)) });
+        set({
+          diaries: s.diaries.map((x) =>
+            x.id === id
+              ? { ...x, text: patch.text.trim(), score: patch.score, createdAt: x.createdAt, updatedAt: Date.now() }
+              : x,
+          ),
+        });
         return true;
       },
-      updateDiaryKeywords: (id, kws) =>
-        set({ diaries: get().diaries.map((d) => (d.id === id ? { ...d, selectedKeywords: kws } : d)) }),
+      updateDiaryKeywords: (id, kws) => {
+        const s = get();
+        const d = s.diaries.find((x) => x.id === id);
+        if (!d || d.date !== dateKey()) return;
+        if (!Array.isArray(kws) || kws.length !== 1 || !kws[0]?.trim()) return;
+        if (d.keywords.length > 0 && !d.keywords.includes(kws[0])) return;
+        set({
+          diaries: s.diaries.map((x) =>
+            x.id === id ? { ...x, selectedKeywords: [kws[0]!], createdAt: x.createdAt, updatedAt: Date.now() } : x,
+          ),
+        });
+      },
       deleteDiary: (id) => {
         const s = get();
-        if (!s.diaries.some((d) => d.id === id)) return false;
-        set({ diaries: s.diaries.filter((d) => d.id !== id) });
+        const d = s.diaries.find((x) => x.id === id);
+        if (!d || d.date !== dateKey()) return false;
+        settledServerDiaryResults.delete(id);
+        set({ diaries: s.diaries.filter((x) => x.id !== id) });
         return true;
       },
       setDiariesForUser: (userId, diaries) => set({ diaryOwnerId: userId, diaries }),
@@ -677,7 +793,14 @@ export const useStore = create<State>()(
           return true;
         });
         const today = dateKey();
-        set({ placements, snapshots: { ...get().snapshots, [today]: { date: today, theme: get().theme, placements } } });
+        const s = get();
+        set({
+          placements,
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: s.theme, placements, basicRoomColor: s.basicRoomColor },
+          },
+        });
         notifyPersonalStateMutated(get());
       },
       buy: (id) => {
@@ -721,7 +844,10 @@ export const useStore = create<State>()(
           tickets: s.tickets - cost,
           ownedThemes: nextOwnedThemes,
           theme: t,
-          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
+          },
         });
         notifyPersonalStateMutated(get());
         return { ok: true, themeId: t, spentTickets: cost };
@@ -734,7 +860,10 @@ export const useStore = create<State>()(
         const today = dateKey();
         set({
           theme: t,
-          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
+          },
         });
         notifyPersonalStateMutated(get());
         return true;
@@ -748,7 +877,15 @@ export const useStore = create<State>()(
         return get().purchasePersonalTheme(t).ok;
       },
       setBasicRoomColor: (c) => {
-        set({ basicRoomColor: c });
+        const s = get();
+        const today = dateKey();
+        set({
+          basicRoomColor: c,
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: s.theme, placements: s.placements, basicRoomColor: c },
+          },
+        });
         notifyPersonalStateMutated(get());
       },
       createSharedRoom: (name) => {
@@ -1051,7 +1188,10 @@ export const useStore = create<State>()(
           sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), next, s.sharedMemberDays?.[roomId]);
         }
       },
-      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null }),
+      resetDemo: () => {
+        settledServerDiaryResults.clear();
+        set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null });
+      },
     }),
     {
       name: "webpiending-v1",
@@ -1180,10 +1320,12 @@ export const useStreak = () => useStore((s) => computeStreak(eligibleDiaries(s.d
 export const useAttendanceStreak = () => useStore((s) => computeAttendanceStreak(s.attendance ?? {}, kstDateKey()));
 export const useTotalDiaryDays = () => useStore((s) => (s.diaryRewardDates ?? []).length);
 
+/**
+ * Returns the saved 3D room snapshot for the exact date, or null if no snapshot was saved on that date.
+ * Never substitutes another date's snapshot or the live room for a past date without a saved snapshot.
+ */
 export function snapshotFor(date: string, snapshots: Record<string, RoomSnapshot>): RoomSnapshot | null {
-  const keys = Object.keys(snapshots).filter((k) => k <= date).sort();
-  const k = keys[keys.length - 1];
-  return k ? snapshots[k] ?? null : null;
+  return snapshots[date] ?? null;
 }
 
 const EMPTY_LOOK = {} as Partial<CharacterLook>;

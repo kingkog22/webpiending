@@ -32,16 +32,23 @@ describe("Step 2, Step 5, Step 6 & Step 7: supabase/schema.sql security & schema
     expect(schemaSql).toMatch(/CREATE POLICY "profiles_update_own"[\s\S]*?USING \(auth\.uid\(\) = id\)/i);
   });
 
-  it("enforces owner-only CRUD RLS policies and updated_at trigger on public.diaries", () => {
+  it("enforces owner-only CRUD RLS policies, KST today write guard, multi-entry index, and atomic reward RPC on public.diaries", () => {
     expect(schemaSql).toMatch(/ALTER TABLE public\.diaries ENABLE ROW LEVEL SECURITY/i);
     expect(schemaSql).toMatch(/ALTER TABLE public\.diaries FORCE ROW LEVEL SECURITY/i);
     expect(schemaSql).toMatch(/REVOKE ALL ON TABLE public\.diaries FROM PUBLIC, anon/i);
     expect(schemaSql).toMatch(/GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\.diaries TO authenticated/i);
 
+    // Legacy 1-per-day constraint is dropped non-destructively and latest-first composite index is created
+    expect(schemaSql).toMatch(/ALTER TABLE public\.diaries\s+DROP CONSTRAINT IF EXISTS diaries_user_id_date_key/i);
+    expect(schemaSql).toMatch(/CREATE INDEX IF NOT EXISTS idx_diaries_user_id_date_created\s+ON public\.diaries \(user_id, date DESC, created_at DESC\)/i);
+
     expect(schemaSql).toMatch(/CREATE POLICY "diaries_select_own"[\s\S]*?FOR SELECT[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "diaries_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "diaries_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \(auth\.uid\(\) = user_id\)[\s\S]*?WITH CHECK \(auth\.uid\(\) = user_id\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "diaries_delete_own"[\s\S]*?FOR DELETE[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_insert_own"[\s\S]*?FOR INSERT[\s\S]*?WITH CHECK \([\s\S]*?auth\.uid\(\) = user_id[\s\S]*?timezone\('Asia\/Seoul', now\(\)\)[\s\S]*?\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_update_own"[\s\S]*?FOR UPDATE[\s\S]*?USING \([\s\S]*?auth\.uid\(\) = user_id[\s\S]*?timezone\('Asia\/Seoul', now\(\)\)[\s\S]*?\)[\s\S]*?WITH CHECK \([\s\S]*?auth\.uid\(\) = user_id[\s\S]*?timezone\('Asia\/Seoul', now\(\)\)[\s\S]*?\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "diaries_delete_own"[\s\S]*?FOR DELETE[\s\S]*?USING \([\s\S]*?auth\.uid\(\) = user_id[\s\S]*?timezone\('Asia\/Seoul', now\(\)\)[\s\S]*?\)/i);
+
+    // Atomic personal diary creation + FOR UPDATE row-locked reward RPC
+    expect(schemaSql).toMatch(/FUNCTION public\.create_personal_diary\([\s\S]*?RETURNS jsonb[\s\S]*?SECURITY DEFINER[\s\S]*?FOR UPDATE/i);
   });
 
   it("enforces owner-only RLS policies, updated_at trigger, and auto-init on public.user_rooms", () => {

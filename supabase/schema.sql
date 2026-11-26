@@ -7,8 +7,8 @@
 --   2. Row Level Security (RLS) protecting other users' profile data from exposure
 --   3. Safe SECURITY DEFINER trigger to auto-create profile & user_room upon signup
 --   4. Safe SECURITY DEFINER RPC function for nickname availability checks
---   5. public.diaries table (personal emotion diaries, 1 per user per KST date)
---   6. Row Level Security (RLS) and updated_at trigger for public.diaries
+--   5. public.diaries table (personal emotion diaries, multiple entries per user per KST date)
+--   6. Row Level Security (RLS), KST today write guard, and atomic reward RPC for public.diaries
 --   7. public.user_rooms table (personal room theme, furniture placements,
 --      streak, clovers, tickets, attendance, character look, and reward ledgers)
 --   8. Row Level Security (RLS) and updated_at trigger for public.user_rooms
@@ -138,7 +138,7 @@ REVOKE ALL ON FUNCTION public.check_nickname_available(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.check_nickname_available(text) TO authenticated;
 
 -- =============================================================================
--- 5. Personal Emotion Diaries Table (public.diaries) — Step 5
+-- 5. Personal Emotion Diaries Table (public.diaries) — Step 5 (Multi-entry per day)
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS public.diaries (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -153,7 +153,6 @@ CREATE TABLE IF NOT EXISTS public.diaries (
   analysis_source text NOT NULL DEFAULT 'sample',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT diaries_user_id_date_key UNIQUE (user_id, date),
   CONSTRAINT diaries_date_format_check CHECK (date ~ '^\d{4}-\d{2}-\d{2}$'),
   CONSTRAINT diaries_score_range_check CHECK (score BETWEEN 1 AND 10),
   CONSTRAINT diaries_text_not_empty_check CHECK (char_length(btrim(text)) > 0),
@@ -165,21 +164,74 @@ CREATE TABLE IF NOT EXISTS public.diaries (
   )
 );
 
-CREATE INDEX IF NOT EXISTS idx_diaries_user_id_date
-  ON public.diaries (user_id, date DESC);
+-- Drop legacy 1-diary-per-day constraint non-destructively (existing diary rows are 100% preserved)
+ALTER TABLE public.diaries
+  DROP CONSTRAINT IF EXISTS diaries_user_id_date_key;
 
-COMMENT ON TABLE public.diaries IS 'Personal emotion diaries (1 diary per user per KST date YYYY-MM-DD).';
-COMMENT ON COLUMN public.diaries.date IS 'Diary date in KST (YYYY-MM-DD). Unique per user_id.';
+DROP INDEX IF EXISTS public.idx_diaries_user_id_date;
+CREATE INDEX IF NOT EXISTS idx_diaries_user_id_date_created
+  ON public.diaries (user_id, date DESC, created_at DESC);
 
--- 6. Automatic updated_at Timestamp Trigger for public.diaries
+COMMENT ON TABLE public.diaries IS 'Personal emotion diaries (multiple independent diaries per user per KST date YYYY-MM-DD, ordered by created_at DESC).';
+COMMENT ON COLUMN public.diaries.date IS 'Diary date in KST (YYYY-MM-DD). Only KST today can be created, updated, or deleted.';
+
+-- 6. Automatic updated_at & Server Write Integrity Trigger for public.diaries
+-- Enforces:
+--   - Only KST today diaries can be inserted or updated
+--   - user_id, date, and created_at are immutable on UPDATE
+--   - On new INSERT or when selected_keywords changes, exactly 1 representative keyword
+--     must be chosen and it must belong to keywords
 CREATE OR REPLACE FUNCTION public.set_diaries_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_kst_today text;
 BEGIN
-  NEW.updated_at := now();
+  v_kst_today := to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD');
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.date IS DISTINCT FROM v_kst_today THEN
+      RAISE EXCEPTION 'Only today''s diary (KST) can be created.'
+        USING ERRCODE = '22023';
+    END IF;
+
+    IF cardinality(NEW.selected_keywords) <> 1 OR NOT (NEW.selected_keywords[1] = ANY(NEW.keywords)) THEN
+      RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+        USING ERRCODE = '23514';
+    END IF;
+
+    NEW.created_at := coalesce(NEW.created_at, now());
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.date IS DISTINCT FROM v_kst_today THEN
+      RAISE EXCEPTION 'Past diaries cannot be modified.'
+        USING ERRCODE = '22023';
+    END IF;
+
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.date IS DISTINCT FROM OLD.date THEN
+      RAISE EXCEPTION 'Diary author and date cannot be changed.'
+        USING ERRCODE = '22023';
+    END IF;
+
+    IF NEW.selected_keywords IS DISTINCT FROM OLD.selected_keywords THEN
+      IF cardinality(NEW.selected_keywords) <> 1 OR NOT (NEW.selected_keywords[1] = ANY(NEW.keywords)) THEN
+        RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+          USING ERRCODE = '23514';
+      END IF;
+    END IF;
+
+    -- Preserve original creation timestamp on edit
+    NEW.created_at := OLD.created_at;
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
   RETURN NEW;
 END;
 $$;
@@ -190,11 +242,11 @@ GRANT EXECUTE ON FUNCTION public.set_diaries_updated_at() TO authenticated;
 
 DROP TRIGGER IF EXISTS trg_diaries_updated_at ON public.diaries;
 CREATE TRIGGER trg_diaries_updated_at
-  BEFORE UPDATE ON public.diaries
+  BEFORE INSERT OR UPDATE ON public.diaries
   FOR EACH ROW
   EXECUTE FUNCTION public.set_diaries_updated_at();
 
--- 7. Row Level Security (RLS) for public.diaries — Owner-only CRUD
+-- 7. Row Level Security (RLS) for public.diaries — Owner-only & KST Today Write Guard
 ALTER TABLE public.diaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.diaries FORCE ROW LEVEL SECURITY;
 
@@ -213,22 +265,34 @@ CREATE POLICY "diaries_insert_own"
   ON public.diaries
   FOR INSERT
   TO authenticated
-  WITH CHECK (auth.uid() = user_id);
+  WITH CHECK (
+    auth.uid() = user_id
+    AND date = to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD')
+  );
 
 DROP POLICY IF EXISTS "diaries_update_own" ON public.diaries;
 CREATE POLICY "diaries_update_own"
   ON public.diaries
   FOR UPDATE
   TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (
+    auth.uid() = user_id
+    AND date = to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD')
+  )
+  WITH CHECK (
+    auth.uid() = user_id
+    AND date = to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD')
+  );
 
 DROP POLICY IF EXISTS "diaries_delete_own" ON public.diaries;
 CREATE POLICY "diaries_delete_own"
   ON public.diaries
   FOR DELETE
   TO authenticated
-  USING (auth.uid() = user_id);
+  USING (
+    auth.uid() = user_id
+    AND date = to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD')
+  );
 
 -- =============================================================================
 -- 8. Personal Room · Theme · Furniture Placements · Streak · Rewards (public.user_rooms) — Step 6
@@ -365,6 +429,232 @@ CREATE TRIGGER on_auth_user_created
 INSERT INTO public.user_rooms (user_id)
 SELECT id FROM auth.users
 ON CONFLICT (user_id) DO NOTHING;
+
+-- 11-2. Atomic Personal Diary Creation & First-of-Day v9 Reward RPC (SECURITY DEFINER)
+-- Atomically validates KST today + representative keyword, locks the caller's user_rooms row
+-- (FOR UPDATE) to prevent concurrent duplicate reward payouts, inserts the diary, and grants
+-- the v9 streak clovers (24/30/35) + streak milestones (+20 at 7/14/21/28) + cumulative ticket
+-- milestones (+1 at 7/14/21/28) only on the first diary of the KST date.
+-- Never touches 3D room snapshots (snapshots are managed independently by personal room edits).
+CREATE OR REPLACE FUNCTION public.create_personal_diary(
+  p_date text,
+  p_score smallint,
+  p_text text,
+  p_emotion text,
+  p_keywords text[],
+  p_selected_keywords text[],
+  p_summary text DEFAULT '',
+  p_analysis_source text DEFAULT 'sample',
+  p_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_uid uuid;
+  v_kst_today text;
+  v_trimmed_text text;
+  v_room public.user_rooms%ROWTYPE;
+  v_diary public.diaries%ROWTYPE;
+  v_prior_diary_exists boolean;
+  v_first_today boolean;
+  v_all_dates text[];
+  v_cur_date date;
+  v_streak integer := 0;
+  v_base_clovers integer := 0;
+  v_milestone_clovers integer := 0;
+  v_earned_tickets integer := 0;
+  v_next_reward_dates text[];
+  v_total_diary_days integer;
+  v_next_claimed_streaks integer[];
+  v_next_claimed_tickets integer[];
+  v_new_streak_milestones integer[] := '{}'::integer[];
+  v_new_ticket_milestones integer[] := '{}'::integer[];
+  v_milestone integer;
+BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to create a diary.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_kst_today := to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD');
+  IF coalesce(btrim(p_date), '') IS DISTINCT FROM v_kst_today THEN
+    RAISE EXCEPTION 'Only today''s diary (KST) can be created.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  v_trimmed_text := btrim(coalesce(p_text, ''));
+  IF char_length(v_trimmed_text) = 0 THEN
+    RAISE EXCEPTION 'Diary text must not be empty.'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF p_score IS NULL OR p_score < 1 OR p_score > 10 THEN
+    RAISE EXCEPTION 'Diary score must be between 1 and 10.'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF p_selected_keywords IS NULL
+     OR cardinality(p_selected_keywords) <> 1
+     OR p_keywords IS NULL
+     OR NOT (p_selected_keywords[1] = ANY(p_keywords)) THEN
+    RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+      USING ERRCODE = '23514';
+  END IF;
+
+  -- Ensure user_rooms row exists and acquire row-level lock to serialize concurrent diary reward checks
+  INSERT INTO public.user_rooms (user_id)
+  VALUES (v_uid)
+  ON CONFLICT (user_id) DO NOTHING;
+
+  SELECT *
+  INTO v_room
+  FROM public.user_rooms
+  WHERE user_id = v_uid
+  FOR UPDATE;
+
+  -- Check if a diary already existed for this user on KST today before this insert
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.diaries AS d
+    WHERE d.user_id = v_uid
+      AND d.date = v_kst_today
+  )
+  INTO v_prior_diary_exists;
+
+  -- Insert the new diary row (always generates a distinct UUID row; never overwrites prior entries)
+  INSERT INTO public.diaries (
+    id,
+    user_id,
+    date,
+    score,
+    text,
+    emotion,
+    keywords,
+    selected_keywords,
+    summary,
+    analysis_source
+  )
+  VALUES (
+    coalesce(p_id, gen_random_uuid()),
+    v_uid,
+    v_kst_today,
+    p_score,
+    v_trimmed_text,
+    p_emotion,
+    coalesce(p_keywords, '{}'::text[]),
+    p_selected_keywords,
+    coalesce(p_summary, ''),
+    coalesce(p_analysis_source, 'sample')
+  )
+  RETURNING * INTO v_diary;
+
+  -- Compute consecutive diary streak ending at KST today (multiple diaries on the same date count once)
+  SELECT array_agg(DISTINCT d_date)
+  INTO v_all_dates
+  FROM (
+    SELECT unnest(coalesce(v_room.diary_reward_dates, '{}'::text[])) AS d_date
+    UNION
+    SELECT d.date AS d_date
+    FROM public.diaries AS d
+    WHERE d.user_id = v_uid
+  ) AS combined
+  WHERE d_date ~ '^\d{4}-\d{2}-\d{2}$';
+
+  v_cur_date := v_kst_today::date;
+  WHILE to_char(v_cur_date, 'YYYY-MM-DD') = ANY(coalesce(v_all_dates, '{}'::text[])) LOOP
+    v_streak := v_streak + 1;
+    v_cur_date := v_cur_date - 1;
+  END LOOP;
+
+  IF v_streak < 1 THEN
+    v_streak := 1;
+  END IF;
+
+  -- First-of-day reward eligibility: neither paid in diary_reward_dates ledger nor had a prior diary today
+  v_first_today := NOT (v_kst_today = ANY(coalesce(v_room.diary_reward_dates, '{}'::text[])))
+                   AND NOT v_prior_diary_exists;
+
+  v_next_reward_dates := coalesce(v_room.diary_reward_dates, '{}'::text[]);
+  v_next_claimed_streaks := coalesce(v_room.claimed_streaks, '{}'::integer[]);
+  v_next_claimed_tickets := coalesce(v_room.claimed_ticket_milestones, '{}'::integer[]);
+
+  IF v_first_today THEN
+    IF v_streak <= 7 THEN
+      v_base_clovers := 24;
+    ELSIF v_streak <= 21 THEN
+      v_base_clovers := 30;
+    ELSE
+      v_base_clovers := 35;
+    END IF;
+
+    v_next_reward_dates := array_append(v_next_reward_dates, v_kst_today);
+    v_total_diary_days := cardinality(v_next_reward_dates);
+
+    FOREACH v_milestone IN ARRAY ARRAY[7, 14, 21, 28] LOOP
+      IF v_streak >= v_milestone AND NOT (v_milestone = ANY(v_next_claimed_streaks)) THEN
+        v_milestone_clovers := v_milestone_clovers + 20;
+        v_next_claimed_streaks := array_append(v_next_claimed_streaks, v_milestone);
+        v_new_streak_milestones := array_append(v_new_streak_milestones, v_milestone);
+      END IF;
+
+      IF v_total_diary_days >= v_milestone AND NOT (v_milestone = ANY(v_next_claimed_tickets)) THEN
+        v_earned_tickets := v_earned_tickets + 1;
+        v_next_claimed_tickets := array_append(v_next_claimed_tickets, v_milestone);
+        v_new_ticket_milestones := array_append(v_new_ticket_milestones, v_milestone);
+      END IF;
+    END LOOP;
+
+    UPDATE public.user_rooms
+    SET
+      clovers = v_room.clovers + v_base_clovers + v_milestone_clovers,
+      tickets = v_room.tickets + v_earned_tickets,
+      streak_count = v_streak,
+      last_diary_date = v_kst_today,
+      diary_reward_dates = v_next_reward_dates,
+      claimed_streaks = v_next_claimed_streaks,
+      claimed_ticket_milestones = v_next_claimed_tickets
+    WHERE user_id = v_uid
+    RETURNING * INTO v_room;
+  ELSE
+    v_total_diary_days := cardinality(v_next_reward_dates);
+
+    UPDATE public.user_rooms
+    SET
+      streak_count = v_streak,
+      last_diary_date = v_kst_today
+    WHERE user_id = v_uid
+    RETURNING * INTO v_room;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'diary', to_jsonb(v_diary),
+    'reward', jsonb_build_object(
+      'firstOfDay', v_first_today,
+      'earned', v_base_clovers,
+      'milestoneClovers', v_milestone_clovers,
+      'totalEarnedClovers', v_base_clovers + v_milestone_clovers,
+      'earnedTickets', v_earned_tickets,
+      'newStreakMilestones', to_jsonb(v_new_streak_milestones),
+      'newTicketMilestones', to_jsonb(v_new_ticket_milestones),
+      'streak', v_streak,
+      'totalDiaryDays', v_total_diary_days,
+      'clovers', v_room.clovers,
+      'tickets', v_room.tickets,
+      'diaryRewardDates', to_jsonb(v_room.diary_reward_dates),
+      'claimedStreaks', to_jsonb(v_room.claimed_streaks),
+      'claimedTicketMilestones', to_jsonb(v_room.claimed_ticket_milestones)
+    )
+  );
+END;
+$$;
+
+ALTER FUNCTION public.create_personal_diary(text, smallint, text, text, text[], text[], text, text, uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.create_personal_diary(text, smallint, text, text, text[], text[], text, text, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_personal_diary(text, smallint, text, text, text[], text[], text, text, uuid) TO authenticated;
 
 -- =============================================================================
 -- 12. Shared Rooms · Invite Codes · Members · Diaries · Comments · Chat Messages — Step 7

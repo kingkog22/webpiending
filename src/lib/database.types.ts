@@ -71,6 +71,28 @@ export type DiaryUpdate = {
   updated_at?: string;
 };
 
+export type ServerPersonalDiaryRewardPayload = {
+  firstOfDay: boolean;
+  earned: number;
+  milestoneClovers: number;
+  totalEarnedClovers: number;
+  earnedTickets: number;
+  newStreakMilestones: number[];
+  newTicketMilestones: number[];
+  streak: number;
+  totalDiaryDays: number;
+  clovers: number;
+  tickets: number;
+  diaryRewardDates: string[];
+  claimedStreaks: number[];
+  claimedTicketMilestones: number[];
+};
+
+export type CreatePersonalDiaryRpcResponse = {
+  diary: DiaryRow;
+  reward: ServerPersonalDiaryRewardPayload;
+};
+
 export type UserRoomRow = {
   user_id: string;
   theme: string;
@@ -406,6 +428,20 @@ export type Database = {
       check_nickname_available: {
         Args: { target_nickname: string };
         Returns: boolean;
+      };
+      create_personal_diary: {
+        Args: {
+          p_date: string;
+          p_score: number;
+          p_text: string;
+          p_emotion: string;
+          p_keywords: string[];
+          p_selected_keywords: string[];
+          p_summary?: string;
+          p_analysis_source?: string;
+          p_id?: string | null;
+        };
+        Returns: CreatePersonalDiaryRpcResponse;
       };
       is_shared_room_member: {
         Args: { target_room_id: string };

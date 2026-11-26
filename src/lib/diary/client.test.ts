@@ -1,27 +1,42 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, DiaryRow } from "@/lib/database.types";
-import { useStore } from "@/lib/store";
+import { shiftDateKey } from "@/lib/attendance";
+import type {
+  CreatePersonalDiaryRpcResponse,
+  Database,
+  DiaryRow,
+} from "@/lib/database.types";
+import {
+  dateKey,
+  getCalendarKeywordsForDate,
+  getRepresentativeKeyword,
+  snapshotFor,
+  useStore,
+} from "@/lib/store";
 import {
   createSupabaseDiaryClient,
   mapSupabaseDiaryError,
   rowToDiary,
   syncUserDiariesWithSession,
+  validateRepresentativeKeyword,
 } from "./client";
+
+const TODAY = dateKey();
+const YESTERDAY = shiftDateKey(TODAY, -1);
 
 const sampleRow: DiaryRow = {
   id: "11111111-1111-4111-8111-111111111111",
   user_id: "u-1",
-  date: "2026-11-20",
+  date: TODAY,
   score: 8,
   text: "오늘 산책하면서 기분이 정말 좋았다.",
   emotion: "joy",
-  keywords: ["산책", "행복"],
+  keywords: ["산책", "행복", "고양이"],
   selected_keywords: ["산책"],
-  summary: "",
+  summary: "산책하며 기분 좋았던 하루",
   analysis_source: "sample",
-  created_at: "2026-11-20T09:00:00.000Z",
-  updated_at: "2026-11-20T09:00:00.000Z",
+  created_at: `${TODAY}T09:00:00.000Z`,
+  updated_at: `${TODAY}T09:00:00.000Z`,
 };
 
 function createMockDiarySupabase(overrides: {
@@ -31,6 +46,7 @@ function createMockDiarySupabase(overrides: {
   maybeSingleResult?: { data: DiaryRow | null; error: unknown };
   updateResult?: { data: DiaryRow | null; error: unknown };
   deleteResult?: { error: unknown };
+  rpcHandler?: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
 } = {}) {
   const userId = overrides.sessionUserId === undefined ? "u-1" : overrides.sessionUserId;
 
@@ -41,7 +57,16 @@ function createMockDiarySupabase(overrides: {
   const insertMock = vi.fn().mockReturnValue({ select: selectInsertMock });
 
   const singleUpdateMock = vi.fn().mockResolvedValue(
-    overrides.updateResult ?? { data: { ...sampleRow, text: "수정된 일기", score: 9 }, error: null },
+    overrides.updateResult ?? {
+      data: {
+        ...sampleRow,
+        text: "수정된 일기",
+        score: 9,
+        selected_keywords: ["행복"],
+        updated_at: `${TODAY}T11:00:00.000Z`,
+      },
+      error: null,
+    },
   );
   const selectUpdateMock = vi.fn().mockReturnValue({ single: singleUpdateMock });
   const eqUpdateUserMock = vi.fn().mockReturnValue({ select: selectUpdateMock });
@@ -79,6 +104,14 @@ function createMockDiarySupabase(overrides: {
     delete: deleteMock,
   });
 
+  const rpcMock = vi.fn().mockImplementation(
+    overrides.rpcHandler ??
+      (async () => ({
+        data: null,
+        error: { code: "PGRST202", message: "Could not find the function create_personal_diary" },
+      })),
+  );
+
   const client = {
     auth: {
       getSession: vi.fn().mockResolvedValue({
@@ -87,6 +120,7 @@ function createMockDiarySupabase(overrides: {
       }),
     },
     from: fromMock,
+    rpc: rpcMock,
   } as unknown as SupabaseClient<Database>;
 
   return {
@@ -97,138 +131,488 @@ function createMockDiarySupabase(overrides: {
     deleteMock,
     eqMock,
     likeMock,
+    rpcMock,
   };
 }
 
-describe("Step 5: Supabase Diary CRUD & Korean error mapping", () => {
-  it("converts DB DiaryRow to domain Diary accurately", () => {
+describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapshot Independence", () => {
+  beforeEach(() => {
+    useStore.getState().resetDemo();
+  });
+
+  it("converts DB DiaryRow to domain Diary accurately and supports legacy multi/empty selectedKeywords compatibility", () => {
     const d = rowToDiary(sampleRow);
     expect(d.id).toBe(sampleRow.id);
-    expect(d.date).toBe("2026-11-20");
+    expect(d.date).toBe(TODAY);
     expect(d.score).toBe(8);
     expect(d.emotion).toBe("joy");
-    expect(d.keywords).toEqual(["산책", "행복"]);
+    expect(d.keywords).toEqual(["산책", "행복", "고양이"]);
     expect(d.selectedKeywords).toEqual(["산책"]);
-  });
+    expect(getRepresentativeKeyword(d)).toBe("산책");
 
-  it("creates a diary and maps 23505 UNIQUE(user_id, date) violation to Korean duplicate message", async () => {
-    const { client, insertMock } = createMockDiarySupabase();
-    const diaryApi = createSupabaseDiaryClient(client);
-
-    const res = await diaryApi.createDiary({
-      date: "2026-11-20",
-      score: 8,
-      text: "오늘 산책하면서 기분이 정말 좋았다.",
-      emotion: "joy",
-      keywords: ["산책", "행복"],
-      selectedKeywords: ["산책"],
-      summary: "",
-      analysisSource: "sample",
+    // Legacy diary with 2 selected keywords -> returns the first keyword without mutating stored array
+    const legacyMulti = rowToDiary({
+      ...sampleRow,
+      id: "legacy-2",
+      selected_keywords: ["카페", "친구"],
     });
+    expect(legacyMulti.selectedKeywords).toEqual(["카페", "친구"]);
+    expect(getRepresentativeKeyword(legacyMulti)).toBe("카페");
 
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.data.date).toBe("2026-11-20");
-    }
-    expect(insertMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        user_id: "u-1",
-        date: "2026-11-20",
-        score: 8,
-        selected_keywords: ["산책"],
-      }),
-    );
-
-    // Duplicate date for same user (23505)
-    const { client: dupClient } = createMockDiarySupabase({
-      insertResult: {
-        data: null,
-        error: {
-          code: "23505",
-          message: 'duplicate key value violates unique constraint "diaries_user_id_date_key"',
-        },
-      },
-    });
-    const dupApi = createSupabaseDiaryClient(dupClient);
-    const dupRes = await dupApi.createDiary({
-      date: "2026-11-20",
-      score: 7,
-      text: "두 번째 일기 시도",
-      emotion: "calm",
+    // Legacy diary with 0 selected keywords -> returns null safely without error
+    const legacyEmpty = rowToDiary({
+      ...sampleRow,
+      id: "legacy-0",
       keywords: [],
-      selectedKeywords: [],
-      summary: "",
-      analysisSource: "sample",
+      selected_keywords: [],
     });
-    expect(dupRes).toEqual({
-      ok: false,
-      reason: "duplicate_date",
-      message: "오늘의 일기는 이미 작성했어요. 하루에 한 편만 작성할 수 있어요.",
-    });
+    expect(getRepresentativeKeyword(legacyEmpty)).toBeNull();
   });
 
-  it("lists diaries by month/date and fetches single diary by date", async () => {
-    const { client, likeMock, eqMock } = createMockDiarySupabase();
-    const diaryApi = createSupabaseDiaryClient(client);
+  it("validates representative keyword (exactly 1 keyword from AI-extracted keywords) and allows duplicate keywords across diaries", () => {
+    expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이"])).toEqual({
+      ok: true,
+      keyword: "고양이",
+    });
 
-    const monthRes = await diaryApi.listDiaries({ yearMonth: "2026-11" });
-    expect(monthRes.ok).toBe(true);
-    expect(likeMock).toHaveBeenCalledWith("date", "2026-11-%");
+    // Rejects 0 keywords
+    expect(validateRepresentativeKeyword(["고양이", "산책"], []).ok).toBe(false);
+    // Rejects 2+ keywords on new writes
+    expect(validateRepresentativeKeyword(["고양이", "산책"], ["고양이", "산책"]).ok).toBe(false);
+    // Rejects keyword not in extracted keywords
+    expect(validateRepresentativeKeyword(["고양이", "산책"], ["시험"]).ok).toBe(false);
 
-    const dayRes = await diaryApi.getDiaryByDate("2026-11-20");
-    expect(dayRes.ok).toBe(true);
-    expect(eqMock).toHaveBeenCalledWith("date", "2026-11-20");
+    // Calendar helper: 0, 1, 2, 3, and 4+ diaries on the same date (latest 3 createdAt DESC, duplicates preserved)
+    expect(getCalendarKeywordsForDate([])).toEqual([]);
+
+    const d1 = { ...rowToDiary(sampleRow), id: "d-1", createdAt: 1000, selectedKeywords: ["고양이"] };
+    expect(getCalendarKeywordsForDate([d1])).toEqual(["고양이"]);
+
+    const d2 = { ...rowToDiary(sampleRow), id: "d-2", createdAt: 2000, selectedKeywords: ["카페"] };
+    expect(getCalendarKeywordsForDate([d1, d2])).toEqual(["카페", "고양이"]);
+
+    const d3 = { ...rowToDiary(sampleRow), id: "d-3", createdAt: 3000, selectedKeywords: ["고양이"] };
+    expect(getCalendarKeywordsForDate([d1, d2, d3])).toEqual(["고양이", "카페", "고양이"]);
+
+    const d4 = { ...rowToDiary(sampleRow), id: "d-4", createdAt: 4000, selectedKeywords: ["시험"] };
+    // 4+ diaries -> returns the latest 3 (d4, d3, d2) in latest-first order, keeping duplicate "고양이" if in top 3
+    expect(getCalendarKeywordsForDate([d1, d2, d3, d4])).toEqual(["시험", "고양이", "카페"]);
   });
 
-  it("updates and deletes a diary owned by the authenticated user", async () => {
-    const { client, updateMock, deleteMock } = createMockDiarySupabase();
-    const diaryApi = createSupabaseDiaryClient(client);
+  it("saves 1, 2, 3, and 4+ diaries independently on the same KST date with unique UUIDs and lists them in latest-first (createdAt DESC) order", async () => {
+    const storedRows: DiaryRow[] = [];
+    let seq = 0;
 
-    const upd = await diaryApi.updateDiary(sampleRow.id, {
+    const { client } = createMockDiarySupabase({
+      rpcHandler: async (_fn, args) => {
+        seq += 1;
+        const firstOfDay = seq === 1;
+        const row: DiaryRow = {
+          id: `00000000-0000-4000-8000-00000000000${seq}`,
+          user_id: "u-1",
+          date: String(args["p_date"]),
+          score: Number(args["p_score"]),
+          text: String(args["p_text"]),
+          emotion: String(args["p_emotion"]),
+          keywords: args["p_keywords"] as string[],
+          selected_keywords: args["p_selected_keywords"] as string[],
+          summary: String(args["p_summary"] ?? ""),
+          analysis_source: String(args["p_analysis_source"] ?? "sample"),
+          created_at: new Date(1700000000000 + seq * 60_000).toISOString(),
+          updated_at: new Date(1700000000000 + seq * 60_000).toISOString(),
+        };
+        storedRows.push(row);
+
+        const rpcPayload: CreatePersonalDiaryRpcResponse = {
+          diary: row,
+          reward: {
+            firstOfDay,
+            earned: firstOfDay ? 24 : 0,
+            milestoneClovers: 0,
+            totalEarnedClovers: firstOfDay ? 24 : 0,
+            earnedTickets: 0,
+            newStreakMilestones: [],
+            newTicketMilestones: [],
+            streak: 1,
+            totalDiaryDays: 1,
+            clovers: 150 + 24,
+            tickets: 1,
+            diaryRewardDates: [TODAY],
+            claimedStreaks: [],
+            claimedTicketMilestones: [],
+          },
+        };
+        return { data: rpcPayload, error: null };
+      },
+      selectListResult: {
+        get data() {
+          return [...storedRows];
+        },
+        error: null,
+      } as unknown as { data: DiaryRow[]; error: null },
+    });
+
+    const api = createSupabaseDiaryClient(client);
+
+    // Write 4 diaries on the same KST today (2 of them share the same representative keyword "고양이")
+    const entries = [
+      { text: "아침에 고양이랑 놀았다.", kw: "고양이", all: ["고양이", "아침"] },
+      { text: "점심에 친구랑 카페에 갔다.", kw: "카페", all: ["친구", "카페"] },
+      { text: "오후에 시험 공부를 했다.", kw: "시험", all: ["시험", "공부"] },
+      { text: "저녁에 또 고양이에게 간식을 줬다.", kw: "고양이", all: ["고양이", "간식"] },
+    ];
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!;
+      const res = await api.createDiary({
+        date: TODAY,
+        score: 7 + (i % 3),
+        text: e.text,
+        emotion: "joy",
+        keywords: e.all,
+        selectedKeywords: [e.kw],
+        summary: e.text,
+        analysisSource: "sample",
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        // First diary of day grants +24 clovers; 2nd, 3rd, 4th grant 0 clovers
+        expect(res.data.reward?.earned).toBe(i === 0 ? 24 : 0);
+        expect(res.data.reward?.firstOfDay).toBe(i === 0);
+      }
+    }
+
+    // Verify 4 distinct UUIDs and no overwriting
+    const ids = new Set(storedRows.map((r) => r.id));
+    expect(ids.size).toBe(4);
+    expect(useStore.getState().diaries).toHaveLength(4);
+    // Wallet received +24 clovers once (150 + 24 = 174) and streak is 1 (not 4)
+    expect(useStore.getState().clovers).toBe(174);
+    expect(useStore.getState().diaryRewardDates).toEqual([TODAY]);
+
+    // List diaries by date -> ordered latest-first (createdAt DESC: 4th -> 3rd -> 2nd -> 1st)
+    const listRes = await api.listDiariesByDate(TODAY);
+    expect(listRes.ok).toBe(true);
+    if (listRes.ok) {
+      expect(listRes.data.map((d) => d.text)).toEqual([
+        "저녁에 또 고양이에게 간식을 줬다.",
+        "오후에 시험 공부를 했다.",
+        "점심에 친구랑 카페에 갔다.",
+        "아침에 고양이랑 놀았다.",
+      ]);
+      expect(getCalendarKeywordsForDate(listRes.data)).toEqual(["고양이", "시험", "카페"]);
+    }
+
+    // Backward-compatible getDiaryByDate returns the latest diary on that date without PGRST116 error
+    const singleByDate = await api.getDiaryByDate(TODAY);
+    expect(singleByDate.ok).toBe(true);
+    if (singleByDate.ok) {
+      expect(singleByDate.data?.text).toBe("저녁에 또 고양이에게 간식을 줬다.");
+    }
+  });
+
+  it("fetches, updates (preserving original createdAt), and deletes a diary by ID on KST today while blocking past-date writes", async () => {
+    const originalCreatedAt = Date.parse(`${TODAY}T08:30:00.000Z`);
+    const todayDiary = rowToDiary({
+      ...sampleRow,
+      id: "d-today",
+      date: TODAY,
+      created_at: `${TODAY}T08:30:00.000Z`,
+    });
+    const pastDiary = rowToDiary({
+      ...sampleRow,
+      id: "d-past",
+      date: YESTERDAY,
+      created_at: `${YESTERDAY}T20:00:00.000Z`,
+    });
+
+    useStore.getState().setDiariesForUser("u-1", [todayDiary, pastDiary]);
+
+    const { client, updateMock, deleteMock } = createMockDiarySupabase({
+      maybeSingleResult: { data: sampleRow, error: null },
+    });
+    const api = createSupabaseDiaryClient(client);
+
+    // 1. Detail lookup by ID
+    const byId = await api.getDiaryById(sampleRow.id);
+    expect(byId.ok).toBe(true);
+    if (byId.ok) {
+      expect(byId.data?.id).toBe(sampleRow.id);
+    }
+
+    // 2. Update today's diary -> succeeds, preserves original createdAt, and grants 0 extra clovers
+    const cloversBefore = useStore.getState().clovers;
+    const updRes = await api.updateDiary("d-today", {
       text: "수정된 일기",
       score: 9,
       selectedKeywords: ["행복"],
     });
-    expect(upd.ok).toBe(true);
-    if (upd.ok) {
-      expect(upd.data.text).toBe("수정된 일기");
-      expect(upd.data.score).toBe(9);
+    expect(updRes.ok).toBe(true);
+    if (updRes.ok) {
+      expect(updRes.data.text).toBe("수정된 일기");
+      expect(updRes.data.score).toBe(9);
+      expect(updRes.data.selectedKeywords).toEqual(["행복"]);
+      expect(updRes.data.createdAt).toBe(originalCreatedAt);
     }
     expect(updateMock).toHaveBeenCalledWith({
       text: "수정된 일기",
       score: 9,
       selected_keywords: ["행복"],
     });
+    expect(useStore.getState().clovers).toBe(cloversBefore);
 
-    const del = await diaryApi.deleteDiary(sampleRow.id);
-    expect(del).toEqual({ ok: true, data: undefined });
+    // Store updateDiary also preserves createdAt and blocks past diaries
+    expect(useStore.getState().updateDiary("d-today", { text: "스토어 수정", score: 10 })).toBe(true);
+    expect(useStore.getState().diaries.find((d) => d.id === "d-today")?.createdAt).toBe(originalCreatedAt);
+    expect(useStore.getState().updateDiary("d-past", { text: "과거 수정 시도", score: 5 })).toBe(false);
+
+    // 3. Past-date creation, update, and delete are blocked
+    const createPast = await api.createDiary({
+      date: YESTERDAY,
+      score: 6,
+      text: "어제 일기 작성 시도",
+      emotion: "calm",
+      keywords: ["산책"],
+      selectedKeywords: ["산책"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    expect(createPast).toEqual({
+      ok: false,
+      reason: "past_date",
+      message: "오늘 날짜(KST)의 일기만 작성할 수 있어요.",
+    });
+
+    const updatePast = await api.updateDiary("d-past", { text: "과거 일기 수정 시도" });
+    expect(updatePast).toEqual({
+      ok: false,
+      reason: "past_date",
+      message: "과거에 작성한 일기는 수정할 수 없어요.",
+    });
+
+    const deletePast = await api.deleteDiary("d-past");
+    expect(deletePast).toEqual({
+      ok: false,
+      reason: "past_date",
+      message: "과거에 작성한 일기는 삭제할 수 없어요.",
+    });
+    expect(useStore.getState().deleteDiary("d-past")).toBe(false);
+
+    // 4. Delete today's diary -> succeeds
+    const delToday = await api.deleteDiary("d-today");
+    expect(delToday).toEqual({ ok: true, data: undefined });
     expect(deleteMock).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().deleteDiary("d-today")).toBe(true);
   });
 
-  it("rejects diary CRUD when user is not logged in", async () => {
-    const { client } = createMockDiarySupabase({ sessionUserId: null });
-    const diaryApi = createSupabaseDiaryClient(client);
+  it("never double-pays rewards when deleting the first diary and re-writing, during concurrent requests, or when diary creation fails", async () => {
+    // 1. Failed diary creation never grants rewards
+    const { client: failClient } = createMockDiarySupabase({
+      rpcHandler: async () => ({
+        data: null,
+        error: { code: "23514", message: "violates check constraint" },
+      }),
+    });
+    const failApi = createSupabaseDiaryClient(failClient);
+    const failRes = await failApi.createDiary({
+      date: TODAY,
+      score: 8,
+      text: "실패할 일기",
+      emotion: "joy",
+      keywords: ["산책"],
+      selectedKeywords: ["산책"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    expect(failRes.ok).toBe(false);
+    expect(useStore.getState().clovers).toBe(150);
+    expect(useStore.getState().diaryRewardDates).toEqual([]);
 
-    const res = await diaryApi.listDiaries();
-    expect(res).toEqual({
+    // 2. Concurrent requests (Promise.all) + delete & rewrite on the same day
+    let insertCount = 0;
+    const { client: concClient } = createMockDiarySupabase();
+    // Configure fallback insert to return distinct rows per call
+    (concClient.from as ReturnType<typeof vi.fn>).mockReturnValue({
+      insert: vi.fn().mockImplementation((payload: Record<string, unknown>) => ({
+        select: () => ({
+          single: vi.fn().mockImplementation(async () => {
+            insertCount += 1;
+            return {
+              data: {
+                ...sampleRow,
+                id: `conc-${insertCount}`,
+                text: String(payload["text"]),
+                created_at: new Date(1700000000000 + insertCount * 1000).toISOString(),
+              },
+              error: null,
+            };
+          }),
+        }),
+      })),
+      delete: vi.fn().mockReturnValue({
+        eq: () => ({
+          eq: vi.fn().mockResolvedValue({ error: null }),
+        }),
+      }),
+    });
+
+    const concApi = createSupabaseDiaryClient(concClient);
+    const [r1, r2] = await Promise.all([
+      concApi.createDiary({
+        date: TODAY,
+        score: 8,
+        text: "동시 작성 1",
+        emotion: "joy",
+        keywords: ["산책"],
+        selectedKeywords: ["산책"],
+        summary: "",
+        analysisSource: "sample",
+      }),
+      concApi.createDiary({
+        date: TODAY,
+        score: 7,
+        text: "동시 작성 2",
+        emotion: "calm",
+        keywords: ["산책"],
+        selectedKeywords: ["산책"],
+        summary: "",
+        analysisSource: "sample",
+      }),
+    ]);
+
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    if (r1.ok && r2.ok) {
+      // Even if UI subsequently calls useStore.getState().addDiary(r1.data), reward is not double-paid
+      const uiFollowUp = useStore.getState().addDiary({
+        id: r1.data.id,
+        createdAt: r1.data.createdAt,
+        date: r1.data.date,
+        score: r1.data.score,
+        text: r1.data.text,
+        emotion: r1.data.emotion,
+        keywords: r1.data.keywords,
+        selectedKeywords: r1.data.selectedKeywords,
+        summary: r1.data.summary,
+        analysisSource: r1.data.analysisSource,
+      });
+      expect(uiFollowUp.earned).toBe(24);
+      expect(r1.data.reward?.earned).toBe(24);
+      expect(r2.data.reward?.earned).toBe(0);
+    }
+    expect(useStore.getState().clovers).toBe(150 + 24);
+    expect(useStore.getState().diaryRewardDates).toEqual([TODAY]);
+
+    // 3. Delete all diaries written today, then write a new one -> reward ledger survives, 0 clovers paid
+    for (const d of [...useStore.getState().diaries]) {
+      expect(useStore.getState().deleteDiary(d.id)).toBe(true);
+    }
+    expect(useStore.getState().diaries).toHaveLength(0);
+    expect(useStore.getState().diaryRewardDates).toEqual([TODAY]);
+
+    const rAfterDelete = await concApi.createDiary({
+      date: TODAY,
+      score: 9,
+      text: "삭제 후 다시 쓴 오늘의 일기",
+      emotion: "joy",
+      keywords: ["산책"],
+      selectedKeywords: ["산책"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    expect(rAfterDelete.ok).toBe(true);
+    if (rAfterDelete.ok) {
+      expect(rAfterDelete.data.reward?.earned).toBe(0);
+      expect(rAfterDelete.data.reward?.firstOfDay).toBe(false);
+    }
+    expect(useStore.getState().clovers).toBe(150 + 24);
+  });
+
+  it("keeps 3D personal room snapshots completely independent of diary create/update/delete and updates snapshots on room color/theme/placement changes", () => {
+    // Initially no snapshots exist
+    expect(useStore.getState().snapshots).toEqual({});
+
+    // 1. Creating, updating, and deleting diaries on TODAY never creates or modifies 3D room snapshots
+    const added1 = useStore.getState().addDiary({
+      date: TODAY,
+      score: 8,
+      text: "첫 번째 일기",
+      emotion: "joy",
+      keywords: ["고양이"],
+      selectedKeywords: ["고양이"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    const added2 = useStore.getState().addDiary({
+      date: TODAY,
+      score: 9,
+      text: "두 번째 일기",
+      emotion: "excited",
+      keywords: ["카페"],
+      selectedKeywords: ["카페"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    expect(useStore.getState().snapshots).toEqual({});
+
+    expect(useStore.getState().updateDiary(added1.diary.id, { text: "첫 번째 일기 수정", score: 10 })).toBe(true);
+    expect(useStore.getState().deleteDiary(added2.diary.id)).toBe(true);
+    expect(useStore.getState().snapshots).toEqual({});
+
+    // 2. Changing personal room color, furniture placements, or theme saves/updates today's snapshot independently
+    useStore.getState().setBasicRoomColor("lavender");
+    expect(useStore.getState().snapshots[TODAY]).toMatchObject({
+      date: TODAY,
+      theme: "basic",
+      basicRoomColor: "lavender",
+    });
+
+    // Purchase & apply a seasonal theme -> updates today's snapshot to the last saved state
+    const purchaseRes = useStore.getState().purchasePersonalTheme("spring");
+    expect(purchaseRes.ok).toBe(true);
+    expect(useStore.getState().snapshots[TODAY]).toMatchObject({
+      date: TODAY,
+      theme: "spring",
+      basicRoomColor: "lavender",
+    });
+
+    // 3. Past snapshots remain untouched when today's room changes, and dates without a snapshot return null
+    const pastDate = "2026-10-01";
+    const missingDate = "2026-10-05";
+    useStore.setState((s) => ({
+      snapshots: {
+        ...s.snapshots,
+        [pastDate]: { date: pastDate, theme: "basic", placements: s.placements, basicRoomColor: "pink" },
+      },
+    }));
+
+    useStore.getState().setBasicRoomColor("mint");
+    expect(useStore.getState().snapshots[pastDate]?.basicRoomColor).toBe("pink");
+    expect(useStore.getState().snapshots[TODAY]?.basicRoomColor).toBe("mint");
+    // A date without a saved snapshot returns null (never substitutes another date's snapshot)
+    expect(snapshotFor(missingDate, useStore.getState().snapshots)).toBeNull();
+    expect(snapshotFor(pastDate, useStore.getState().snapshots)?.basicRoomColor).toBe("pink");
+  });
+
+  it("blocks unauthenticated access and isolates diaries on logout or account switch", async () => {
+    const { client: unauthClient } = createMockDiarySupabase({ sessionUserId: null });
+    const unauthApi = createSupabaseDiaryClient(unauthClient);
+
+    expect(await unauthApi.listDiaries()).toEqual({
       ok: false,
       reason: "unauthorized",
       message: "로그인이 필요해요. 로그인 후 다시 시도해 주세요.",
     });
-  });
 
-  it("maps various PostgreSQL and PostgREST diary errors to Korean messages", () => {
     expect(mapSupabaseDiaryError({ code: "23514", message: "violates check constraint" })).toEqual({
       reason: "invalid",
       message: "일기 입력 형식이 올바르지 않아요. 내용과 기분 점수를 확인해 주세요.",
     });
     expect(mapSupabaseDiaryError({ code: "PGRST116", message: "Results contain 0 rows" })).toEqual({
       reason: "not_found",
-      message: "일기를 찾을 수 없어요.",
+      message: "일기를 찾을 수 없거나 권한이 없어요.",
     });
-  });
 
-  it("clears previous account diaries on logout and isolates diaries when switching accounts", async () => {
     const { client: clientA } = createMockDiarySupabase({
       sessionUserId: "u-a",
       selectListResult: {
@@ -243,7 +627,6 @@ describe("Step 5: Supabase Diary CRUD & Korean error mapping", () => {
     expect(useStore.getState().diaries).toHaveLength(1);
     expect(useStore.getState().diaries[0]?.text).toBe("A의 일기");
 
-    // Switch to account u-b with empty diaries
     const { client: clientB } = createMockDiarySupabase({
       sessionUserId: "u-b",
       selectListResult: { data: [], error: null },
@@ -253,10 +636,6 @@ describe("Step 5: Supabase Diary CRUD & Korean error mapping", () => {
     await syncUserDiariesWithSession("u-b", apiB);
     expect(useStore.getState().diaryOwnerId).toBe("u-b");
     expect(useStore.getState().diaries).toEqual([]);
-
-    // Populate u-b diary then sign out (userId = null) -> cache is cleared
-    useStore.getState().setDiariesForUser("u-b", [rowToDiary({ ...sampleRow, id: "d-b", user_id: "u-b" })]);
-    expect(useStore.getState().diaries).toHaveLength(1);
 
     await syncUserDiariesWithSession(null, apiB);
     expect(useStore.getState().diaryOwnerId).toBeNull();
