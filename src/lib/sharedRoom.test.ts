@@ -42,14 +42,14 @@ describe("shared room expansion (2-A)", () => {
     expect(levelOf(defaultSharedState())).toBe(1);
     expect(boundsForLevel(1)).toEqual({ minX: -3, maxX: 3, minZ: -3, maxZ: 3 });
   });
-  it("needs 3 / 5 members, host only, one step at a time", () => {
+  it("needs 3 / 4 members, host only, one step at a time", () => {
     const st = defaultSharedState();
     expect(canExpand(mk(2), st, "h").ok).toBe(false);
     expect(canExpand(mk(3), st, "h")).toEqual({ ok: true, next: 2 });
-    expect(canExpand(mk(5), st, "m1").ok).toBe(false);
-    expect(canExpand(mk(5), st, "h")).toEqual({ ok: true, next: 2 });
-    expect(canExpand(mk(4), { ...st, level: 2 }, "h").ok).toBe(false);
-    expect(canExpand(mk(5), { ...st, level: 2 }, "h")).toEqual({ ok: true, next: 3 });
+    expect(canExpand(mk(4), st, "m1").ok).toBe(false);
+    expect(canExpand(mk(4), st, "h")).toEqual({ ok: true, next: 2 });
+    expect(canExpand(mk(3), { ...st, level: 2 }, "h").ok).toBe(false);
+    expect(canExpand(mk(4), { ...st, level: 2 }, "h")).toEqual({ ok: true, next: 3 });
     expect(canExpand(mk(9), { ...st, level: 3 }, "h").ok).toBe(false);
   });
   it("area ratios ≈ 1.4x / 1.8x and per-level caps grow but stay limited", () => {

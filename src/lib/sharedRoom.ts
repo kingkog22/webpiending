@@ -121,7 +121,7 @@ export interface RoomLevelDef { level: RoomLevel; name: string; minMembers: numb
 export const ROOM_LEVELS: RoomLevelDef[] = [
   { level: 1, name: "아늑한 우리 방", minMembers: 1, side: 6 },
   { level: 2, name: "함께하는 방", minMembers: 3, side: 7.1 }, // 50.41 / 36 ≈ 1.40x
-  { level: 3, name: "우리의 아지트", minMembers: 5, side: 8.05 }, // 64.8 / 36 ≈ 1.80x
+  { level: 3, name: "우리의 아지트", minMembers: 4, side: 8.05 }, // 64.8 / 36 ≈ 1.80x
 ];
 export const levelOf = (st: SharedRoomState): RoomLevel => st.level ?? 1;
 export const levelDef = (l: RoomLevel) => ROOM_LEVELS[l - 1]!;
