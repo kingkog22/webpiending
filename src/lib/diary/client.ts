@@ -179,7 +179,11 @@ export function rowToDiary(row: DiaryRow): Diary {
     ? (row.emotion as EmotionId)
     : "calm";
   const analysisSource: AnalysisResult["source"] =
-    row.analysis_source === "ai" ? "ai" : "sample";
+    row.analysis_source === "gemini"
+      ? "gemini"
+      : row.analysis_source === "ai"
+        ? "ai"
+        : "sample";
 
   return {
     id: row.id,
@@ -483,6 +487,9 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         }
 
         const requestId = input.id?.trim() || generateRequestId();
+        // Map "gemini" to "ai" for DB column compatibility with diaries_analysis_source_check ('sample', 'ai')
+        const dbAnalysisSource =
+          input.analysisSource === "gemini" || input.analysisSource === "ai" ? "ai" : "sample";
         const { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
           p_date: input.date,
           p_score: input.score,
@@ -491,7 +498,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
           p_keywords: normalizedKeywords,
           p_selected_keywords: normalizedSelectedKeywords,
           p_summary: input.summary ?? "",
-          p_analysis_source: input.analysisSource,
+          p_analysis_source: dbAnalysisSource,
           p_id: requestId,
         });
 

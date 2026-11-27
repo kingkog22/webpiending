@@ -1,12 +1,18 @@
-// AI analysis module. Swap `activeAnalyzer` for a real API-backed analyzer later.
+// AI analysis module. Calls Supabase Edge Function `analyze-diary` (Gemini 2.5 Flash)
+// and automatically falls back to `sampleAnalyzer` if offline, unconfigured, or if the API fails.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/lib/database.types";
+import { supabase } from "@/lib/supabase";
+
 export type EmotionId = "joy" | "calm" | "excited" | "sad" | "angry" | "tired";
+export type AnalysisSource = "sample" | "ai" | "gemini";
 
 export interface AnalysisResult {
   emotion: EmotionId;
   keywords: string[];
-  /** kept for compatibility with stored diaries; the sample analyzer leaves it empty */
+  /** 1-line summary from Gemini; the sample analyzer leaves it empty */
   summary: string;
-  source: "sample" | "ai";
+  source: AnalysisSource;
 }
 
 export interface DiaryAnalyzer {
@@ -14,6 +20,8 @@ export interface DiaryAnalyzer {
   isSample: boolean;
   analyze(text: string, score: number): Promise<AnalysisResult>;
 }
+
+const VALID_EMOTIONS = new Set<EmotionId>(["joy", "calm", "excited", "sad", "angry", "tired"]);
 
 /* ---------------- sample (rule-based) analyzer ----------------
  * Ranks candidate keywords by how central they are to the diary:
@@ -106,5 +114,78 @@ export const sampleAnalyzer: DiaryAnalyzer = {
   },
 };
 
-// Replace with a real analyzer (e.g. server function calling an AI API) when available.
-export const activeAnalyzer: DiaryAnalyzer = sampleAnalyzer;
+interface EdgeAnalyzeResponse {
+  emotion?: unknown;
+  keywords?: unknown;
+  summary?: unknown;
+  error?: unknown;
+}
+
+export function createGeminiAnalyzer(
+  client: SupabaseClient<Database> | null = supabase,
+  fallback: DiaryAnalyzer = sampleAnalyzer,
+): DiaryAnalyzer {
+  return {
+    name: "Gemini AI 분석기",
+    isSample: false,
+    async analyze(text, score) {
+      const trimmed = text.trim();
+      if (!client || !trimmed) {
+        return fallback.analyze(text, score);
+      }
+
+      try {
+        const { data, error } = await client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
+          body: { text: trimmed, score },
+        });
+
+        if (error || !data || data.error) {
+          return fallback.analyze(text, score);
+        }
+
+        const emotion: EmotionId =
+          typeof data.emotion === "string" && VALID_EMOTIONS.has(data.emotion as EmotionId)
+            ? (data.emotion as EmotionId)
+            : score >= 8
+              ? "joy"
+              : score >= 6
+                ? "calm"
+                : score >= 4
+                  ? "tired"
+                  : "sad";
+
+        const keywords: string[] = [];
+        if (Array.isArray(data.keywords)) {
+          for (const kw of data.keywords) {
+            if (typeof kw === "string") {
+              const cleaned = kw.trim();
+              if (cleaned && !keywords.includes(cleaned)) {
+                keywords.push(cleaned);
+              }
+            }
+            if (keywords.length >= 5) break;
+          }
+        }
+
+        if (keywords.length === 0) {
+          return fallback.analyze(text, score);
+        }
+
+        const summary = typeof data.summary === "string" ? data.summary.trim() : "";
+
+        return {
+          emotion,
+          keywords,
+          summary,
+          source: "gemini",
+        };
+      } catch {
+        return fallback.analyze(text, score);
+      }
+    },
+  };
+}
+
+export const geminiAnalyzer: DiaryAnalyzer = createGeminiAnalyzer(supabase, sampleAnalyzer);
+
+export const activeAnalyzer: DiaryAnalyzer = geminiAnalyzer;
