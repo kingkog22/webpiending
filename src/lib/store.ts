@@ -547,7 +547,7 @@ export const useStore = create<State>()(
         const paid = s.diaryRewardDates ?? [];
         const eligPrev = eligibleDiaries(s.diaries, s.rewardEpochAt);
         const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
-        const diaries = [...s.diaries, diary];
+        const diaries = [...s.diaries, diary].sort((a, b) => b.createdAt - a.createdAt);
         const eligNext = eligibleDiaries(diaries, s.rewardEpochAt);
         const streak = computeStreak(eligNext, input.date);
         const earned = firstToday ? diaryCloversForStreak(streak) : ECONOMY.extraDiary;
@@ -600,9 +600,11 @@ export const useStore = create<State>()(
       applyServerDiaryCreation: (diary, serverReward) => {
         const s = get();
         const exists = s.diaries.some((d) => d.id === diary.id);
-        const diaries = exists
-          ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
-          : [...s.diaries, diary];
+        const diaries = (
+          exists
+            ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
+            : [...s.diaries, diary]
+        ).sort((a, b) => b.createdAt - a.createdAt);
 
         const milestoneDays = Array.isArray(serverReward.newStreakMilestones)
           ? serverReward.newStreakMilestones
@@ -660,12 +662,19 @@ export const useStore = create<State>()(
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
         if (!d || d.date !== dateKey()) return;
-        if (!Array.isArray(kws) || kws.length !== 1 || typeof kws[0] !== "string" || !kws[0].trim()) return;
-        const picked = kws[0].trim();
-        if (!Array.isArray(d.keywords) || d.keywords.length === 0 || !d.keywords.includes(picked)) return;
+        if (!Array.isArray(kws) || kws.length < 1 || kws.length > 3) return;
+        if (!Array.isArray(d.keywords) || d.keywords.length === 0) return;
+        const normalized: string[] = [];
+        for (const raw of kws) {
+          if (typeof raw !== "string" || !raw.trim()) return;
+          const trimmed = raw.trim();
+          if (!d.keywords.includes(trimmed)) return;
+          if (!normalized.includes(trimmed)) normalized.push(trimmed);
+        }
+        if (normalized.length === 0) return;
         set({
           diaries: s.diaries.map((x) =>
-            x.id === id ? { ...x, selectedKeywords: [picked], createdAt: x.createdAt, updatedAt: Date.now() } : x,
+            x.id === id ? { ...x, selectedKeywords: normalized, createdAt: x.createdAt, updatedAt: Date.now() } : x,
           ),
         });
       },
@@ -677,7 +686,11 @@ export const useStore = create<State>()(
         set({ diaries: s.diaries.filter((x) => x.id !== id) });
         return true;
       },
-      setDiariesForUser: (userId, diaries) => set({ diaryOwnerId: userId, diaries }),
+      setDiariesForUser: (userId, diaries) =>
+        set({
+          diaryOwnerId: userId,
+          diaries: [...diaries].sort((a, b) => b.createdAt - a.createdAt),
+        }),
       clearUserDiaries: () => set({ diaryOwnerId: null, diaries: [] }),
       applyRemotePersonalRoom: (userId, remote) =>
         set((s) => ({

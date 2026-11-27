@@ -20,12 +20,10 @@ export const Route = createFileRoute("/calendar")({
   component: Calendar,
 });
 
-const MAX_TAGS = 2;
+const MAX_TAGS = 3;
 
 function dominant(ds: Diary[]): EmotionId {
-  const c: Record<string, number> = {};
-  ds.forEach((d) => (c[d.emotion] = (c[d.emotion] ?? 0) + 1));
-  return Object.entries(c).sort((a, b) => b[1] - a[1])[0]![0] as EmotionId;
+  return ds[0]?.emotion ?? "calm";
 }
 
 function Calendar() {
@@ -45,7 +43,7 @@ function Calendar() {
   const byDate = useMemo(() => {
     const m: Record<string, Diary[]> = {};
     diaries.forEach((d) => (m[d.date] ??= []).push(d));
-    Object.values(m).forEach((l) => l.sort((a, b) => a.createdAt - b.createdAt));
+    Object.values(m).forEach((l) => l.sort((a, b) => b.createdAt - a.createdAt));
     return m;
   }, [diaries]);
 
@@ -77,21 +75,54 @@ function Calendar() {
                 )}
               </div>
               <div className="flex flex-col gap-2 border-t border-border p-4 md:border-l md:border-t-0">
-                <div className="text-xs text-muted-foreground">드래그로 둘러보기 (보기 전용)</div>
-                {pickedDiaries.length === 0 && <p className="text-sm text-muted-foreground">이 날의 일기가 없어요.</p>}
-                {pickedDiaries.map((d) => (
-                  <Link key={d.id} to="/diary/$id" params={{ id: d.id }} className="flex items-center gap-2 rounded-2xl border-2 border-border bg-background p-2 text-sm hover:border-primary">
-                    <EmotionFace emotion={d.emotion} size={28} />
-                    <span className="chip shrink-0 px-2 py-0 text-xs">{d.score}점</span>
-                    <span className="truncate">{new Date(d.createdAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })} · {d.text}</span>
-                  </Link>
-                ))}
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>드래그로 둘러보기 (보기 전용)</span>
+                  {pickedDiaries.length > 0 && <span>총 {pickedDiaries.length}편 (최신순)</span>}
+                </div>
+                {pickedDiaries.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">이 날의 일기가 없어요.</p>
+                ) : (
+                  <div className="flex max-h-56 flex-col gap-2 overflow-y-auto pr-1">
+                    {pickedDiaries.map((d) => (
+                      <Link
+                        key={d.id}
+                        to="/diary/$id"
+                        params={{ id: d.id }}
+                        className="flex flex-col gap-1.5 rounded-2xl border-2 border-border bg-background p-2.5 text-sm transition hover:border-primary"
+                      >
+                        <div className="flex items-center gap-2">
+                          <EmotionFace emotion={d.emotion} size={26} />
+                          <span className="chip shrink-0 px-2 py-0 text-xs">{d.score}점</span>
+                          <span className="ml-auto text-xs text-muted-foreground">
+                            {new Date(d.createdAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}
+                          </span>
+                        </div>
+                        {d.selectedKeywords.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {d.selectedKeywords.slice(0, 3).map((k) => (
+                              <span key={k} className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+                                #{k}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <p className="truncate text-xs text-foreground/90">{d.text}</p>
+                      </Link>
+                    ))}
+                  </div>
+                )}
                 {picked === today ? (
-                  pickedDiaries.length === 0 ? (
-                    <Link to="/diary/mood" className="mt-auto rounded-2xl bg-primary py-3 text-center font-display text-lg text-primary-foreground shadow-pop transition hover:-translate-y-0.5">✏️ 오늘의 일기 쓰기</Link>
-                  ) : (
-                    <p className="mt-auto text-center text-xs text-muted-foreground">오늘의 일기를 작성했어요 (일기를 눌러 수정·삭제)</p>
-                  )
+                  <div className="mt-auto flex flex-col gap-1.5 pt-1">
+                    {pickedDiaries.length > 0 && (
+                      <p className="text-center text-xs text-muted-foreground">일기를 눌러 개별 수정·삭제할 수 있어요</p>
+                    )}
+                    <Link
+                      to="/diary/mood"
+                      className="rounded-2xl bg-primary py-3 text-center font-display text-lg text-primary-foreground shadow-pop transition hover:-translate-y-0.5"
+                    >
+                      ✏️ {pickedDiaries.length > 0 ? "오늘의 일기 추가 쓰기" : "오늘의 일기 쓰기"}
+                    </Link>
+                  </div>
                 ) : picked < today ? (
                   <p className="mt-auto text-center text-xs text-muted-foreground">지난 일기는 읽기만 할 수 있어요</p>
                 ) : (

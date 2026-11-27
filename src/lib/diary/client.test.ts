@@ -169,15 +169,32 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     expect(getRepresentativeKeyword(legacyEmpty)).toBeNull();
   });
 
-  it("validates representative keyword (including null/empty/whitespace edge cases and keywords-only update) and allows duplicate keywords across diaries", async () => {
+  it("validates selected keywords (1~3 keywords from AI-extracted keywords, including null/empty/whitespace edge cases) and allows duplicate keywords across diaries", async () => {
     expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이"])).toEqual({
       ok: true,
       keyword: "고양이",
+      keywords: ["고양이"],
+    });
+    // Allows multi-selecting 2 or 3 keywords from extracted keywords
+    expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이", "산책"])).toEqual({
+      ok: true,
+      keyword: "고양이",
+      keywords: ["고양이", "산책"],
+    });
+    expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이", "산책", "카페"])).toEqual({
+      ok: true,
+      keyword: "고양이",
+      keywords: ["고양이", "산책", "카페"],
     });
 
-    // Rejects 0 keywords, 2+ keywords, null/undefined, empty string, whitespace string, or unextracted keyword
+    // Rejects 0 keywords, 4+ keywords, null/undefined, empty string, whitespace string, or unextracted keyword
     expect(validateRepresentativeKeyword(["고양이", "산책"], []).ok).toBe(false);
-    expect(validateRepresentativeKeyword(["고양이", "산책"], ["고양이", "산책"]).ok).toBe(false);
+    expect(
+      validateRepresentativeKeyword(
+        ["고양이", "산책", "카페", "와플"],
+        ["고양이", "산책", "카페", "와플"],
+      ).ok,
+    ).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["시험"]).ok).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], [""]).ok).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["   "]).ok).toBe(false);
@@ -708,5 +725,72 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     await syncUserDiariesWithSession(null, apiB);
     expect(useStore.getState().diaryOwnerId).toBeNull();
     expect(useStore.getState().diaries).toEqual([]);
+  });
+
+  it("manages multiple same-date diaries in latest-first order, pays rewards once, and supports independent edit/delete", () => {
+    useStore.getState().resetPersonalStateForGuest();
+    const initialClovers = useStore.getState().clovers;
+
+    const first = useStore.getState().addDiary({
+      id: "d-morning",
+      createdAt: 1_700_000_001_000,
+      date: TODAY,
+      score: 7,
+      text: "아침 산책 일기",
+      emotion: "calm",
+      keywords: ["산책", "아침", "공원"],
+      selectedKeywords: ["산책"],
+      summary: "아침 산책",
+      analysisSource: "gemini",
+    });
+    expect(first.earned).toBe(24);
+    expect(useStore.getState().clovers).toBe(initialClovers + 24);
+
+    const second = useStore.getState().addDiary({
+      id: "d-lunch",
+      createdAt: 1_700_000_002_000,
+      date: TODAY,
+      score: 9,
+      text: "점심 맛집 일기",
+      emotion: "joy",
+      keywords: ["점심", "파스타", "친구"],
+      selectedKeywords: ["점심", "파스타"],
+      summary: "점심 파스타",
+      analysisSource: "gemini",
+    });
+    expect(second.earned).toBe(0);
+    expect(second.rewards).toEqual([]);
+    expect(useStore.getState().clovers).toBe(initialClovers + 24);
+
+    // Latest-first order (d-lunch before d-morning)
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-lunch", "d-morning"]);
+
+    // Independent edit & keyword update on d-morning
+    expect(useStore.getState().updateDiary("d-morning", { text: "아침 공원 산책 수정본", score: 8 })).toBe(true);
+    useStore.getState().updateDiaryKeywords("d-morning", ["산책", "공원"]);
+    const morningAfterEdit = useStore.getState().diaries.find((d) => d.id === "d-morning");
+    const lunchAfterEdit = useStore.getState().diaries.find((d) => d.id === "d-lunch");
+    expect(morningAfterEdit?.text).toBe("아침 공원 산책 수정본");
+    expect(morningAfterEdit?.selectedKeywords).toEqual(["산책", "공원"]);
+    expect(lunchAfterEdit?.text).toBe("점심 맛집 일기");
+
+    // Independent delete on d-morning preserves d-lunch and prevents double reward on a 3rd diary
+    expect(useStore.getState().deleteDiary("d-morning")).toBe(true);
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-lunch"]);
+
+    const third = useStore.getState().addDiary({
+      id: "d-evening",
+      createdAt: 1_700_000_003_000,
+      date: TODAY,
+      score: 8,
+      text: "저녁 독서 일기",
+      emotion: "calm",
+      keywords: ["독서", "저녁"],
+      selectedKeywords: ["독서"],
+      summary: "저녁 독서",
+      analysisSource: "gemini",
+    });
+    expect(third.earned).toBe(0);
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-evening", "d-lunch"]);
   });
 });

@@ -1,4 +1,4 @@
-import { createFileRoute, Link, Navigate, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn, EmotionFace, Modal, PinGate, TopBar } from "@/components/ui-kit";
 import { activeAnalyzer, type AnalysisResult } from "@/lib/ai/analyzer";
@@ -32,11 +32,12 @@ function NewDiary() {
   const diaries = useStore((s) => s.diaries);
   const addDiary = useStore((s) => s.addDiary);
   const date = dateKey(); // diaries can only be written for today (KST)
-  const existingToday = diaries.find((d) => d.date === date);
+  const todayCount = diaries.filter((d) => d.date === date).length;
 
   const [text, setText] = useState("");
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [keywordNotice, setKeywordNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -51,19 +52,36 @@ function NewDiary() {
 
   const analyze = async () => {
     setErrorMsg(null);
+    setKeywordNotice(null);
     setLoading(true);
     const r = await activeAnalyzer.analyze(text, score);
-    setAnalysis(r);
-    setSelected(r.keywords.slice(0, 2));
+    const candidateKeywords = r.keywords.slice(0, 3);
+    setAnalysis({ ...r, keywords: candidateKeywords });
+    setSelected(candidateKeywords.slice(0, 1));
     setLoading(false);
+  };
+
+  const toggleKeyword = (k: string) => {
+    const on = selected.includes(k);
+    if (on) {
+      if (selected.length <= 1) {
+        setKeywordNotice("최소 1개 이상의 키워드를 선택해야 해요.");
+        return;
+      }
+      setKeywordNotice(null);
+      setSelected(selected.filter((x) => x !== k));
+      return;
+    }
+    setKeywordNotice(null);
+    setSelected([...selected, k]);
   };
 
   const save = async () => {
     if (!analysis || saving) return;
     setErrorMsg(null);
 
-    if (existingToday) {
-      setErrorMsg("오늘의 일기는 이미 작성했어요. 하루에 한 편만 작성할 수 있어요.");
+    if (selected.length === 0) {
+      setErrorMsg("최소 1개 이상의 키워드를 선택해야 해요.");
       return;
     }
 
@@ -122,17 +140,10 @@ function NewDiary() {
         <div className="mb-5 flex justify-center gap-2 text-xs" aria-label="작성 단계"><span className="chip text-muted-foreground">① 기분 {score}점</span><span className={`chip ${!analysis ? "border-primary text-primary" : "text-muted-foreground"}`}>② 일기</span><span className={`chip ${analysis ? "border-primary text-primary" : "text-muted-foreground"}`}>③ 키워드</span></div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-display text-lg">📔 오늘 · {Number(date.slice(5, 7))}월 {Number(date.slice(8))}일</span>
-          <span className="text-sm text-muted-foreground">하루에 한 편, 오늘의 마음을 기록해요</span>
+          <span className="text-sm text-muted-foreground">
+            {todayCount > 0 ? `오늘 ${todayCount + 1}번째 일기를 기록해요` : "오늘의 마음을 자유롭게 기록해요"}
+          </span>
         </div>
-
-        {existingToday && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-butter/80 px-4 py-3 text-sm">
-            <span>오늘 작성한 일기가 이미 있어요. (하루 1편)</span>
-            <Link to="/diary/$id" params={{ id: existingToday.id }} className="font-display text-clover underline">
-              오늘 일기 보러 가기 →
-            </Link>
-          </div>
-        )}
 
         <textarea
           value={text}
@@ -161,28 +172,50 @@ function NewDiary() {
             </div>
             <h3 className="mt-5 text-lg">캘린더에 남길 키워드</h3>
             <div className="mt-3 flex flex-wrap gap-2">
-              {analysis.keywords.map((k) => {
+              {analysis.keywords.slice(0, 3).map((k) => {
                 const on = selected.includes(k);
                 return (
-                  <button key={k} onClick={() => setSelected(on ? selected.filter((x) => x !== k) : [...selected, k])} aria-pressed={on} className={`h-10 rounded-full border-2 px-4 text-base transition ${on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background hover:bg-muted"}`}>
-                    {on && "✓ "}#{k}
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => toggleKeyword(k)}
+                    aria-pressed={on}
+                    className={`h-10 rounded-full border-2 px-4 text-base transition ${
+                      on
+                        ? "border-primary bg-primary text-primary-foreground shadow-soft"
+                        : "border-border bg-secondary/80 text-secondary-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    {on ? `✓ #${k}` : `#${k}`}
                   </button>
                 );
               })}
             </div>
-            <Btn className="mt-6 h-12 w-full text-lg" disabled={saving} onClick={save}>
+            {keywordNotice && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status">
+                {keywordNotice}
+              </p>
+            )}
+            <Btn className="mt-6 h-12 w-full text-lg" disabled={saving || selected.length === 0} onClick={save}>
               {saving ? "저장 중…" : "💾 일기 저장하기"}
             </Btn>
           </div>
         )}
       </section>
 
-      <Modal open={!!result} onClose={() => result && nav({ to: "/diary/$id", params: { id: result.diary.id } })}>
+      <Modal open={!!result} onClose={() => result && nav({ to: "/calendar" })}>
         {result && (
           <div className="text-center">
-            <div className="text-5xl animate-wiggle">{result.rewards.length || result.ticketRewards?.length ? "🎁" : "🍀"}</div>
+            <div className="text-5xl animate-wiggle">{result.rewards.length || result.ticketRewards?.length ? "🎁" : result.earned > 0 ? "🍀" : "📔"}</div>
             <h2 className="mt-2 font-display text-2xl">일기를 저장했어요!</h2>
-            <p className="mt-3"><span className="chip text-primary">🍀 클로버 +{result.earned}</span></p>
+            {result.earned > 0 ? (
+              <p className="mt-3"><span className="chip text-primary">🍀 클로버 +{result.earned}</span></p>
+            ) : (
+              <p className="mt-3 text-sm text-muted-foreground">
+                오늘의 추가 일기가 기록되었어요.<br />
+                (일기 작성 보상은 하루 첫 번째 일기에만 지급돼요)
+              </p>
+            )}
             {result.rewards.map((r) => (
               <div key={r.days} className="mt-4 rounded-2xl border-2 border-border bg-accent/40 p-4">
                 <div className="font-display">🔥 {r.days}일 연속 작성 마일스톤 보상!</div>
@@ -196,7 +229,7 @@ function NewDiary() {
               </div>
             ))}
             <div className="mt-6 flex gap-2">
-              <Btn variant="soft" className="flex-1" onClick={() => nav({ to: "/personal-room" })}>방 꾸미러 가기</Btn>
+              <Btn variant="soft" className="flex-1" onClick={() => nav({ to: "/calendar" })}>📅 캘린더로 가기</Btn>
               <Btn className="flex-1" onClick={() => nav({ to: "/diary/$id", params: { id: result.diary.id } })}>일기 보기</Btn>
             </div>
           </div>

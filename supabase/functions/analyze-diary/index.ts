@@ -1,6 +1,6 @@
 // Supabase Edge Function: analyze-diary
 // Calls Google Gemini 2.5 Flash REST API using GEMINI_API_KEY stored in Supabase Secrets
-// to extract emotion, up to 5 core topic/event keywords, and a 1-line Korean summary.
+// to extract emotion, 1 to 3 core topic/event keywords, and a 1-line Korean summary.
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -90,7 +90,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     "",
     "규칙:",
     '1. "emotion": 반드시 "joy", "calm", "excited", "sad", "angry", "tired" 중 가장 어울리는 1개만 선택하세요.',
-    '2. "keywords": 일기 본문에 등장하는 핵심 소재·명사·사건·활동(예: 고양이, 산책, 시험, 카페, 친구, 와플 등)을 중요도 순으로 1개 이상 최대 5개까지 한국어 단어나 짧은 구절 배열로 추출하세요. 단순 감정 단어만 나열하지 말고 일기의 구체적인 소재를 우선 추출하세요.',
+    '2. "keywords": 일기 본문에 등장하는 핵심 소재·명사·사건·활동(예: 고양이, 산책, 시험, 카페, 친구, 와플 등)을 중요도 순으로 최소 1개 ~ 최대 3개까지 한국어 단어나 짧은 구절 배열로 추출하세요. 단순 감정 단어만 나열하지 말고 일기의 구체적인 소재를 우선 추출하세요.',
     '3. "summary": 일기 내용을 따뜻하고 자연스러운 한국어 한 줄(60자 이내)로 요약하세요.',
   ].join("\n");
 
@@ -172,7 +172,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             dedupedKeywords.push(cleaned);
           }
         }
-        if (dedupedKeywords.length >= 5) break;
+        if (dedupedKeywords.length >= 3) break;
       }
     }
 

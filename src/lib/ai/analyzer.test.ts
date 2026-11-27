@@ -9,11 +9,11 @@ describe("Gemini AI Diary Analyzer (Supabase Edge Function analyze-diary + sampl
     expect(geminiAnalyzer.isSample).toBe(false);
   });
 
-  it("invokes analyze-diary Edge Function and returns source: 'gemini' with extracted emotion, keywords, and summary", async () => {
+  it("invokes analyze-diary Edge Function and returns source: 'gemini' with extracted emotion, up to 3 keywords, and summary", async () => {
     const invokeMock = vi.fn().mockResolvedValue({
       data: {
         emotion: "joy",
-        keywords: ["고양이", "산책", "카페", "와플", "친구", "초과키워드"],
+        keywords: ["고양이", "산책", "카페", "와플", "친구"],
         summary: "친구와 카페에서 와플을 먹고 고양이와 산책하며 행복했던 하루",
       },
       error: null,
@@ -35,10 +35,18 @@ describe("Gemini AI Diary Analyzer (Supabase Edge Function analyze-diary + sampl
     });
     expect(res).toEqual({
       emotion: "joy",
-      keywords: ["고양이", "산책", "카페", "와플", "친구"], // capped at 5
+      keywords: ["고양이", "산책", "카페"], // capped at 3 (1~3 range)
       summary: "친구와 카페에서 와플을 먹고 고양이와 산책하며 행복했던 하루",
       source: "gemini",
     });
+
+    // Also verify sampleAnalyzer caps candidate keywords at 3
+    const sampleRes = await sampleAnalyzer.analyze(
+      "친구랑 카페에서 커피를 마시고 강아지랑 고양이랑 산책하고 영화를 봤다.",
+      9,
+    );
+    expect(sampleRes.keywords.length).toBeGreaterThanOrEqual(1);
+    expect(sampleRes.keywords.length).toBeLessThanOrEqual(3);
   });
 
   it("automatically falls back to sampleAnalyzer when Edge Function returns an error, rate limit, or network failure", async () => {

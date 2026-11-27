@@ -116,27 +116,18 @@ export const pendingDiaryClient: DiaryClient = {
 const VALID_EMOTIONS = new Set<EmotionId>(["joy", "calm", "excited", "sad", "angry", "tired"]);
 
 /**
- * Validates that the user selected exactly 1 non-empty representative keyword and that it belongs
- * to a non-empty AI-extracted keywords list containing no null/empty entries.
+ * Validates that the user selected between 1 and 3 non-empty keywords and that every
+ * selected keyword belongs to the AI-extracted keywords list (containing no null/empty entries).
  */
 export function validateRepresentativeKeyword(
   keywords: readonly string[],
   selectedKeywords: readonly string[],
-): { ok: true; keyword: string } | { ok: false; reason: "invalid_keyword"; message: string } {
-  if (!Array.isArray(selectedKeywords) || selectedKeywords.length !== 1) {
+): { ok: true; keyword: string; keywords: string[] } | { ok: false; reason: "invalid_keyword"; message: string } {
+  if (!Array.isArray(selectedKeywords) || selectedKeywords.length < 1 || selectedKeywords.length > 3) {
     return {
       ok: false,
       reason: "invalid_keyword",
-      message: "대표 키워드는 1개만 선택해 주세요.",
-    };
-  }
-  const rawPicked = selectedKeywords[0];
-  const picked = typeof rawPicked === "string" ? rawPicked.trim() : "";
-  if (!picked) {
-    return {
-      ok: false,
-      reason: "invalid_keyword",
-      message: "대표 키워드를 선택해 주세요.",
+      message: "키워드는 최소 1개에서 최대 3개까지 선택해 주세요.",
     };
   }
   if (
@@ -151,14 +142,38 @@ export function validateRepresentativeKeyword(
     };
   }
   const normalizedKeywords = keywords.map((k) => k.trim());
-  if (!normalizedKeywords.includes(picked)) {
+  const normalizedSelected: string[] = [];
+
+  for (const rawPicked of selectedKeywords) {
+    const picked = typeof rawPicked === "string" ? rawPicked.trim() : "";
+    if (!picked) {
+      return {
+        ok: false,
+        reason: "invalid_keyword",
+        message: "올바른 키워드를 선택해 주세요.",
+      };
+    }
+    if (!normalizedKeywords.includes(picked)) {
+      return {
+        ok: false,
+        reason: "invalid_keyword",
+        message: "AI가 추출한 키워드 중에서 선택해 주세요.",
+      };
+    }
+    if (!normalizedSelected.includes(picked)) {
+      normalizedSelected.push(picked);
+    }
+  }
+
+  if (normalizedSelected.length === 0) {
     return {
       ok: false,
       reason: "invalid_keyword",
-      message: "AI가 추출한 키워드 중에서 대표 키워드를 1개 선택해 주세요.",
+      message: "최소 1개 이상의 키워드를 선택해야 해요.",
     };
   }
-  return { ok: true, keyword: picked };
+
+  return { ok: true, keyword: normalizedSelected[0]!, keywords: normalizedSelected };
 }
 
 function generateRequestId(): string {
@@ -470,8 +485,8 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         if (!kwCheck.ok) {
           return kwCheck;
         }
-        const normalizedKeywords = input.keywords.map((k) => k.trim());
-        const normalizedSelectedKeywords = [kwCheck.keyword];
+        const normalizedKeywords = input.keywords.map((k) => k.trim()).slice(0, 3);
+        const normalizedSelectedKeywords = kwCheck.keywords;
 
         const auth = await requireAuthenticatedUserId(client);
         if (!auth.ok) return auth;
@@ -490,7 +505,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         // Map "gemini" to "ai" for DB column compatibility with diaries_analysis_source_check ('sample', 'ai')
         const dbAnalysisSource =
           input.analysisSource === "gemini" || input.analysisSource === "ai" ? "ai" : "sample";
-        const { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
+        let { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
           p_date: input.date,
           p_score: input.score,
           p_text: trimmedText,
@@ -501,6 +516,29 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
           p_analysis_source: dbAnalysisSource,
           p_id: requestId,
         });
+
+        // Graceful compatibility if remote DB still has the older 1-keyword trigger/RPC before re-running SQL
+        if (
+          rpcError &&
+          normalizedSelectedKeywords.length > 1 &&
+          String((rpcError as ErrorLike).message ?? "")
+            .toLowerCase()
+            .includes("exactly one representative keyword")
+        ) {
+          const retry = await client.rpc("create_personal_diary", {
+            p_date: input.date,
+            p_score: input.score,
+            p_text: trimmedText,
+            p_emotion: input.emotion,
+            p_keywords: normalizedKeywords,
+            p_selected_keywords: [normalizedSelectedKeywords[0]!],
+            p_summary: input.summary ?? "",
+            p_analysis_source: dbAnalysisSource,
+            p_id: requestId,
+          });
+          rpcData = retry.data;
+          rpcError = retry.error;
+        }
 
         // Never fall back to direct table INSERT or client-side reward calculation on RPC failure
         if (rpcError) {
@@ -516,7 +554,14 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
           };
         }
 
-        const diary = rowToDiary(payload.diary);
+        const rawDiary = rowToDiary(payload.diary);
+        const diary: Diary = {
+          ...rawDiary,
+          selectedKeywords:
+            rawDiary.selectedKeywords.length >= normalizedSelectedKeywords.length
+              ? rawDiary.selectedKeywords
+              : normalizedSelectedKeywords,
+        };
         useStore.getState().applyServerDiaryCreation(diary, payload.reward);
         const rewardSummary = toRewardSummary(payload.reward);
         return {
@@ -561,9 +606,9 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         const kwCheck = validateRepresentativeKeyword(effectiveKeywords, effectiveSelected);
         if (!kwCheck.ok) return kwCheck;
         if (patch.keywords !== undefined) {
-          normalizedKeywords = patch.keywords.map((k) => k.trim());
+          normalizedKeywords = patch.keywords.map((k) => k.trim()).slice(0, 3);
         }
-        normalizedSelectedKeywords = [kwCheck.keyword];
+        normalizedSelectedKeywords = kwCheck.keywords;
       }
 
       const auth = await requireAuthenticatedUserId(client);

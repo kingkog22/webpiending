@@ -30,6 +30,7 @@ function DiaryDetail() {
   const [score, setScore] = useState(5);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [keywordNotice, setKeywordNotice] = useState<string | null>(null);
 
   if (!diary)
     return (
@@ -65,7 +66,17 @@ function DiaryDetail() {
     setEditing(false);
   };
 
-  const handleToggleKeyword = async (nextKeywords: string[]) => {
+  const handleToggleKeyword = async (k: string) => {
+    if (!isToday) return;
+    const on = diary.selectedKeywords.includes(k);
+    if (on && diary.selectedKeywords.length <= 1) {
+      setKeywordNotice("최소 1개 이상의 키워드를 선택해야 해요.");
+      return;
+    }
+    setKeywordNotice(null);
+    const nextKeywords = on
+      ? diary.selectedKeywords.filter((x) => x !== k)
+      : [...diary.selectedKeywords, k].slice(0, 3);
     toggle(diary.id, nextKeywords);
     if (diaryClient.connected) {
       const res = await diaryClient.updateDiary(diary.id, { selectedKeywords: nextKeywords });
@@ -129,27 +140,56 @@ function DiaryDetail() {
         )}
         <h3 className="mt-8 border-t border-border pt-6 text-lg">캘린더에 남길 키워드</h3>
         <div className="mt-3 flex flex-wrap gap-2">
-          {diary.keywords.map((k) => {
+          {diary.keywords.slice(0, 3).map((k) => {
             const on = diary.selectedKeywords.includes(k);
-            if (!isToday) return <span key={k} className={`rounded-full border-2 px-4 py-1.5 text-base ${on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground"}`}>#{k}</span>;
+            if (!isToday)
+              return (
+                <span
+                  key={k}
+                  className={`rounded-full border-2 px-4 py-1.5 text-base ${
+                    on
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-secondary/80 text-secondary-foreground"
+                  }`}
+                >
+                  {on ? `✓ #${k}` : `#${k}`}
+                </span>
+              );
             return (
-              <button key={k} onClick={() => handleToggleKeyword(on ? diary.selectedKeywords.filter((x) => x !== k) : [...diary.selectedKeywords, k])} aria-pressed={on} className={`h-10 rounded-full border-2 px-4 text-base transition ${on ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background hover:bg-muted"}`}>{on && "✓ "}#{k}</button>
+              <button
+                key={k}
+                type="button"
+                onClick={() => handleToggleKeyword(k)}
+                aria-pressed={on}
+                className={`h-10 rounded-full border-2 px-4 text-base transition ${
+                  on
+                    ? "border-primary bg-primary text-primary-foreground shadow-soft"
+                    : "border-border bg-secondary/80 text-secondary-foreground hover:bg-secondary"
+                }`}
+              >
+                {on ? `✓ #${k}` : `#${k}`}
+              </button>
             );
           })}
         </div>
+        {keywordNotice && (
+          <p className="mt-2 text-xs text-muted-foreground" role="status">
+            {keywordNotice}
+          </p>
+        )}
         <div className="mt-8 flex flex-wrap gap-3">
           <Link to="/calendar" className="grow rounded-2xl bg-primary px-5 py-3 text-center font-display text-primary-foreground shadow-pop transition hover:-translate-y-0.5">📅 캘린더로 돌아가기</Link>
           {isToday && !editing && (
-            <button onClick={() => { setDraft(diary.text); setScore(diary.score); setEditing(true); }} className="rounded-2xl border-2 border-border bg-background px-5 py-3 font-display hover:bg-muted">📝 일기 수정</button>
-          )}
-          {!editing && (
-            <button
-              disabled={busy}
-              onClick={handleDelete}
-              className="rounded-2xl border-2 border-border bg-background px-5 py-3 font-display text-destructive hover:bg-destructive/10 disabled:opacity-50"
-            >
-              🗑️ 일기 삭제
-            </button>
+            <>
+              <button onClick={() => { setDraft(diary.text); setScore(diary.score); setEditing(true); }} className="rounded-2xl border-2 border-border bg-background px-5 py-3 font-display hover:bg-muted">📝 일기 수정</button>
+              <button
+                disabled={busy}
+                onClick={handleDelete}
+                className="rounded-2xl border-2 border-border bg-background px-5 py-3 font-display text-destructive hover:bg-destructive/10 disabled:opacity-50"
+              >
+                🗑️ 일기 삭제
+              </button>
+            </>
           )}
         </div>
       </article>

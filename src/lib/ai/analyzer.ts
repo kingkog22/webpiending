@@ -104,13 +104,13 @@ export const sampleAnalyzer: DiaryAnalyzer = {
     // drop generic filler when there are enough meaningful keywords
     const meaningful = keywords.filter((k) => (scores.get(k) ?? 0) >= 200);
     if (meaningful.length >= 2) keywords = meaningful;
-    keywords = keywords.filter((k, i) => !keywords.some((o, j) => j < i && o.includes(k))).slice(0, 5);
+    keywords = keywords.filter((k, i) => !keywords.some((o, j) => j < i && o.includes(k))).slice(0, 3);
 
     let emotion: EmotionId = score >= 8 ? "joy" : score >= 6 ? "calm" : score >= 4 ? "tired" : "sad";
     const top = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
     if (top) emotion = top[0] as EmotionId;
     if (keywords.length === 0) keywords.push(score >= 6 ? "평범한 하루" : "생각 많은 날");
-    return { emotion, keywords, summary: "", source: "sample" };
+    return { emotion, keywords: keywords.slice(0, 3), summary: "", source: "sample" };
   },
 };
 
@@ -163,7 +163,7 @@ export function createGeminiAnalyzer(
                 keywords.push(cleaned);
               }
             }
-            if (keywords.length >= 5) break;
+            if (keywords.length >= 3) break;
           }
         }
 
