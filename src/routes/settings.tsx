@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
 import { useAuthSession } from "@/lib/auth/client";
 import { STREAK_REWARDS, furnitureById } from "@/lib/catalog";
+import { roomClient } from "@/lib/room/client";
 import { useStore, useStreak } from "@/lib/store";
 
 export const Route = createFileRoute("/settings")({
@@ -28,6 +29,28 @@ function Settings() {
   const [msg, setMsg] = useState<string | null>(null);
   const [authMsg, setAuthMsg] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponFeedback, setCouponFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const redeemLocalCoupon = useStore((s) => s.redeemCoupon);
+
+  const handleRedeemCoupon = async () => {
+    if (couponBusy) return;
+    setCouponFeedback(null);
+
+    if (roomClient.connected && user) {
+      setCouponBusy(true);
+      const res = await roomClient.redeemCoupon(couponInput);
+      setCouponBusy(false);
+      setCouponFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) setCouponInput("");
+      return;
+    }
+
+    const res = redeemLocalCoupon(couponInput);
+    setCouponFeedback({ ok: res.ok, text: res.message });
+    if (res.ok) setCouponInput("");
+  };
 
   const handleLogout = async () => {
     setAuthBusy(true);
@@ -86,6 +109,40 @@ function Settings() {
             {pin && <Btn variant="ghost" onClick={() => { setPin(null); setMsg("PIN을 해제했어요"); }}>해제</Btn>}
           </div>
           {msg && <p className="mt-2 text-sm text-clover">{msg}</p>}
+        </section>
+
+        <section className="rounded-3xl bg-card p-6 shadow-soft" aria-label="쿠폰 입력">
+          <h2 className="font-display text-xl">🎟️ 쿠폰 입력</h2>
+          <p className="mt-1 text-sm text-muted-foreground">이벤트 쿠폰 코드를 입력하면 클로버와 테마 선택권을 받을 수 있어요.</p>
+          <div className="mt-4 flex gap-2">
+            <input
+              value={couponInput}
+              onChange={(e) => {
+                setCouponInput(e.target.value);
+                if (couponFeedback) setCouponFeedback(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleRedeemCoupon();
+                }
+              }}
+              placeholder="쿠폰 코드를 입력하세요"
+              aria-label="쿠폰 코드"
+              className="min-w-0 flex-1 rounded-2xl bg-muted px-4 py-3 text-base outline-none"
+            />
+            <Btn disabled={couponBusy || !couponInput.trim()} onClick={handleRedeemCoupon}>
+              {couponBusy ? "확인 중…" : "등록"}
+            </Btn>
+          </div>
+          {couponFeedback && (
+            <p
+              className={`mt-2 text-sm ${couponFeedback.ok ? "text-clover" : "text-destructive"}`}
+              role="status"
+            >
+              {couponFeedback.text}
+            </p>
+          )}
         </section>
 
         <section className="rounded-3xl bg-card p-6 shadow-soft">

@@ -237,5 +237,109 @@ describe("Step 6: Supabase Personal Room · Theme · Furniture · Streak · Rewa
       expect(patch.claimed_ticket_milestones).toBeUndefined();
     }
   });
+
+  it("redeems 'webpiending' coupon (+10,000 clovers, +4 tickets), blocks duplicates, and rejects invalid/typo codes", async () => {
+    useStore.getState().resetDemo();
+    const initialClovers = useStore.getState().clovers;
+    const initialTickets = useStore.getState().tickets;
+
+    // 1. Invalid / typo coupon codes are rejected
+    const invalidRes = useStore.getState().redeemCoupon("webpiendng-typo");
+    expect(invalidRes).toEqual({
+      ok: false,
+      reason: "invalid_code",
+      message: "유효하지 않은 쿠폰 코드예요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers);
+    expect(useStore.getState().tickets).toBe(initialTickets);
+
+    // 2. Valid coupon (with surrounding whitespace & mixed case) grants +10,000 clovers and +4 tickets
+    const validRes = useStore.getState().redeemCoupon("  WebPiending  ");
+    expect(validRes).toEqual({
+      ok: true,
+      code: "webpiending",
+      addedClovers: 10000,
+      addedTickets: 4,
+      clovers: initialClovers + 10000,
+      tickets: initialTickets + 4,
+      redeemedCoupons: ["webpiending"],
+      message: "🎉 쿠폰이 적용되었어요! 클로버 10,000개와 테마 선택권 4개를 받았어요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers + 10000);
+    expect(useStore.getState().tickets).toBe(initialTickets + 4);
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // 3. Duplicate redemption is blocked locally
+    const dupLocalRes = useStore.getState().redeemCoupon("webpiending");
+    expect(dupLocalRes).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers + 10000);
+    expect(useStore.getState().tickets).toBe(initialTickets + 4);
+
+    // 4. Remote Supabase RPC coupon redemption & server duplicate prevention
+    useStore.getState().resetDemo();
+    const rpcMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          code: "webpiending",
+          addedClovers: 10000,
+          addedTickets: 4,
+          clovers: 10150,
+          tickets: 5,
+          redeemedCoupons: ["webpiending"],
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: "23505", message: "Coupon already redeemed." },
+      });
+
+    const { client: baseClient } = createMockRoomSupabase();
+    const rpcClient = {
+      ...baseClient,
+      rpc: rpcMock,
+    } as unknown as SupabaseClient<Database>;
+    const api = createSupabaseRoomClient(rpcClient);
+
+    // Typo rejected before RPC call
+    const remoteInvalid = await api.redeemCoupon("wrong-code");
+    expect(remoteInvalid).toEqual({
+      ok: false,
+      reason: "invalid_code",
+      message: "유효하지 않은 쿠폰 코드예요.",
+    });
+    expect(rpcMock).not.toHaveBeenCalled();
+
+    // Valid RPC redemption updates store clovers, tickets, and redeemedCoupons
+    const remoteSuccess = await api.redeemCoupon("  WEBPIENDING ");
+    expect(rpcMock).toHaveBeenCalledWith("redeem_coupon", { p_code: "webpiending" });
+    expect(remoteSuccess.ok).toBe(true);
+    expect(useStore.getState().clovers).toBe(10150);
+    expect(useStore.getState().tickets).toBe(5);
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // Second attempt is blocked by redeemedCoupons ledger
+    const remoteDup = await api.redeemCoupon("webpiending");
+    expect(remoteDup).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+
+    // Even if local ledger was cleared (e.g., new browser session before sync), server 23505 blocks duplicate
+    useStore.setState({ redeemedCoupons: [] });
+    const serverDup = await api.redeemCoupon("webpiending");
+    expect(serverDup).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+  });
 });
 

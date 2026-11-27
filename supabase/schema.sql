@@ -359,6 +359,7 @@ CREATE TABLE IF NOT EXISTS public.user_rooms (
   claimed_ticket_milestones integer[] NOT NULL DEFAULT '{}'::integer[],
   pending_streak_fashion integer[] NOT NULL DEFAULT '{}'::integer[],
   streak_ticket_paid integer[] NOT NULL DEFAULT '{}'::integer[],
+  redeemed_coupons text[] NOT NULL DEFAULT '{}'::text[],
   attendance jsonb NOT NULL DEFAULT '{}'::jsonb,
   limited_claims jsonb NOT NULL DEFAULT '{}'::jsonb,
   character_look jsonb NOT NULL DEFAULT '{
@@ -419,6 +420,15 @@ BEGIN
       SELECT unnest(coalesce(NEW.claimed_ticket_milestones, '{}'::integer[])) AS m
     ) AS merged_tickets
     WHERE m IS NOT NULL;
+
+    SELECT coalesce(array_agg(DISTINCT c ORDER BY c), '{}'::text[])
+    INTO NEW.redeemed_coupons
+    FROM (
+      SELECT unnest(coalesce(OLD.redeemed_coupons, '{}'::text[])) AS c
+      UNION
+      SELECT unnest(coalesce(NEW.redeemed_coupons, '{}'::text[])) AS c
+    ) AS merged_coupons
+    WHERE c IS NOT NULL AND char_length(btrim(c)) > 0;
 
     IF OLD.last_diary_date IS NOT NULL AND (
       NEW.last_diary_date IS NULL OR NEW.last_diary_date < OLD.last_diary_date
@@ -503,6 +513,72 @@ CREATE TRIGGER on_auth_user_created
 INSERT INTO public.user_rooms (user_id)
 SELECT id FROM auth.users
 ON CONFLICT (user_id) DO NOTHING;
+
+ALTER TABLE public.user_rooms
+  ADD COLUMN IF NOT EXISTS redeemed_coupons text[] NOT NULL DEFAULT '{}'::text[];
+
+-- 11-1b. Atomic Coupon Redemption RPC (SECURITY DEFINER)
+CREATE OR REPLACE FUNCTION public.redeem_coupon(p_code text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_uid uuid;
+  v_code text;
+  v_room public.user_rooms%ROWTYPE;
+BEGIN
+  v_uid := auth.uid();
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to redeem a coupon.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_code := lower(btrim(coalesce(p_code, '')));
+  IF v_code <> 'webpiending' THEN
+    RAISE EXCEPTION 'Invalid coupon code.'
+      USING ERRCODE = '22023';
+  END IF;
+
+  INSERT INTO public.user_rooms (user_id)
+  VALUES (v_uid)
+  ON CONFLICT (user_id) DO NOTHING;
+
+  SELECT *
+  INTO v_room
+  FROM public.user_rooms
+  WHERE user_id = v_uid
+  FOR UPDATE;
+
+  IF v_code = ANY(coalesce(v_room.redeemed_coupons, '{}'::text[])) THEN
+    RAISE EXCEPTION 'Coupon already redeemed.'
+      USING ERRCODE = '23505';
+  END IF;
+
+  UPDATE public.user_rooms
+  SET
+    clovers = clovers + 10000,
+    tickets = tickets + 4,
+    redeemed_coupons = array_append(coalesce(redeemed_coupons, '{}'::text[]), v_code),
+    updated_at = now()
+  WHERE user_id = v_uid
+  RETURNING * INTO v_room;
+
+  RETURN jsonb_build_object(
+    'code', v_code,
+    'addedClovers', 10000,
+    'addedTickets', 4,
+    'clovers', v_room.clovers,
+    'tickets', v_room.tickets,
+    'redeemedCoupons', to_jsonb(coalesce(v_room.redeemed_coupons, '{}'::text[]))
+  );
+END;
+$$;
+
+ALTER FUNCTION public.redeem_coupon(text) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.redeem_coupon(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.redeem_coupon(text) TO authenticated;
 
 -- 11-2. Atomic Personal Diary Creation & First-of-Day v9 Reward RPC (SECURITY DEFINER)
 -- Atomically validates KST today + representative keyword, locks the caller's user_rooms row
