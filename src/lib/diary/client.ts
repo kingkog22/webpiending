@@ -116,8 +116,8 @@ export const pendingDiaryClient: DiaryClient = {
 const VALID_EMOTIONS = new Set<EmotionId>(["joy", "calm", "excited", "sad", "angry", "tired"]);
 
 /**
- * Validates that the user selected exactly 1 representative keyword and that it belongs
- * to the AI-extracted keywords list for that diary.
+ * Validates that the user selected exactly 1 non-empty representative keyword and that it belongs
+ * to a non-empty AI-extracted keywords list containing no null/empty entries.
  */
 export function validateRepresentativeKeyword(
   keywords: readonly string[],
@@ -130,7 +130,8 @@ export function validateRepresentativeKeyword(
       message: "대표 키워드는 1개만 선택해 주세요.",
     };
   }
-  const picked = typeof selectedKeywords[0] === "string" ? selectedKeywords[0].trim() : "";
+  const rawPicked = selectedKeywords[0];
+  const picked = typeof rawPicked === "string" ? rawPicked.trim() : "";
   if (!picked) {
     return {
       ok: false,
@@ -138,7 +139,19 @@ export function validateRepresentativeKeyword(
       message: "대표 키워드를 선택해 주세요.",
     };
   }
-  if (!Array.isArray(keywords) || !keywords.includes(picked)) {
+  if (
+    !Array.isArray(keywords) ||
+    keywords.length === 0 ||
+    keywords.some((k) => typeof k !== "string" || !k.trim())
+  ) {
+    return {
+      ok: false,
+      reason: "invalid_keyword",
+      message: "AI가 추출한 키워드 목록이 올바르지 않아요.",
+    };
+  }
+  const normalizedKeywords = keywords.map((k) => k.trim());
+  if (!normalizedKeywords.includes(picked)) {
     return {
       ok: false,
       reason: "invalid_keyword",
@@ -146,6 +159,17 @@ export function validateRepresentativeKeyword(
     };
   }
   return { ok: true, keyword: picked };
+}
+
+function generateRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 export function rowToDiary(row: DiaryRow): Diary {
@@ -275,6 +299,18 @@ export function mapSupabaseDiaryError(err: unknown): {
     return {
       reason: "not_found",
       message: "일기를 찾을 수 없거나 권한이 없어요.",
+    };
+  }
+
+  if (
+    code === "pgrst202" ||
+    msg.includes("could not find the function") ||
+    msg.includes("create_personal_diary")
+  ) {
+    return {
+      reason: "error",
+      message:
+        "서버에서 일기 생성 함수를 찾을 수 없어요. Supabase SQL Editor에서 최신 마이그레이션 SQL을 실행해 주세요.",
     };
   }
 
@@ -430,131 +466,57 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         if (!kwCheck.ok) {
           return kwCheck;
         }
+        const normalizedKeywords = input.keywords.map((k) => k.trim());
         const normalizedSelectedKeywords = [kwCheck.keyword];
 
         const auth = await requireAuthenticatedUserId(client);
         if (!auth.ok) return auth;
 
-        // 1. Prefer atomic server RPC (create_personal_diary) with FOR UPDATE row locking on public.user_rooms
         const rpcFn = (client as { rpc?: SupabaseClient<Database>["rpc"] }).rpc;
-        if (typeof rpcFn === "function") {
-          const { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
-            p_date: input.date,
-            p_score: input.score,
-            p_text: trimmedText,
-            p_emotion: input.emotion,
-            p_keywords: input.keywords,
-            p_selected_keywords: normalizedSelectedKeywords,
-            p_summary: input.summary ?? "",
-            p_analysis_source: input.analysisSource,
-            ...(input.id ? { p_id: input.id } : {}),
-          });
-
-          if (!rpcError && rpcData) {
-            const payload = rpcData as CreatePersonalDiaryRpcResponse;
-            const diary = rowToDiary(payload.diary);
-            useStore.getState().applyServerDiaryCreation(diary, payload.reward);
-            const rewardSummary = toRewardSummary(payload.reward);
-            return {
-              ok: true,
-              data: {
-                ...diary,
-                reward: rewardSummary,
-              },
-            };
-          }
-
-          if (rpcError) {
-            const errCode = ((rpcError as ErrorLike).code ?? "").toLowerCase();
-            const errMsg = ((rpcError as ErrorLike).message ?? "").toLowerCase();
-            const isFunctionMissing =
-              errCode === "pgrst202" || errMsg.includes("could not find the function");
-            if (!isFunctionMissing) {
-              return { ok: false, ...mapSupabaseDiaryError(rpcError) };
-            }
-          }
+        if (typeof rpcFn !== "function") {
+          return {
+            ok: false,
+            reason: "error",
+            message:
+              "서버 일기 생성 함수(create_personal_diary)를 호출할 수 없어요. 서버 연결 설정을 확인해 주세요.",
+          };
         }
 
-        // 2. Fallback direct INSERT when RPC is not yet deployed or in lightweight unit-test mocks
-        const insertPayload = {
-          ...(input.id ? { id: input.id } : {}),
-          user_id: auth.data,
-          date: input.date,
-          score: input.score,
-          text: trimmedText,
-          emotion: input.emotion,
-          keywords: input.keywords,
-          selected_keywords: normalizedSelectedKeywords,
-          summary: input.summary ?? "",
-          analysis_source: input.analysisSource,
-        };
-
-        const { data, error } = await client
-          .from("diaries")
-          .insert(insertPayload)
-          .select("*")
-          .single();
-
-        if (error) {
-          return { ok: false, ...mapSupabaseDiaryError(error) };
-        }
-
-        const diary = rowToDiary(data);
-        const storeBefore = useStore.getState();
-        const paidBefore = storeBefore.diaryRewardDates ?? [];
-        const firstOfDay =
-          !paidBefore.includes(diary.date) &&
-          !storeBefore.diaries.some((d) => d.date === diary.date);
-
-        const localResult = useStore.getState().addDiary({
-          id: diary.id,
-          createdAt: diary.createdAt,
-          date: diary.date,
-          score: diary.score,
-          text: diary.text,
-          emotion: diary.emotion,
-          keywords: diary.keywords,
-          selectedKeywords: diary.selectedKeywords,
-          summary: diary.summary,
-          analysisSource: diary.analysisSource,
+        const requestId = input.id?.trim() || generateRequestId();
+        const { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
+          p_date: input.date,
+          p_score: input.score,
+          p_text: trimmedText,
+          p_emotion: input.emotion,
+          p_keywords: normalizedKeywords,
+          p_selected_keywords: normalizedSelectedKeywords,
+          p_summary: input.summary ?? "",
+          p_analysis_source: input.analysisSource,
+          p_id: requestId,
         });
 
-        const storeAfter = useStore.getState();
-        const milestoneClovers = localResult.rewards.reduce(
-          (acc, r) =>
-            acc +
-            r.rewards.reduce((sum, rw) => (rw.kind === "clover" ? sum + rw.amount : sum), 0),
-          0,
-        );
-        const earnedTickets = (localResult.ticketRewards ?? []).reduce(
-          (acc, m) => acc + m.tickets,
-          0,
-        );
-        const fallbackPayload: ServerPersonalDiaryRewardPayload = {
-          firstOfDay,
-          earned: localResult.earned,
-          milestoneClovers,
-          totalEarnedClovers: localResult.earned + milestoneClovers,
-          earnedTickets,
-          newStreakMilestones: localResult.rewards.map((r) => r.days),
-          newTicketMilestones: (localResult.ticketRewards ?? []).map((m) => m.count),
-          streak: localResult.streak ?? 1,
-          totalDiaryDays: localResult.totalDiaryDays ?? storeAfter.diaryRewardDates.length,
-          clovers: storeAfter.clovers,
-          tickets: storeAfter.tickets,
-          diaryRewardDates: storeAfter.diaryRewardDates,
-          claimedStreaks: storeAfter.claimedStreaks,
-          claimedTicketMilestones: storeAfter.claimedTicketMilestones,
-        };
+        // Never fall back to direct table INSERT or client-side reward calculation on RPC failure
+        if (rpcError) {
+          return { ok: false, ...mapSupabaseDiaryError(rpcError) };
+        }
 
-        // Mark as settled so a subsequent store.addDiary({ id: diary.id }) call from UI is idempotent
-        useStore.getState().applyServerDiaryCreation(diary, fallbackPayload);
+        const payload = rpcData as CreatePersonalDiaryRpcResponse | null;
+        if (!payload || !payload.diary || !payload.reward) {
+          return {
+            ok: false,
+            reason: "error",
+            message: "서버에서 일기 저장 및 보상 응답을 받지 못했어요. 잠시 후 다시 시도해 주세요.",
+          };
+        }
 
+        const diary = rowToDiary(payload.diary);
+        useStore.getState().applyServerDiaryCreation(diary, payload.reward);
+        const rewardSummary = toRewardSummary(payload.reward);
         return {
           ok: true,
           data: {
             ...diary,
-            reward: toRewardSummary(fallbackPayload),
+            reward: rewardSummary,
           },
         };
       });
@@ -584,27 +546,17 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         };
       }
 
+      let normalizedKeywords: string[] | undefined;
       let normalizedSelectedKeywords: string[] | undefined;
-      if (patch.selectedKeywords !== undefined) {
-        const candidateKeywords = patch.keywords ?? cached?.keywords;
-        if (candidateKeywords && candidateKeywords.length > 0) {
-          const kwCheck = validateRepresentativeKeyword(candidateKeywords, patch.selectedKeywords);
-          if (!kwCheck.ok) return kwCheck;
-          normalizedSelectedKeywords = [kwCheck.keyword];
-        } else {
-          if (
-            !Array.isArray(patch.selectedKeywords) ||
-            patch.selectedKeywords.length !== 1 ||
-            !patch.selectedKeywords[0]?.trim()
-          ) {
-            return {
-              ok: false,
-              reason: "invalid_keyword",
-              message: "대표 키워드는 1개만 선택해 주세요.",
-            };
-          }
-          normalizedSelectedKeywords = [patch.selectedKeywords[0]!.trim()];
+      if (patch.selectedKeywords !== undefined || patch.keywords !== undefined) {
+        const effectiveKeywords = patch.keywords ?? cached?.keywords ?? [];
+        const effectiveSelected = patch.selectedKeywords ?? cached?.selectedKeywords ?? [];
+        const kwCheck = validateRepresentativeKeyword(effectiveKeywords, effectiveSelected);
+        if (!kwCheck.ok) return kwCheck;
+        if (patch.keywords !== undefined) {
+          normalizedKeywords = patch.keywords.map((k) => k.trim());
         }
+        normalizedSelectedKeywords = [kwCheck.keyword];
       }
 
       const auth = await requireAuthenticatedUserId(client);
@@ -614,7 +566,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
       if (patch.text !== undefined) updatePayload.text = patch.text.trim();
       if (patch.score !== undefined) updatePayload.score = patch.score;
       if (patch.emotion !== undefined) updatePayload.emotion = patch.emotion;
-      if (patch.keywords !== undefined) updatePayload.keywords = patch.keywords;
+      if (normalizedKeywords !== undefined) updatePayload.keywords = normalizedKeywords;
       if (normalizedSelectedKeywords !== undefined) {
         updatePayload.selected_keywords = normalizedSelectedKeywords;
       }

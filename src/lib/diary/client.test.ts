@@ -169,18 +169,42 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     expect(getRepresentativeKeyword(legacyEmpty)).toBeNull();
   });
 
-  it("validates representative keyword (exactly 1 keyword from AI-extracted keywords) and allows duplicate keywords across diaries", () => {
+  it("validates representative keyword (including null/empty/whitespace edge cases and keywords-only update) and allows duplicate keywords across diaries", async () => {
     expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이"])).toEqual({
       ok: true,
       keyword: "고양이",
     });
 
-    // Rejects 0 keywords
+    // Rejects 0 keywords, 2+ keywords, null/undefined, empty string, whitespace string, or unextracted keyword
     expect(validateRepresentativeKeyword(["고양이", "산책"], []).ok).toBe(false);
-    // Rejects 2+ keywords on new writes
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["고양이", "산책"]).ok).toBe(false);
-    // Rejects keyword not in extracted keywords
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["시험"]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", "산책"], [""]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", "산책"], ["   "]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", "산책"], [null as unknown as string]).ok).toBe(false);
+    expect(validateRepresentativeKeyword([], ["고양이"]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", ""], ["고양이"]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", null as unknown as string], ["고양이"]).ok).toBe(false);
+
+    // Rejects updateDiary when AI keywords list is updated to exclude the existing representative keyword
+    const todayDiary = rowToDiary({
+      ...sampleRow,
+      id: "d-kw-check",
+      date: TODAY,
+      keywords: ["산책", "행복"],
+      selected_keywords: ["산책"],
+    });
+    useStore.getState().setDiariesForUser("u-1", [todayDiary]);
+    const { client, updateMock } = createMockDiarySupabase();
+    const api = createSupabaseDiaryClient(client);
+    const invalidKwUpdate = await api.updateDiary("d-kw-check", {
+      keywords: ["카페", "시험"], // existing selectedKeyword "산책" is not in the new keywords list
+    });
+    expect(invalidKwUpdate.ok).toBe(false);
+    if (!invalidKwUpdate.ok) {
+      expect(invalidKwUpdate.reason).toBe("invalid_keyword");
+    }
+    expect(updateMock).not.toHaveBeenCalled();
 
     // Calendar helper: 0, 1, 2, 3, and 4+ diaries on the same date (latest 3 createdAt DESC, duplicates preserved)
     expect(getCalendarKeywordsForDate([])).toEqual([]);
@@ -405,9 +429,37 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     expect(useStore.getState().deleteDiary("d-today")).toBe(true);
   });
 
-  it("never double-pays rewards when deleting the first diary and re-writing, during concurrent requests, or when diary creation fails", async () => {
-    // 1. Failed diary creation never grants rewards
-    const { client: failClient } = createMockDiarySupabase({
+  it("never bypasses RPC with direct INSERT or client-side reward payout on RPC failure, and never double-pays on concurrent or delete-rewrite requests", async () => {
+    // 1. RPC failure (including PGRST202 missing RPC or 23514 constraint error) NEVER falls back to direct table INSERT or local reward grant
+    const { client: missingRpcClient, insertMock: missingRpcInsertMock } = createMockDiarySupabase({
+      rpcHandler: async () => ({
+        data: null,
+        error: { code: "PGRST202", message: "Could not find the function public.create_personal_diary" },
+      }),
+    });
+    const missingRpcApi = createSupabaseDiaryClient(missingRpcClient);
+    const missingRpcRes = await missingRpcApi.createDiary({
+      date: TODAY,
+      score: 8,
+      text: "RPC 미적용 상태에서 작성 시도",
+      emotion: "joy",
+      keywords: ["산책"],
+      selectedKeywords: ["산책"],
+      summary: "",
+      analysisSource: "sample",
+    });
+    expect(missingRpcRes).toEqual({
+      ok: false,
+      reason: "error",
+      message:
+        "서버에서 일기 생성 함수를 찾을 수 없어요. Supabase SQL Editor에서 최신 마이그레이션 SQL을 실행해 주세요.",
+    });
+    expect(missingRpcInsertMock).not.toHaveBeenCalled();
+    expect(useStore.getState().diaries).toHaveLength(0);
+    expect(useStore.getState().clovers).toBe(150);
+    expect(useStore.getState().diaryRewardDates).toEqual([]);
+
+    const { client: failClient, insertMock: failInsertMock } = createMockDiarySupabase({
       rpcHandler: async () => ({
         data: null,
         error: { code: "23514", message: "violates check constraint" },
@@ -425,35 +477,50 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
       analysisSource: "sample",
     });
     expect(failRes.ok).toBe(false);
+    expect(failInsertMock).not.toHaveBeenCalled();
     expect(useStore.getState().clovers).toBe(150);
     expect(useStore.getState().diaryRewardDates).toEqual([]);
 
-    // 2. Concurrent requests (Promise.all) + delete & rewrite on the same day
-    let insertCount = 0;
-    const { client: concClient } = createMockDiarySupabase();
-    // Configure fallback insert to return distinct rows per call
-    (concClient.from as ReturnType<typeof vi.fn>).mockReturnValue({
-      insert: vi.fn().mockImplementation((payload: Record<string, unknown>) => ({
-        select: () => ({
-          single: vi.fn().mockImplementation(async () => {
-            insertCount += 1;
-            return {
-              data: {
-                ...sampleRow,
-                id: `conc-${insertCount}`,
-                text: String(payload["text"]),
-                created_at: new Date(1700000000000 + insertCount * 1000).toISOString(),
-              },
-              error: null,
-            };
-          }),
-        }),
-      })),
-      delete: vi.fn().mockReturnValue({
-        eq: () => ({
-          eq: vi.fn().mockResolvedValue({ error: null }),
-        }),
-      }),
+    // 2. Concurrent requests (Promise.all) + delete & rewrite on the same day via atomic RPC
+    let rpcCallCount = 0;
+    let serverClovers = 150;
+    const serverRewardDates: string[] = [];
+
+    const { client: concClient, insertMock: concInsertMock } = createMockDiarySupabase({
+      rpcHandler: async (_fn, args) => {
+        rpcCallCount += 1;
+        const firstOfDay = !serverRewardDates.includes(TODAY);
+        if (firstOfDay) {
+          serverRewardDates.push(TODAY);
+          serverClovers += 24;
+        }
+        const row: DiaryRow = {
+          ...sampleRow,
+          id: String(args["p_id"] || `conc-${rpcCallCount}`),
+          text: String(args["p_text"]),
+          created_at: new Date(1700000000000 + rpcCallCount * 1000).toISOString(),
+        };
+        const payload: CreatePersonalDiaryRpcResponse = {
+          diary: row,
+          reward: {
+            firstOfDay,
+            earned: firstOfDay ? 24 : 0,
+            milestoneClovers: 0,
+            totalEarnedClovers: firstOfDay ? 24 : 0,
+            earnedTickets: 0,
+            newStreakMilestones: [],
+            newTicketMilestones: [],
+            streak: 1,
+            totalDiaryDays: serverRewardDates.length,
+            clovers: serverClovers,
+            tickets: 1,
+            diaryRewardDates: [...serverRewardDates],
+            claimedStreaks: [],
+            claimedTicketMilestones: [],
+          },
+        };
+        return { data: payload, error: null };
+      },
     });
 
     const concApi = createSupabaseDiaryClient(concClient);
@@ -480,6 +547,7 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
       }),
     ]);
 
+    expect(concInsertMock).not.toHaveBeenCalled();
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
     if (r1.ok && r2.ok) {

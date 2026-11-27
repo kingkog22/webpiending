@@ -14,6 +14,7 @@ import {
   registerPersonalStateSync,
   useStore,
   type PersonalRoomRemoteState,
+  type PersonalSyncScope,
   type Placement,
   type RoomSnapshot,
 } from "@/lib/store";
@@ -178,6 +179,64 @@ export function extractUserRoomUpdatePayload(
   };
 }
 
+/**
+ * Extracts a minimal, scoped UserRoomUpdate payload so non-currency room edits
+ * (placements, room color, applying an owned theme, character look) never overwrite
+ * clovers, tickets, or server-managed diary reward ledgers with stale client values.
+ */
+export function extractScopedUserRoomUpdatePayload(
+  s: ReturnType<typeof useStore.getState>,
+  scope: PersonalSyncScope = "full",
+): UserRoomUpdate {
+  switch (scope) {
+    case "layout":
+      return {
+        theme: s.theme,
+        basic_room_color: s.basicRoomColor,
+        placements: s.placements,
+        snapshots: s.snapshots,
+      };
+    case "appearance":
+      return {
+        character_look: s.characterLooks?.[ME.id] ?? DEFAULT_LOOK,
+      };
+    case "furniture_purchase":
+      return {
+        clovers: s.clovers,
+        owned_furniture: s.owned,
+      };
+    case "theme_purchase":
+      return {
+        tickets: s.tickets,
+        owned_themes: s.ownedThemes,
+        theme: s.theme,
+        snapshots: s.snapshots,
+      };
+    case "attendance":
+      return {
+        attendance: s.attendance ?? {},
+        limited_claims: s.limitedClaims ?? {},
+        clovers: s.clovers,
+        tickets: s.tickets,
+        fashion_tickets: s.fashionTickets ?? 0,
+        owned_furniture: s.owned,
+        owned_fashion: s.ownedFashion ?? [],
+        initial_grant_claimed: s.initialGrantClaimed ?? true,
+      };
+    case "gacha":
+      return {
+        clovers: s.clovers,
+        fashion_tickets: s.fashionTickets ?? 0,
+        owned_fashion: s.ownedFashion ?? [],
+        gacha_history: s.gachaHistory ?? [],
+      };
+    case "diary_local":
+    case "full":
+    default:
+      return extractUserRoomUpdatePayload(s);
+  }
+}
+
 interface ErrorLike {
   code?: string;
   message?: string;
@@ -266,6 +325,16 @@ async function requireAuthenticatedUserId(
 }
 
 export function createSupabaseRoomClient(client: SupabaseClient<Database>): RoomClient {
+  let saveQueue: Promise<unknown> = Promise.resolve();
+  const enqueueSave = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = saveQueue.then(fn, fn);
+    saveQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   return {
     connected: true,
 
@@ -302,32 +371,34 @@ export function createSupabaseRoomClient(client: SupabaseClient<Database>): Room
     },
 
     async saveUserRoom(patch) {
-      if (
-        (patch.clovers !== undefined && patch.clovers < 0) ||
-        (patch.tickets !== undefined && patch.tickets < 0) ||
-        (patch.fashion_tickets !== undefined && patch.fashion_tickets < 0)
-      ) {
-        return {
-          ok: false,
-          reason: "invalid",
-          message: "재화 수량은 0보다 작을 수 없어요.",
-        };
-      }
+      return enqueueSave(async () => {
+        if (
+          (patch.clovers !== undefined && patch.clovers < 0) ||
+          (patch.tickets !== undefined && patch.tickets < 0) ||
+          (patch.fashion_tickets !== undefined && patch.fashion_tickets < 0)
+        ) {
+          return {
+            ok: false,
+            reason: "invalid",
+            message: "재화 수량은 0보다 작을 수 없어요.",
+          };
+        }
 
-      const auth = await requireAuthenticatedUserId(client);
-      if (!auth.ok) return auth;
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) return auth;
 
-      const { data, error } = await client
-        .from("user_rooms")
-        .upsert({ ...patch, user_id: auth.data }, { onConflict: "user_id" })
-        .select("*")
-        .single();
+        const { data, error } = await client
+          .from("user_rooms")
+          .upsert({ ...patch, user_id: auth.data }, { onConflict: "user_id" })
+          .select("*")
+          .single();
 
-      if (error) {
-        return { ok: false, ...mapSupabaseRoomError(error) };
-      }
+        if (error) {
+          return { ok: false, ...mapSupabaseRoomError(error) };
+        }
 
-      return { ok: true, data: rowToPersonalRoomState(data) };
+        return { ok: true, data: rowToPersonalRoomState(data) };
+      });
     },
   };
 }
@@ -336,10 +407,11 @@ export const roomClient: RoomClient = supabase
   ? createSupabaseRoomClient(supabase)
   : pendingRoomClient;
 
-// Automatically persist personal room, theme, furniture placement, streak, and reward mutations
+// Automatically persist personal room mutations using scoped payloads so layout/color/look edits
+// never overwrite server-managed diary reward ledgers or wallet balances.
 if (roomClient.connected) {
-  registerPersonalStateSync((state) => {
-    void roomClient.saveUserRoom(extractUserRoomUpdatePayload(state));
+  registerPersonalStateSync((state, scope) => {
+    void roomClient.saveUserRoom(extractScopedUserRoomUpdatePayload(state, scope));
   });
 }
 

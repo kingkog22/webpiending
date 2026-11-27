@@ -177,10 +177,12 @@ COMMENT ON COLUMN public.diaries.date IS 'Diary date in KST (YYYY-MM-DD). Only K
 
 -- 6. Automatic updated_at & Server Write Integrity Trigger for public.diaries
 -- Enforces:
+--   - Direct INSERT is blocked unless authorized via create_personal_diary RPC
 --   - Only KST today diaries can be inserted or updated
---   - user_id, date, and created_at are immutable on UPDATE
---   - On new INSERT or when selected_keywords changes, exactly 1 representative keyword
---     must be chosen and it must belong to keywords
+--   - created_at is always server-generated on INSERT and preserved on UPDATE
+--   - user_id and date are immutable on UPDATE
+--   - 3-valued-logic-safe validation for 1 representative keyword against extracted keywords
+--     on INSERT and whenever selected_keywords OR keywords changes on UPDATE
 CREATE OR REPLACE FUNCTION public.set_diaries_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -189,27 +191,45 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_kst_today text;
+  v_rep_kw text;
 BEGIN
   v_kst_today := to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD');
 
   IF TG_OP = 'INSERT' THEN
-    IF NEW.date IS DISTINCT FROM v_kst_today THEN
+    IF coalesce(current_setting('webpiending.allow_diary_insert', true), '') <> 'on' THEN
+      RAISE EXCEPTION 'Direct INSERT into public.diaries is not allowed; use public.create_personal_diary RPC.'
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.date IS NULL OR NEW.date IS DISTINCT FROM v_kst_today THEN
       RAISE EXCEPTION 'Only today''s diary (KST) can be created.'
         USING ERRCODE = '22023';
     END IF;
 
-    IF cardinality(NEW.selected_keywords) <> 1 OR NOT (NEW.selected_keywords[1] = ANY(NEW.keywords)) THEN
+    IF NEW.selected_keywords IS NULL
+       OR NEW.keywords IS NULL
+       OR cardinality(NEW.selected_keywords) IS DISTINCT FROM 1
+       OR cardinality(NEW.keywords) < 1
+       OR array_position(NEW.selected_keywords, NULL) IS NOT NULL
+       OR array_position(NEW.keywords, NULL) IS NOT NULL THEN
       RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
         USING ERRCODE = '23514';
     END IF;
 
-    NEW.created_at := coalesce(NEW.created_at, now());
+    v_rep_kw := btrim(coalesce(NEW.selected_keywords[1], ''));
+    IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE THEN
+      RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+        USING ERRCODE = '23514';
+    END IF;
+
+    NEW.selected_keywords := ARRAY[v_rep_kw];
+    NEW.created_at := now();
     NEW.updated_at := now();
     RETURN NEW;
   END IF;
 
   IF TG_OP = 'UPDATE' THEN
-    IF OLD.date IS DISTINCT FROM v_kst_today THEN
+    IF OLD.date IS NULL OR OLD.date IS DISTINCT FROM v_kst_today THEN
       RAISE EXCEPTION 'Past diaries cannot be modified.'
         USING ERRCODE = '22023';
     END IF;
@@ -219,11 +239,25 @@ BEGIN
         USING ERRCODE = '22023';
     END IF;
 
-    IF NEW.selected_keywords IS DISTINCT FROM OLD.selected_keywords THEN
-      IF cardinality(NEW.selected_keywords) <> 1 OR NOT (NEW.selected_keywords[1] = ANY(NEW.keywords)) THEN
+    IF NEW.selected_keywords IS DISTINCT FROM OLD.selected_keywords
+       OR NEW.keywords IS DISTINCT FROM OLD.keywords THEN
+      IF NEW.selected_keywords IS NULL
+         OR NEW.keywords IS NULL
+         OR cardinality(NEW.selected_keywords) IS DISTINCT FROM 1
+         OR cardinality(NEW.keywords) < 1
+         OR array_position(NEW.selected_keywords, NULL) IS NOT NULL
+         OR array_position(NEW.keywords, NULL) IS NOT NULL THEN
         RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
           USING ERRCODE = '23514';
       END IF;
+
+      v_rep_kw := btrim(coalesce(NEW.selected_keywords[1], ''));
+      IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+          USING ERRCODE = '23514';
+      END IF;
+
+      NEW.selected_keywords := ARRAY[v_rep_kw];
     END IF;
 
     -- Preserve original creation timestamp on edit
@@ -246,12 +280,13 @@ CREATE TRIGGER trg_diaries_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_diaries_updated_at();
 
--- 7. Row Level Security (RLS) for public.diaries — Owner-only & KST Today Write Guard
+-- 7. Row Level Security (RLS) for public.diaries — Owner-only, RPC-only INSERT & KST Today Write Guard
 ALTER TABLE public.diaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.diaries FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.diaries FROM PUBLIC, anon;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.diaries TO authenticated;
+REVOKE INSERT ON TABLE public.diaries FROM authenticated;
+GRANT SELECT, UPDATE, DELETE ON TABLE public.diaries TO authenticated;
 
 DROP POLICY IF EXISTS "diaries_select_own" ON public.diaries;
 CREATE POLICY "diaries_select_own"
@@ -268,6 +303,7 @@ CREATE POLICY "diaries_insert_own"
   WITH CHECK (
     auth.uid() = user_id
     AND date = to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD')
+    AND coalesce(current_setting('webpiending.allow_diary_insert', true), '') = 'on'
   );
 
 DROP POLICY IF EXISTS "diaries_update_own" ON public.diaries;
@@ -345,7 +381,7 @@ COMMENT ON TABLE public.user_rooms IS 'Personal room state, unlocked themes/furn
 COMMENT ON COLUMN public.user_rooms.theme IS 'Currently applied personal room theme ID (e.g. basic, spring, summer, autumn, winter).';
 COMMENT ON COLUMN public.user_rooms.owned_themes IS 'Unlocked personal room theme IDs.';
 
--- 9. Automatic updated_at Timestamp Trigger for public.user_rooms
+-- 9. Automatic updated_at & Monotonic Reward Ledger Preservation Trigger for public.user_rooms
 CREATE OR REPLACE FUNCTION public.set_user_rooms_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -353,6 +389,41 @@ SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    SELECT coalesce(array_agg(DISTINCT d ORDER BY d), '{}'::text[])
+    INTO NEW.diary_reward_dates
+    FROM (
+      SELECT unnest(coalesce(OLD.diary_reward_dates, '{}'::text[])) AS d
+      UNION
+      SELECT unnest(coalesce(NEW.diary_reward_dates, '{}'::text[])) AS d
+    ) AS merged_dates
+    WHERE d IS NOT NULL AND d ~ '^\d{4}-\d{2}-\d{2}$';
+
+    SELECT coalesce(array_agg(DISTINCT s ORDER BY s), '{}'::integer[])
+    INTO NEW.claimed_streaks
+    FROM (
+      SELECT unnest(coalesce(OLD.claimed_streaks, '{}'::integer[])) AS s
+      UNION
+      SELECT unnest(coalesce(NEW.claimed_streaks, '{}'::integer[])) AS s
+    ) AS merged_streaks
+    WHERE s IS NOT NULL;
+
+    SELECT coalesce(array_agg(DISTINCT m ORDER BY m), '{}'::integer[])
+    INTO NEW.claimed_ticket_milestones
+    FROM (
+      SELECT unnest(coalesce(OLD.claimed_ticket_milestones, '{}'::integer[])) AS m
+      UNION
+      SELECT unnest(coalesce(NEW.claimed_ticket_milestones, '{}'::integer[])) AS m
+    ) AS merged_tickets
+    WHERE m IS NOT NULL;
+
+    IF OLD.last_diary_date IS NOT NULL AND (
+      NEW.last_diary_date IS NULL OR NEW.last_diary_date < OLD.last_diary_date
+    ) THEN
+      NEW.last_diary_date := OLD.last_diary_date;
+    END IF;
+  END IF;
+
   NEW.updated_at := now();
   RETURN NEW;
 END;
@@ -456,6 +527,7 @@ DECLARE
   v_uid uuid;
   v_kst_today text;
   v_trimmed_text text;
+  v_rep_kw text;
   v_room public.user_rooms%ROWTYPE;
   v_diary public.diaries%ROWTYPE;
   v_prior_diary_exists boolean;
@@ -481,7 +553,7 @@ BEGIN
   END IF;
 
   v_kst_today := to_char(timezone('Asia/Seoul', now()), 'YYYY-MM-DD');
-  IF coalesce(btrim(p_date), '') IS DISTINCT FROM v_kst_today THEN
+  IF p_date IS NULL OR btrim(p_date) IS DISTINCT FROM v_kst_today THEN
     RAISE EXCEPTION 'Only today''s diary (KST) can be created.'
       USING ERRCODE = '22023';
   END IF;
@@ -498,9 +570,17 @@ BEGIN
   END IF;
 
   IF p_selected_keywords IS NULL
-     OR cardinality(p_selected_keywords) <> 1
      OR p_keywords IS NULL
-     OR NOT (p_selected_keywords[1] = ANY(p_keywords)) THEN
+     OR cardinality(p_selected_keywords) IS DISTINCT FROM 1
+     OR cardinality(p_keywords) < 1
+     OR array_position(p_selected_keywords, NULL) IS NOT NULL
+     OR array_position(p_keywords, NULL) IS NOT NULL THEN
+    RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+      USING ERRCODE = '23514';
+  END IF;
+
+  v_rep_kw := btrim(coalesce(p_selected_keywords[1], ''));
+  IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(p_keywords)) IS NOT TRUE THEN
     RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
       USING ERRCODE = '23514';
   END IF;
@@ -516,6 +596,37 @@ BEGIN
   WHERE user_id = v_uid
   FOR UPDATE;
 
+  -- Idempotent retry safety if p_id was already committed by this user in a prior attempt whose response was lost
+  IF p_id IS NOT NULL THEN
+    SELECT *
+    INTO v_diary
+    FROM public.diaries AS d
+    WHERE d.id = p_id
+      AND d.user_id = v_uid;
+
+    IF FOUND THEN
+      RETURN jsonb_build_object(
+        'diary', to_jsonb(v_diary),
+        'reward', jsonb_build_object(
+          'firstOfDay', false,
+          'earned', 0,
+          'milestoneClovers', 0,
+          'totalEarnedClovers', 0,
+          'earnedTickets', 0,
+          'newStreakMilestones', '[]'::jsonb,
+          'newTicketMilestones', '[]'::jsonb,
+          'streak', greatest(1, v_room.streak_count),
+          'totalDiaryDays', cardinality(coalesce(v_room.diary_reward_dates, '{}'::text[])),
+          'clovers', v_room.clovers,
+          'tickets', v_room.tickets,
+          'diaryRewardDates', to_jsonb(coalesce(v_room.diary_reward_dates, '{}'::text[])),
+          'claimedStreaks', to_jsonb(coalesce(v_room.claimed_streaks, '{}'::integer[])),
+          'claimedTicketMilestones', to_jsonb(coalesce(v_room.claimed_ticket_milestones, '{}'::integer[]))
+        )
+      );
+    END IF;
+  END IF;
+
   -- Check if a diary already existed for this user on KST today before this insert
   SELECT EXISTS (
     SELECT 1
@@ -524,6 +635,8 @@ BEGIN
       AND d.date = v_kst_today
   )
   INTO v_prior_diary_exists;
+
+  PERFORM set_config('webpiending.allow_diary_insert', 'on', true);
 
   -- Insert the new diary row (always generates a distinct UUID row; never overwrites prior entries)
   INSERT INTO public.diaries (
@@ -545,8 +658,8 @@ BEGIN
     p_score,
     v_trimmed_text,
     p_emotion,
-    coalesce(p_keywords, '{}'::text[]),
-    p_selected_keywords,
+    p_keywords,
+    ARRAY[v_rep_kw],
     coalesce(p_summary, ''),
     coalesce(p_analysis_source, 'sample')
   )

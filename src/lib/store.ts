@@ -467,13 +467,25 @@ const defaultStateCache: Record<string, SharedRoomState> = {};
 export const sharedStateOf = (s: Pick<State, "sharedRoomStates">, roomId: string): SharedRoomState =>
   s.sharedRoomStates?.[roomId] ?? (defaultStateCache[roomId] ??= defaultSharedState());
 
-let personalStateSyncListener: ((state: State) => void) | null = null;
-export function registerPersonalStateSync(fn: ((state: State) => void) | null): void {
+export type PersonalSyncScope =
+  | "layout"
+  | "appearance"
+  | "furniture_purchase"
+  | "theme_purchase"
+  | "attendance"
+  | "gacha"
+  | "diary_local"
+  | "full";
+
+let personalStateSyncListener: ((state: State, scope: PersonalSyncScope) => void) | null = null;
+export function registerPersonalStateSync(
+  fn: ((state: State, scope: PersonalSyncScope) => void) | null,
+): void {
   personalStateSyncListener = fn;
 }
-function notifyPersonalStateMutated(state: State): void {
+function notifyPersonalStateMutated(state: State, scope: PersonalSyncScope = "full"): void {
   if (state.roomOwnerId && personalStateSyncListener) {
-    personalStateSyncListener(state);
+    personalStateSyncListener(state, scope);
   }
 }
 
@@ -582,7 +594,7 @@ export const useStore = create<State>()(
           claimedStreaks: [...claimedStreaks, ...newRewards.map((r) => r.days)],
           claimedTicketMilestones: [...claimedTicketMilestones, ...newTicketMilestones.map((m) => m.count)],
         });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "diary_local");
         return { diary, earned, rewards: newRewards, ticketRewards: newTicketMilestones, streak, totalDiaryDays };
       },
       applyServerDiaryCreation: (diary, serverReward) => {
@@ -648,11 +660,12 @@ export const useStore = create<State>()(
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
         if (!d || d.date !== dateKey()) return;
-        if (!Array.isArray(kws) || kws.length !== 1 || !kws[0]?.trim()) return;
-        if (d.keywords.length > 0 && !d.keywords.includes(kws[0])) return;
+        if (!Array.isArray(kws) || kws.length !== 1 || typeof kws[0] !== "string" || !kws[0].trim()) return;
+        const picked = kws[0].trim();
+        if (!Array.isArray(d.keywords) || d.keywords.length === 0 || !d.keywords.includes(picked)) return;
         set({
           diaries: s.diaries.map((x) =>
-            x.id === id ? { ...x, selectedKeywords: [kws[0]!], createdAt: x.createdAt, updatedAt: Date.now() } : x,
+            x.id === id ? { ...x, selectedKeywords: [picked], createdAt: x.createdAt, updatedAt: Date.now() } : x,
           ),
         });
       },
@@ -801,14 +814,14 @@ export const useStore = create<State>()(
             [today]: { date: today, theme: s.theme, placements, basicRoomColor: s.basicRoomColor },
           },
         });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "layout");
       },
       buy: (id) => {
         const f = furnitureById(id);
         const s = get();
         if (!f || f.fixed || f.price <= 0 || s.owned.includes(id) || s.clovers < f.price) return false;
         set({ clovers: s.clovers - f.price, owned: [...s.owned, id] });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "furniture_purchase");
         return true;
       },
       requestInstallFurniture: (id) => {
@@ -849,7 +862,7 @@ export const useStore = create<State>()(
             [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
           },
         });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "theme_purchase");
         return { ok: true, themeId: t, spentTickets: cost };
       },
       applyPersonalTheme: (t) => {
@@ -865,7 +878,7 @@ export const useStore = create<State>()(
             [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
           },
         });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "layout");
         return true;
       },
       changeTheme: (t) => {
@@ -886,7 +899,7 @@ export const useStore = create<State>()(
             [today]: { date: today, theme: s.theme, placements: s.placements, basicRoomColor: c },
           },
         });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "layout");
       },
       createSharedRoom: (name) => {
         const room: SharedRoom = { id: uid(), name, code: genCode(), hostId: ME.id, members: [{ ...ME, x: 0, z: 0.8, isDemo: false }], createdAt: Date.now() };
@@ -1013,7 +1026,7 @@ export const useStore = create<State>()(
       setPin: (pin) => set({ pin, unlocked: true }),
       setMyLook: (look) => {
         set((s) => ({ characterLooks: { ...s.characterLooks, [ME.id]: look } }));
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "appearance");
       },
       addSharedDiary: (roomId, text) => {
         const s = get();
@@ -1125,14 +1138,14 @@ export const useStore = create<State>()(
           clovers += rec.clovers;
         }
         set({ attendance, limitedClaims: claims, clovers, tickets, fashionTickets, owned, ownedFashion, initialGrantClaimed });
-        notifyPersonalStateMutated(get());
+        notifyPersonalStateMutated(get(), "attendance");
         return rec;
       },
       markAttendancePopupSeen: (date) => {
         const r = get().attendance?.[date];
         if (r && !r.popupSeen) {
           set({ attendance: { ...get().attendance, [date]: { ...r, popupSeen: true } } });
-          notifyPersonalStateMutated(get());
+          notifyPersonalStateMutated(get(), "attendance");
         }
       },
       drawFashion: (payment) => {
@@ -1140,7 +1153,7 @@ export const useStore = create<State>()(
         const r = performDraw({ clovers: s.clovers, fashionTickets: s.fashionTickets ?? 0, ownedFashion: s.ownedFashion ?? [] }, payment);
         if (r.ok) {
           set({ ...r.next, gachaHistory: [...(s.gachaHistory ?? []), r.record] });
-          notifyPersonalStateMutated(get());
+          notifyPersonalStateMutated(get(), "gacha");
         }
         return r;
       },

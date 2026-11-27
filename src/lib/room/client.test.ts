@@ -5,6 +5,7 @@ import type { Database, UserRoomRow } from "@/lib/database.types";
 import { basePlacements, useStore } from "@/lib/store";
 import {
   createSupabaseRoomClient,
+  extractScopedUserRoomUpdatePayload,
   extractUserRoomUpdatePayload,
   mapSupabaseRoomError,
   rowToPersonalRoomState,
@@ -193,6 +194,48 @@ describe("Step 6: Supabase Personal Room · Theme · Furniture · Streak · Rewa
     expect(useStore.getState().clovers).toBe(150);
     expect(useStore.getState().tickets).toBe(1);
     expect(useStore.getState().owned).toEqual(["bed", "desk", "chair"]);
+  });
+
+  it("extracts scoped update payloads so layout, color, and look edits never overwrite wallet balances or diary reward ledgers", () => {
+    useStore.getState().resetDemo();
+    useStore.setState({
+      clovers: 174,
+      tickets: 2,
+      basicRoomColor: "mint",
+      diaryRewardDates: ["2026-11-27"],
+      claimedStreaks: [7],
+      claimedTicketMilestones: [7],
+    });
+
+    const st = useStore.getState();
+
+    // 1. Layout scope (setPlacements, setBasicRoomColor, applyPersonalTheme) omits clovers, tickets, and diary reward ledgers
+    const layoutPatch = extractScopedUserRoomUpdatePayload(st, "layout");
+    expect(layoutPatch).toEqual({
+      theme: st.theme,
+      basic_room_color: "mint",
+      placements: st.placements,
+      snapshots: st.snapshots,
+    });
+    expect(layoutPatch.clovers).toBeUndefined();
+    expect(layoutPatch.tickets).toBeUndefined();
+    expect(layoutPatch.diary_reward_dates).toBeUndefined();
+    expect(layoutPatch.claimed_streaks).toBeUndefined();
+    expect(layoutPatch.claimed_ticket_milestones).toBeUndefined();
+
+    // 2. Appearance scope omits wallet and diary reward ledgers
+    const appearancePatch = extractScopedUserRoomUpdatePayload(st, "appearance");
+    expect(appearancePatch.character_look).toBeDefined();
+    expect(appearancePatch.clovers).toBeUndefined();
+    expect(appearancePatch.diary_reward_dates).toBeUndefined();
+
+    // 3. Shop/attendance/gacha scopes never include diary reward ledgers (preventing stale tabs from erasing diary_reward_dates)
+    for (const scope of ["furniture_purchase", "theme_purchase", "attendance", "gacha"] as const) {
+      const patch = extractScopedUserRoomUpdatePayload(st, scope);
+      expect(patch.diary_reward_dates).toBeUndefined();
+      expect(patch.claimed_streaks).toBeUndefined();
+      expect(patch.claimed_ticket_milestones).toBeUndefined();
+    }
   });
 });
 
