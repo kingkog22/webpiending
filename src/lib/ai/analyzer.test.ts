@@ -40,13 +40,31 @@ describe("Gemini AI Diary Analyzer (Supabase Edge Function analyze-diary + sampl
       source: "gemini",
     });
 
-    // Also verify sampleAnalyzer caps candidate keywords at 3
+    // Also verify sampleAnalyzer caps candidate keywords at 3 and extracts concrete context/topic keywords
     const sampleRes = await sampleAnalyzer.analyze(
       "친구랑 카페에서 커피를 마시고 강아지랑 고양이랑 산책하고 영화를 봤다.",
       9,
     );
     expect(sampleRes.keywords.length).toBeGreaterThanOrEqual(1);
     expect(sampleRes.keywords.length).toBeLessThanOrEqual(3);
+
+    const ex1 = await sampleAnalyzer.analyze(
+      "우리 아들과 같이 있다. 말을 잘 안 듣는다. 또 게임을 한다. 정신 차리자.",
+      4,
+    );
+    expect(ex1.keywords).toEqual(expect.arrayContaining(["아들", "게임", "훈육"]));
+
+    const ex2 = await sampleAnalyzer.analyze(
+      "비 오는 날 강남역 카페에서 친구랑 수다 떨면서 크로플 먹었다. 스트레스 다 풀림!",
+      9,
+    );
+    expect(ex2.keywords).toEqual(["강남역 카페", "크로플", "친구"]);
+
+    const ex3 = await sampleAnalyzer.analyze(
+      "내일 전공 시험인데 밤새 코딩 과제하느라 한숨도 못 잤다.",
+      3,
+    );
+    expect(ex3.keywords).toEqual(["전공 시험", "코딩 과제", "밤샘"]);
   });
 
   it("automatically falls back to sampleAnalyzer when Edge Function returns an error, rate limit, or network failure", async () => {
