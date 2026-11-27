@@ -168,7 +168,11 @@ function NewDiary() {
             <div className="flex items-center gap-3">
               <EmotionFace emotion={analysis.emotion} size={52} />
               <div className="font-display text-lg">{EMOTIONS[analysis.emotion].name}</div>
-              {activeAnalyzer.isSample && <span className="chip ml-auto text-xs text-muted-foreground">샘플 분석</span>}
+              {analysis.source === "gemini" ? (
+                <span className="chip ml-auto text-xs text-primary">✨ Gemini AI 분석</span>
+              ) : (
+                <span className="chip ml-auto text-xs text-muted-foreground">샘플 분석 (폴백)</span>
+              )}
             </div>
             <h3 className="mt-5 text-lg">캘린더에 남길 키워드</h3>
             <div className="mt-3 flex flex-wrap gap-2">

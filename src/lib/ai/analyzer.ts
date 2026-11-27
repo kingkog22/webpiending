@@ -130,7 +130,13 @@ export function createGeminiAnalyzer(
     isSample: false,
     async analyze(text, score) {
       const trimmed = text.trim();
-      if (!client || !trimmed) {
+      if (!trimmed) {
+        return fallback.analyze(text, score);
+      }
+      if (!client) {
+        console.warn(
+          "[analyze-diary] Supabase client is not configured (check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY). Falling back to sampleAnalyzer.",
+        );
         return fallback.analyze(text, score);
       }
 
@@ -140,6 +146,17 @@ export function createGeminiAnalyzer(
         });
 
         if (error || !data || data.error) {
+          let detail: unknown = data?.error ?? error?.message ?? "Unknown Edge Function error";
+          const ctx = (error as { context?: Response } | null)?.context;
+          if (ctx && typeof ctx.clone === "function") {
+            try {
+              const errJson = (await ctx.clone().json()) as { error?: unknown };
+              if (errJson?.error) detail = errJson.error;
+            } catch {
+              // ignore non-JSON error body
+            }
+          }
+          console.warn("[analyze-diary] Edge Function returned an error; falling back to sampleAnalyzer:", detail);
           return fallback.analyze(text, score);
         }
 

@@ -1,6 +1,7 @@
 // Supabase Edge Function: analyze-diary
-// Calls Google Gemini 2.5 Flash REST API using GEMINI_API_KEY stored in Supabase Secrets
-// to extract emotion, 1 to 3 core topic/event keywords, and a 1-line Korean summary.
+// Calls Google Gemini Flash REST API (gemini-3.8-flash with automatic model fallback)
+// using GEMINI_API_KEY stored in Supabase Secrets to extract emotion, 1 to 3 core topic/event keywords,
+// and a 1-line Korean summary.
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -10,8 +11,12 @@ const CORS_HEADERS: Record<string, string> = {
 
 const VALID_EMOTIONS = new Set(["joy", "calm", "excited", "sad", "angry", "tired"]);
 
-const GEMINI_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const DEFAULT_GEMINI_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+];
 
 interface AnalyzeRequest {
   text?: unknown;
@@ -96,55 +101,81 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const userPrompt = `기분 점수: ${score}/10\n일기 본문:\n${text}`;
 
-  try {
-    const geminiRes = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+  const configuredModel = Deno.env.get("GEMINI_MODEL")?.trim();
+  const candidateModels = [
+    ...(configuredModel ? [configuredModel] : []),
+    ...DEFAULT_GEMINI_MODELS.filter((m) => m !== configuredModel),
+  ];
+
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
+    },
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: userPrompt }],
       },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: userPrompt }],
+    ],
+    generationConfig: {
+      temperature: 0.3,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: {
+          emotion: {
+            type: "STRING",
+            enum: ["joy", "calm", "excited", "sad", "angry", "tired"],
           },
-        ],
-        generationConfig: {
-          temperature: 0.3,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "OBJECT",
-            properties: {
-              emotion: {
-                type: "STRING",
-                enum: ["joy", "calm", "excited", "sad", "angry", "tired"],
-              },
-              keywords: {
-                type: "ARRAY",
-                items: { type: "STRING" },
-              },
-              summary: {
-                type: "STRING",
-              },
-            },
-            required: ["emotion", "keywords", "summary"],
+          keywords: {
+            type: "ARRAY",
+            items: { type: "STRING" },
+          },
+          summary: {
+            type: "STRING",
           },
         },
-      }),
-    });
+        required: ["emotion", "keywords", "summary"],
+      },
+    },
+  });
 
-    const payload = (await geminiRes.json()) as GeminiResponse;
+  try {
+    let payload: GeminiResponse | null = null;
+    let lastErrorMessage = "Gemini API request failed.";
 
-    if (!geminiRes.ok) {
-      return jsonResponse(
-        {
-          error: payload?.error?.message || `Gemini API request failed with status ${geminiRes.status}`,
+    for (const modelName of candidateModels) {
+      const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const geminiRes = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
         },
-        502,
-      );
+        body: requestBody,
+      });
+
+      const currentPayload = (await geminiRes.json()) as GeminiResponse;
+
+      if (geminiRes.ok) {
+        payload = currentPayload;
+        break;
+      }
+
+      lastErrorMessage =
+        currentPayload?.error?.message ||
+        `Gemini API (${modelName}) failed with status ${geminiRes.status}`;
+
+      // If the model is unavailable/not found (404 or model deprecation), try the next candidate model
+      const isModelUnavailable =
+        geminiRes.status === 404 ||
+        /no longer available|not found|not supported/i.test(lastErrorMessage);
+      if (!isModelUnavailable) {
+        return jsonResponse({ error: lastErrorMessage }, 502);
+      }
+    }
+
+    if (!payload) {
+      return jsonResponse({ error: lastErrorMessage }, 502);
     }
 
     const rawJsonText = payload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
