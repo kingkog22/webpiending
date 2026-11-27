@@ -179,6 +179,42 @@ export function mapSupabaseAuthError(err: unknown): {
     return { reason: "invalid", message: "올바른 이메일 형식이 아니에요." };
   }
 
+  if (
+    code === "provider_disabled" ||
+    code === "oauth_provider_not_supported" ||
+    msg.includes("unsupported provider") ||
+    msg.includes("provider is not enabled")
+  ) {
+    return {
+      reason: "error",
+      message: "Google 로그인이 아직 활성화되지 않았어요. Supabase 설정을 확인해 주세요.",
+    };
+  }
+
+  if (
+    code === "access_denied" ||
+    code === "user_cancelled" ||
+    msg.includes("access_denied") ||
+    msg.includes("user cancelled")
+  ) {
+    return {
+      reason: "invalid",
+      message: "Google 로그인이 취소되었어요. 다시 시도해 주세요.",
+    };
+  }
+
+  if (
+    code === "bad_oauth_callback" ||
+    code === "bad_oauth_state" ||
+    msg.includes("bad_oauth") ||
+    msg.includes("invalid_grant")
+  ) {
+    return {
+      reason: "error",
+      message: "Google 로그인 인증 정보가 만료되었어요. 다시 시도해 주세요.",
+    };
+  }
+
   if (msg.includes("failed to fetch") || msg.includes("networkerror")) {
     return { reason: "error", message: "네트워크 연결을 확인한 뒤 다시 시도해 주세요." };
   }
@@ -259,7 +295,7 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
     },
 
     async signInWithGoogle() {
-      const redirectTo = browserRedirectUrl("/nickname");
+      const redirectTo = browserRedirectUrl("/");
       const { error } = await client.auth.signInWithOAuth({
         provider: "google",
         ...(redirectTo ? { options: { redirectTo } } : {}),
@@ -360,6 +396,8 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
       const { data: sessionData } = await client.auth.getSession();
       const userId = sessionData.session?.user?.id;
       if (!userId) return null;
+
+      await ensureProfileRow(client, userId);
 
       const { data, error } = await client
         .from("profiles")

@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useAuthSession } from "@/lib/auth/client";
 import { useStore } from "@/lib/store";
 import { TopBar } from "@/components/ui-kit";
 
@@ -28,6 +29,7 @@ function Logo({ className = "" }: { className?: string }) {
 function Index() {
   const introSeen = useStore((s) => s.introSeen);
   const setIntroSeen = useStore((s) => s.setIntroSeen);
+  const { user, loading } = useAuthSession();
   const [showIntro, setShowIntro] = useState(!introSeen);
   useEffect(() => {
     if (!showIntro) return;
@@ -58,6 +60,12 @@ function Index() {
           <span>📅 캘린더 보기</span>
           <span className="text-xs text-muted-foreground">지난 감정과 방 둘러보기</span>
         </Link>
+        {!loading && !user && (
+          <Link to="/login" className="animate-float-up flex h-14 flex-col items-center justify-center rounded-2xl border-2 border-border bg-card font-display text-lg text-foreground shadow-soft transition hover:-translate-y-0.5 hover:bg-mint/60" style={{ animationDelay: "0.3s" }}>
+            <span>🔑 로그인하기</span>
+            <span className="text-xs text-muted-foreground">내 계정으로 방과 일기 이어가기</span>
+          </Link>
+        )}
       </div>
     </main>
   );

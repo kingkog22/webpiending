@@ -149,6 +149,36 @@ describe("Step 4: Supabase Auth client & Korean error mapping", () => {
     expect(authMock.updateUser).toHaveBeenCalledWith({ password: "newpass123" });
   });
 
+  it("handles signInWithGoogle OAuth redirect to origin + '/' and maps Google OAuth errors to Korean messages", async () => {
+    const { client, authMock } = createMockSupabase();
+    const auth = createSupabaseAuthClient(client);
+
+    const res = await auth.signInWithGoogle();
+    expect(res).toEqual({ ok: true, data: undefined });
+    expect(authMock.signInWithOAuth).toHaveBeenCalledWith({
+      provider: "google",
+      options: { redirectTo: `${window.location.origin}/` },
+    });
+
+    const { client: disabledClient } = createMockSupabase({
+      signInWithOAuth: vi.fn().mockResolvedValue({
+        data: {},
+        error: { code: "provider_disabled", message: "Unsupported provider: provider is not enabled" },
+      }),
+    });
+    const disabledAuth = createSupabaseAuthClient(disabledClient);
+    expect(await disabledAuth.signInWithGoogle()).toEqual({
+      ok: false,
+      reason: "error",
+      message: "Google 로그인이 아직 활성화되지 않았어요. Supabase 설정을 확인해 주세요.",
+    });
+
+    expect(mapSupabaseAuthError({ code: "access_denied", message: "access_denied" })).toEqual({
+      reason: "invalid",
+      message: "Google 로그인이 취소되었어요. 다시 시도해 주세요.",
+    });
+  });
+
   it("handles getSession, onAuthStateChange, currentNickname, checkNickname, and setNickname", async () => {
     const { client, rpcMock, upsertMock, unsubscribeMock } = createMockSupabase();
     const auth = createSupabaseAuthClient(client);

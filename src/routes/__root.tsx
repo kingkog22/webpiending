@@ -92,9 +92,19 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const router = useRouter();
   const hydrated = useStore((s) => s.hydrated);
   useEffect(() => {
     let unsubAuth: (() => void) | undefined;
+    const ensureOnboardingIfNeeded = async (uid: string | null) => {
+      if (!uid || typeof window === "undefined") return;
+      const path = window.location.pathname;
+      if (path === "/nickname" || path === "/reset-password") return;
+      const nick = await authClient.currentNickname();
+      if (!nick) {
+        void router.navigate({ to: "/nickname", replace: true });
+      }
+    };
     Promise.resolve(useStore.persist.rehydrate()).then(async () => {
       if (authClient.connected) {
         const sessionUser = await authClient.getSession();
@@ -106,16 +116,20 @@ function RootComponent() {
         ]);
         if (userId) {
           useStore.getState().checkInToday();
+          await ensureOnboardingIfNeeded(userId);
         }
-        unsubAuth = authClient.onAuthStateChange((nextUser) => {
+        unsubAuth = authClient.onAuthStateChange((nextUser, event) => {
           const nextId = nextUser?.id ?? null;
           void Promise.all([
             syncUserRoomWithSession(nextId),
             syncUserDiariesWithSession(nextId),
             syncSharedRoomsWithSession(nextId),
-          ]).then(() => {
+          ]).then(async () => {
             if (nextId) {
               useStore.getState().checkInToday();
+              if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+                await ensureOnboardingIfNeeded(nextId);
+              }
             }
           });
         });
@@ -128,7 +142,7 @@ function RootComponent() {
     return () => {
       unsubAuth?.();
     };
-  }, []);
+  }, [router]);
   return (
     <QueryClientProvider client={queryClient}>
       {hydrated ? <><Outlet /><AttendancePopup /></> : <div className="min-h-screen bg-background" />}

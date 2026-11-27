@@ -51,6 +51,16 @@ function Signup() {
     setNotice("인증 메일을 보냈어요. 메일의 링크를 누른 뒤 닉네임을 정해 주세요.");
   };
 
+  const google = async () => {
+    setBusy(true);
+    setNotice(null);
+    const r = await authClient.signInWithGoogle();
+    if (!r.ok) {
+      setBusy(false);
+      setNotice(r.message);
+    }
+  };
+
   return (
     <AuthCard title="회원가입" subtitle="나만의 방을 만들어 볼까요?">
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
@@ -59,6 +69,7 @@ function Signup() {
         <Field label="비밀번호 확인" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} error={errors.pw2} />
         {notice && <Notice>{notice}</Notice>}
         <Btn type="submit" disabled={busy}>회원가입</Btn>
+        <Btn type="button" variant="soft" disabled={busy} onClick={google}>G Google로 계속하기</Btn>
       </form>
       <p className="mt-6 text-center text-sm">
         이미 계정이 있나요? <Link to="/login" className="font-display text-clover underline">로그인으로 돌아가기</Link>
