@@ -189,6 +189,21 @@ function createMockSharedRoomSupabase(overrides: {
     overrides.rpcResult ?? { data: sampleRoomRow.id, error: null },
   );
 
+  let postgresChangesCallback: ((payload: { new?: unknown }) => void) | null = null;
+  const subscribeMock = vi.fn();
+  const channelOnMock = vi.fn();
+  const channelObj = {
+    on: channelOnMock,
+    subscribe: subscribeMock,
+  };
+  channelOnMock.mockImplementation((_type, _filter, cb) => {
+    postgresChangesCallback = cb as (payload: { new?: unknown }) => void;
+    return channelObj;
+  });
+  subscribeMock.mockReturnValue(channelObj);
+  const channelMock = vi.fn().mockReturnValue(channelObj);
+  const removeChannelMock = vi.fn().mockResolvedValue("ok");
+
   const client = {
     auth: {
       getSession: vi.fn().mockResolvedValue({
@@ -198,9 +213,25 @@ function createMockSharedRoomSupabase(overrides: {
     },
     from: fromMock,
     rpc: rpcMock,
+    channel: channelMock,
+    removeChannel: removeChannelMock,
   } as unknown as SupabaseClient<Database>;
 
-  return { client, fromMock, insertMock, upsertMock, updateMock, deleteMock, rpcMock };
+  return {
+    client,
+    fromMock,
+    insertMock,
+    upsertMock,
+    updateMock,
+    deleteMock,
+    rpcMock,
+    channelMock,
+    channelOnMock,
+    subscribeMock,
+    removeChannelMock,
+    channelObj,
+    emitRealtimeInsert: (row: unknown) => postgresChangesCallback?.({ new: row }),
+  };
 }
 
 describe("Step 7: Supabase Shared Rooms · Invite Code RPC · Diaries · Comments · Chat integration", () => {
@@ -327,6 +358,86 @@ describe("Step 7: Supabase Shared Rooms · Invite Code RPC · Diaries · Comment
       reason: "invalid",
       message: "영문+숫자 6자리를 입력해주세요",
     });
+  });
+
+  it("subscribes to shared_room_messages postgres_changes INSERT events and cleans up channel on unsubscribe", () => {
+    const {
+      client,
+      channelMock,
+      channelOnMock,
+      subscribeMock,
+      removeChannelMock,
+      channelObj,
+      emitRealtimeInsert,
+    } = createMockSharedRoomSupabase({ sessionUserId: "u-host" });
+    useStore.setState({ sharedRoomOwnerId: "u-host" });
+
+    const api = createSupabaseSharedRoomClient(client);
+    const received: unknown[] = [];
+    const unsubscribe = api.subscribeMessages(sampleRoomRow.id, (msg) => {
+      received.push(msg);
+    });
+
+    expect(channelMock).toHaveBeenCalledWith(`shared_room_messages:${sampleRoomRow.id}`);
+    expect(channelOnMock).toHaveBeenCalledWith(
+      "postgres_changes",
+      {
+        event: "INSERT",
+        schema: "public",
+        table: "shared_room_messages",
+        filter: `room_id=eq.${sampleRoomRow.id}`,
+      },
+      expect.any(Function),
+    );
+    expect(subscribeMock).toHaveBeenCalled();
+
+    // Message from another member ('u-friend')
+    emitRealtimeInsert({
+      id: "msg-live-1",
+      room_id: sampleRoomRow.id,
+      author_id: "u-friend",
+      author_name: "민지",
+      text: "실시간 채팅 테스트!",
+      created_at: "2026-11-28T10:00:00.000Z",
+    });
+
+    // Message from self ('u-host' -> mapped to ME.id)
+    emitRealtimeInsert({
+      id: "msg-live-2",
+      room_id: sampleRoomRow.id,
+      author_id: "u-host",
+      author_name: "우재",
+      text: "나도 안녕!",
+      created_at: "2026-11-28T10:01:00.000Z",
+    });
+
+    expect(received).toHaveLength(2);
+    expect(received[0]).toMatchObject({
+      id: "msg-live-1",
+      authorId: "u-friend",
+      authorName: "민지",
+      text: "실시간 채팅 테스트!",
+    });
+    expect(received[1]).toMatchObject({
+      id: "msg-live-2",
+      authorId: ME.id,
+      authorName: "우재",
+      text: "나도 안녕!",
+    });
+
+    // Unsubscribe cleans up channel and ignores late events
+    unsubscribe();
+    expect(removeChannelMock).toHaveBeenCalledWith(channelObj);
+
+    emitRealtimeInsert({
+      id: "msg-live-3",
+      room_id: sampleRoomRow.id,
+      author_id: "u-friend",
+      author_name: "민지",
+      text: "언마운트 이후 메시지",
+      created_at: "2026-11-28T10:02:00.000Z",
+    });
+    expect(received).toHaveLength(2);
   });
 });
 

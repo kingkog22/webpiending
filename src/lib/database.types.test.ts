@@ -73,7 +73,8 @@ describe("Step 2, Step 5, Step 6 & Step 7: supabase/schema.sql security & schema
     expect(schemaSql).toMatch(/CREATE POLICY "shared_rooms_select_member"[\s\S]*?USING \(host_id = auth\.uid\(\) OR public\.is_shared_room_member\(id\)\)/i);
     expect(schemaSql).toMatch(/CREATE POLICY "shared_room_diaries_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
     expect(schemaSql).toMatch(/CREATE POLICY "shared_room_comments_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
-    expect(schemaSql).toMatch(/CREATE POLICY "shared_room_messages_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\)\)/i);
+    expect(schemaSql).toMatch(/CREATE POLICY "shared_room_messages_select_member"[\s\S]*?USING \(public\.is_shared_room_member\(room_id\) OR public\.is_shared_room_host\(room_id\)\)/i);
+    expect(schemaSql).toMatch(/ALTER PUBLICATION supabase_realtime ADD TABLE public\.shared_room_messages/i);
   });
 
   it("secures join_shared_room_by_code and helper SECURITY DEFINER functions with search_path, owner, and authenticated-only grants", () => {

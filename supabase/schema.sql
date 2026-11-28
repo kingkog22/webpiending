@@ -1196,6 +1196,7 @@ CREATE POLICY "shared_room_comments_delete_author"
 -- RLS for public.shared_room_messages
 ALTER TABLE public.shared_room_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shared_room_messages FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.shared_room_messages REPLICA IDENTITY FULL;
 REVOKE ALL ON TABLE public.shared_room_messages FROM PUBLIC, anon;
 GRANT SELECT, INSERT, DELETE ON TABLE public.shared_room_messages TO authenticated;
 
@@ -1204,21 +1205,50 @@ CREATE POLICY "shared_room_messages_select_member"
   ON public.shared_room_messages
   FOR SELECT
   TO authenticated
-  USING (public.is_shared_room_member(room_id));
+  USING (public.is_shared_room_member(room_id) OR public.is_shared_room_host(room_id));
 
 DROP POLICY IF EXISTS "shared_room_messages_insert_member" ON public.shared_room_messages;
 CREATE POLICY "shared_room_messages_insert_member"
   ON public.shared_room_messages
   FOR INSERT
   TO authenticated
-  WITH CHECK (author_id = auth.uid() AND public.is_shared_room_member(room_id));
+  WITH CHECK (
+    author_id = auth.uid()
+    AND (public.is_shared_room_member(room_id) OR public.is_shared_room_host(room_id))
+  );
 
 DROP POLICY IF EXISTS "shared_room_messages_delete_author" ON public.shared_room_messages;
 CREATE POLICY "shared_room_messages_delete_author"
   ON public.shared_room_messages
   FOR DELETE
   TO authenticated
-  USING (author_id = auth.uid() AND public.is_shared_room_member(room_id));
+  USING (
+    author_id = auth.uid()
+    AND (public.is_shared_room_member(room_id) OR public.is_shared_room_host(room_id))
+  );
+
+-- Enable Supabase Realtime postgres_changes broadcast for public.shared_room_messages (idempotent)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication
+    WHERE pubname = 'supabase_realtime'
+  ) THEN
+    CREATE PUBLICATION supabase_realtime;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'shared_room_messages'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.shared_room_messages;
+  END IF;
+END;
+$$;
 
 -- 16. Safe Invite-Code Join RPC Function (SECURITY DEFINER)
 -- Looks up a shared room by its 6-character code and adds the authenticated caller

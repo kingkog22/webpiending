@@ -64,6 +64,7 @@ export interface SharedRoomClient {
   deleteComment(commentId: string): Promise<SharedRoomResult<void>>;
   listMessages(roomId: string): Promise<SharedRoomResult<ChatMessage[]>>;
   sendMessage(roomId: string, text: string, authorName?: string): Promise<SharedRoomResult<ChatMessage>>;
+  subscribeMessages(roomId: string, onMessage: (message: ChatMessage) => void): () => void;
 }
 
 export const SHARED_ROOM_NOT_CONNECTED_MESSAGE =
@@ -91,6 +92,7 @@ export const pendingSharedRoomClient: SharedRoomClient = {
   deleteComment: notConnected,
   listMessages: notConnected,
   sendMessage: notConnected,
+  subscribeMessages: () => () => {},
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -749,6 +751,45 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       return {
         ok: true,
         data: rowToChatMessage(data, auth.data),
+      };
+    },
+
+    subscribeMessages(roomId, onMessage) {
+      let active = true;
+      let resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+
+      if (!resolvedUserId) {
+        void client.auth.getSession().then(({ data }) => {
+          if (active && data?.session?.user?.id) {
+            resolvedUserId = data.session.user.id;
+          }
+        });
+      }
+
+      const channel = client
+        .channel(`shared_room_messages:${roomId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "shared_room_messages",
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (!active) return;
+            const row = payload.new as SharedRoomMessageRow | undefined;
+            if (!row || typeof row.id !== "string" || typeof row.text !== "string") return;
+            if (row.room_id && row.room_id !== roomId) return;
+            const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+            onMessage(rowToChatMessage(row, currentUid));
+          },
+        )
+        .subscribe();
+
+      return () => {
+        active = false;
+        void client.removeChannel(channel);
       };
     },
   };
