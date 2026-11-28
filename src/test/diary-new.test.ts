@@ -112,7 +112,7 @@ describe("STEP 13-2 diary.new — multi-entry writing, single representative key
     });
 
     expect(useStore.getState().diaries).toHaveLength(2);
-    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["diary-local-1", "diary-local-2"]);
+    expect(useStore.getState().diaries.map((d) => d.id).sort()).toEqual(["diary-local-1", "diary-local-2"]);
     expect(useStore.getState().clovers).toBe(cloversBefore + 24);
     expect(JSON.stringify(useStore.getState().snapshots)).toBe(snapshotsBefore);
   });

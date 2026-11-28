@@ -57,21 +57,23 @@ BEGIN
 
     IF NEW.selected_keywords IS NULL
        OR NEW.keywords IS NULL
-       OR cardinality(NEW.selected_keywords) IS DISTINCT FROM 1
+       OR cardinality(NEW.selected_keywords) < 1
+       OR cardinality(NEW.selected_keywords) > 3
        OR cardinality(NEW.keywords) < 1
        OR array_position(NEW.selected_keywords, NULL) IS NOT NULL
        OR array_position(NEW.keywords, NULL) IS NOT NULL THEN
-      RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+      RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
         USING ERRCODE = '23514';
     END IF;
 
     v_rep_kw := btrim(coalesce(NEW.selected_keywords[1], ''));
-    IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE THEN
-      RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+    IF char_length(v_rep_kw) = 0
+       OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE
+       OR (NEW.selected_keywords <@ NEW.keywords) IS NOT TRUE THEN
+      RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
         USING ERRCODE = '23514';
     END IF;
 
-    NEW.selected_keywords := ARRAY[v_rep_kw];
     -- Server always generates created_at on insert to prevent client timestamp spoofing
     NEW.created_at := now();
     NEW.updated_at := now();
@@ -89,26 +91,27 @@ BEGIN
         USING ERRCODE = '22023';
     END IF;
 
-    -- Validate representative keyword whenever selected_keywords OR keywords changes
+    -- Validate selected keywords whenever selected_keywords OR keywords changes
     IF NEW.selected_keywords IS DISTINCT FROM OLD.selected_keywords
        OR NEW.keywords IS DISTINCT FROM OLD.keywords THEN
       IF NEW.selected_keywords IS NULL
          OR NEW.keywords IS NULL
-         OR cardinality(NEW.selected_keywords) IS DISTINCT FROM 1
+         OR cardinality(NEW.selected_keywords) < 1
+         OR cardinality(NEW.selected_keywords) > 3
          OR cardinality(NEW.keywords) < 1
          OR array_position(NEW.selected_keywords, NULL) IS NOT NULL
          OR array_position(NEW.keywords, NULL) IS NOT NULL THEN
-        RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+        RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
           USING ERRCODE = '23514';
       END IF;
 
       v_rep_kw := btrim(coalesce(NEW.selected_keywords[1], ''));
-      IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE THEN
-        RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+      IF char_length(v_rep_kw) = 0
+         OR (v_rep_kw = ANY(NEW.keywords)) IS NOT TRUE
+         OR (NEW.selected_keywords <@ NEW.keywords) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
           USING ERRCODE = '23514';
       END IF;
-
-      NEW.selected_keywords := ARRAY[v_rep_kw];
     END IF;
 
     -- Always preserve original creation timestamp on edit
@@ -305,20 +308,23 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
-  -- 3-valued-logic-safe representative keyword validation
+  -- 3-valued-logic-safe keyword validation (1 to 3 selected keywords contained in extracted keywords)
   IF p_selected_keywords IS NULL
      OR p_keywords IS NULL
-     OR cardinality(p_selected_keywords) IS DISTINCT FROM 1
+     OR cardinality(p_selected_keywords) < 1
+     OR cardinality(p_selected_keywords) > 3
      OR cardinality(p_keywords) < 1
      OR array_position(p_selected_keywords, NULL) IS NOT NULL
      OR array_position(p_keywords, NULL) IS NOT NULL THEN
-    RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+    RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
       USING ERRCODE = '23514';
   END IF;
 
   v_rep_kw := btrim(coalesce(p_selected_keywords[1], ''));
-  IF char_length(v_rep_kw) = 0 OR (v_rep_kw = ANY(p_keywords)) IS NOT TRUE THEN
-    RAISE EXCEPTION 'Exactly one representative keyword from extracted keywords must be selected.'
+  IF char_length(v_rep_kw) = 0
+     OR (v_rep_kw = ANY(p_keywords)) IS NOT TRUE
+     OR (p_selected_keywords <@ p_keywords) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Between 1 and 3 keywords from extracted keywords must be selected.'
       USING ERRCODE = '23514';
   END IF;
 
@@ -396,7 +402,7 @@ BEGIN
     v_trimmed_text,
     p_emotion,
     p_keywords,
-    ARRAY[v_rep_kw],
+    p_selected_keywords,
     coalesce(p_summary, ''),
     coalesce(p_analysis_source, 'sample')
   )

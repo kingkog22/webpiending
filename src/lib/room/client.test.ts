@@ -286,6 +286,160 @@ describe("Step 6: Supabase Personal Room · Theme · Furniture · Streak · Rewa
     expect(layoutPayload.streak_count).toBeUndefined();
     expect(layoutPayload.clovers).toBeUndefined();
     expect(layoutPayload.diary_reward_dates).toBeUndefined();
+    expect(layoutPayload.redeemed_coupons).toBeUndefined();
+  });
+
+  it("redeems 'webpiending' coupon (+10,000 clovers, +4 tickets), blocks duplicates, rejects invalid/typo codes, isolates across accounts, and preserves v15->v16 persisted data", async () => {
+    useStore.getState().resetDemo();
+    const initialClovers = useStore.getState().clovers;
+    const initialTickets = useStore.getState().tickets;
+
+    // 1. Invalid / typo coupon codes are rejected
+    const invalidRes = useStore.getState().redeemCoupon("webpiendng-typo");
+    expect(invalidRes).toEqual({
+      ok: false,
+      reason: "invalid_code",
+      message: "유효하지 않은 쿠폰 코드예요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers);
+    expect(useStore.getState().tickets).toBe(initialTickets);
+
+    // 2. Valid coupon (with surrounding whitespace & mixed case) grants +10,000 clovers and +4 tickets
+    const validRes = useStore.getState().redeemCoupon("  WebPiending  ");
+    expect(validRes).toEqual({
+      ok: true,
+      code: "webpiending",
+      addedClovers: 10000,
+      addedTickets: 4,
+      clovers: initialClovers + 10000,
+      tickets: initialTickets + 4,
+      redeemedCoupons: ["webpiending"],
+      message: "🎉 쿠폰이 적용되었어요! 클로버 10,000개와 테마 선택권 4개를 받았어요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers + 10000);
+    expect(useStore.getState().tickets).toBe(initialTickets + 4);
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // 3. Duplicate redemption is blocked locally
+    const dupLocalRes = useStore.getState().redeemCoupon("webpiending");
+    expect(dupLocalRes).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+    expect(useStore.getState().clovers).toBe(initialClovers + 10000);
+    expect(useStore.getState().tickets).toBe(initialTickets + 4);
+
+    // 4. Remote Supabase RPC coupon redemption & server duplicate prevention
+    useStore.getState().resetDemo();
+    const rpcMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          code: "webpiending",
+          addedClovers: 10000,
+          addedTickets: 4,
+          clovers: 10150,
+          tickets: 5,
+          redeemedCoupons: ["webpiending"],
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: null,
+        error: { code: "23505", message: "Coupon already redeemed." },
+      });
+
+    const { client: baseClient } = createMockRoomSupabase();
+    const rpcClient = {
+      ...baseClient,
+      rpc: rpcMock,
+    } as unknown as SupabaseClient<Database>;
+    const api = createSupabaseRoomClient(rpcClient);
+
+    // Typo rejected before RPC call
+    const remoteInvalid = await api.redeemCoupon("wrong-code");
+    expect(remoteInvalid).toEqual({
+      ok: false,
+      reason: "invalid_code",
+      message: "유효하지 않은 쿠폰 코드예요.",
+    });
+    expect(rpcMock).not.toHaveBeenCalled();
+
+    // Valid RPC redemption updates store clovers, tickets, and redeemedCoupons
+    const remoteSuccess = await api.redeemCoupon("  WEBPIENDING ");
+    expect(rpcMock).toHaveBeenCalledWith("redeem_coupon", { p_code: "webpiending" });
+    expect(remoteSuccess.ok).toBe(true);
+    expect(useStore.getState().clovers).toBe(10150);
+    expect(useStore.getState().tickets).toBe(5);
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // Re-applying same server coupon payload is idempotent (never double-adds clovers/tickets)
+    useStore.getState().applyServerCouponRedemption({
+      code: "webpiending",
+      addedClovers: 10000,
+      addedTickets: 4,
+      clovers: 10150,
+      tickets: 5,
+      redeemedCoupons: ["webpiending"],
+    });
+    expect(useStore.getState().clovers).toBe(10150);
+    expect(useStore.getState().tickets).toBe(5);
+
+    // Second attempt is blocked by redeemedCoupons ledger
+    const remoteDup = await api.redeemCoupon("webpiending");
+    expect(remoteDup).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+
+    // Even if local ledger was cleared (e.g., new browser session before sync), server 23505 blocks duplicate
+    useStore.setState({ redeemedCoupons: [] });
+    const serverDup = await api.redeemCoupon("webpiending");
+    expect(serverDup).toEqual({
+      ok: false,
+      reason: "already_redeemed",
+      message: "이미 사용한 쿠폰이에요.",
+    });
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // 5. Account switch isolates redeemedCoupons even if new user's remote payload omits redeemedCoupons
+    useStore.setState({ roomOwnerId: "u-a", redeemedCoupons: ["webpiending"] });
+    const partialRemoteForB = rowToPersonalRoomState(sampleRoomRow);
+    delete (partialRemoteForB as { redeemedCoupons?: string[] }).redeemedCoupons;
+    useStore.getState().applyRemotePersonalRoom("u-b", partialRemoteForB);
+    expect(useStore.getState().roomOwnerId).toBe("u-b");
+    expect(useStore.getState().redeemedCoupons).toEqual([]);
+
+    // Same user with partial remote response preserves existing redeemedCoupons
+    useStore.setState({ roomOwnerId: "u-b", redeemedCoupons: ["webpiending"] });
+    useStore.getState().applyRemotePersonalRoom("u-b", partialRemoteForB);
+    expect(useStore.getState().redeemedCoupons).toEqual(["webpiending"]);
+
+    // 6. Persist v15 -> v16 migration preserves all existing user data and initializes redeemedCoupons
+    const migrate = useStore.persist.getOptions().migrate!;
+    const v15State = {
+      clovers: 320,
+      tickets: 2,
+      theme: "winter",
+      ownedThemes: ["basic", "winter"],
+      basicRoomColor: "pink",
+      diaries: [{ id: "d-v15", date: "2026-11-20", createdAt: 1000, score: 8, text: "보존 일기", emotion: "joy", keywords: ["산책"], selectedKeywords: ["산책"], summary: "", analysisSource: "ai" }],
+      snapshots: { "2026-11-20": { date: "2026-11-20", theme: "winter", placements: [], basicRoomColor: "pink" } },
+      diaryRewardDates: ["2026-11-20"],
+      claimedStreaks: [7],
+      claimedTicketMilestones: [7],
+    };
+    const migrated = await migrate(v15State, 15);
+    expect(migrated.clovers).toBe(320);
+    expect(migrated.tickets).toBe(2);
+    expect(migrated.diaries).toEqual(v15State.diaries);
+    expect(migrated.snapshots).toEqual(v15State.snapshots);
+    expect(migrated.diaryRewardDates).toEqual(["2026-11-20"]);
+    expect(migrated.claimedStreaks).toEqual([7]);
+    expect(migrated.claimedTicketMilestones).toEqual([7]);
+    expect(migrated.redeemedCoupons).toEqual([]);
   });
 });
 

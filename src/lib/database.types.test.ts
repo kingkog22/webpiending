@@ -59,6 +59,8 @@ describe("Step 2, Step 5, Step 6 & Step 7: supabase/schema.sql security & schema
     expect(schemaSql).toMatch(/REVOKE ALL ON TABLE public\.user_rooms FROM PUBLIC, anon/i);
     expect(schemaSql).toMatch(/CREATE POLICY "user_rooms_select_own"[\s\S]*?FOR SELECT[\s\S]*?USING \(auth\.uid\(\) = user_id\)/i);
     expect(schemaSql).toMatch(/INSERT INTO public\.user_rooms \(user_id\)/i);
+    expect(schemaSql).toMatch(/redeemed_coupons\s+text\[\]/i);
+    expect(schemaSql).toMatch(/FUNCTION public\.redeem_coupon\(p_code text\)[\s\S]*?RETURNS jsonb[\s\S]*?SECURITY DEFINER[\s\S]*?FOR UPDATE/i);
   });
 
   it("enforces member-only RLS on shared_rooms, shared_room_members, diaries, comments, and messages", () => {

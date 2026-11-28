@@ -162,6 +162,11 @@ export function validateRepresentativeKeyword(
   return { ok: true, keyword: picked };
 }
 
+/** Maps frontend AnalysisSource ("gemini" | "ai" | "sample") to DB CHECK-compatible values ("ai" | "sample"). */
+export function toDbAnalysisSource(source: AnalysisResult["source"]): "ai" | "sample" {
+  return source === "gemini" || source === "ai" ? "ai" : "sample";
+}
+
 function generateRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -180,7 +185,11 @@ export function rowToDiary(row: DiaryRow): Diary {
     ? (row.emotion as EmotionId)
     : "calm";
   const analysisSource: AnalysisResult["source"] =
-    row.analysis_source === "ai" ? "ai" : "sample";
+    row.analysis_source === "gemini"
+      ? "gemini"
+      : row.analysis_source === "ai"
+        ? "ai"
+        : "sample";
 
   return {
     id: row.id,
@@ -484,6 +493,8 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         }
 
         const requestId = input.id?.trim() || generateRequestId();
+        // Map "gemini" to "ai" for DB column compatibility with diaries_analysis_source_check ('sample', 'ai')
+        const dbAnalysisSource = toDbAnalysisSource(input.analysisSource);
         const { data: rpcData, error: rpcError } = await client.rpc("create_personal_diary", {
           p_date: input.date,
           p_score: input.score,
@@ -492,7 +503,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
           p_keywords: normalizedKeywords,
           p_selected_keywords: normalizedSelectedKeywords,
           p_summary: input.summary ?? "",
-          p_analysis_source: input.analysisSource,
+          p_analysis_source: dbAnalysisSource,
           p_id: requestId,
         });
 
@@ -572,7 +583,9 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         updatePayload.selected_keywords = normalizedSelectedKeywords;
       }
       if (patch.summary !== undefined) updatePayload.summary = patch.summary;
-      if (patch.analysisSource !== undefined) updatePayload.analysis_source = patch.analysisSource;
+      if (patch.analysisSource !== undefined) {
+        updatePayload.analysis_source = toDbAnalysisSource(patch.analysisSource);
+      }
 
       const { data, error } = await client
         .from("diaries")

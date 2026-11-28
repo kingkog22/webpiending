@@ -312,9 +312,7 @@ export const Route = createFileRoute("/calendar")({
 });
 
 function dominant(ds: Diary[]): EmotionId {
-  const c: Record<string, number> = {};
-  ds.forEach((d) => (c[d.emotion] = (c[d.emotion] ?? 0) + 1));
-  return Object.entries(c).sort((a, b) => b[1] - a[1])[0]![0] as EmotionId;
+  return ds[0]?.emotion ?? "calm";
 }
 
 const pad2 = (n: number) => String(n).padStart(2, "0");

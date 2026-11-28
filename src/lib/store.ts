@@ -18,7 +18,7 @@ import {
   ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
   furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
-import type { ServerPersonalDiaryRewardPayload } from "./database.types";
+import type { RedeemCouponRpcResponse, ServerPersonalDiaryRewardPayload } from "./database.types";
 
 /** Korea Standard Time date key (UTC+9, no DST) — all personal/shared diaries, attendance, and snapshots are dated in KST. */
 export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -225,6 +225,7 @@ export interface PersonalRoomRemoteState {
   claimedTicketMilestones: number[];
   pendingStreakFashion: number[];
   streakTicketPaid: number[];
+  redeemedCoupons?: string[];
   attendance: Record<string, AttendanceRecord>;
   limitedClaims: Record<string, LimitedClaim>;
   characterLook: CharacterLook;
@@ -275,6 +276,34 @@ export type ThemePurchaseResult =
 export const isPersonalThemeOwned = (themeId: ThemeId, ownedThemes: readonly ThemeId[]): boolean =>
   themeId === "basic" || ownedThemes.includes(themeId);
 
+export const COUPON_REWARDS: Record<string, { clovers: number; tickets: number }> = {
+  webpiending: { clovers: 10000, tickets: 4 },
+};
+
+export const normalizeCouponCode = (rawCode: string): string => rawCode.trim().toLowerCase();
+
+export const COUPON_SUCCESS_MESSAGE =
+  "🎉 쿠폰이 적용되었어요! 클로버 10,000개와 테마 선택권 4개를 받았어요.";
+export const COUPON_INVALID_MESSAGE = "유효하지 않은 쿠폰 코드예요.";
+export const COUPON_ALREADY_REDEEMED_MESSAGE = "이미 사용한 쿠폰이에요.";
+
+export type RedeemCouponResult =
+  | {
+      ok: true;
+      code: string;
+      addedClovers: number;
+      addedTickets: number;
+      clovers: number;
+      tickets: number;
+      redeemedCoupons: string[];
+      message: string;
+    }
+  | {
+      ok: false;
+      reason: "invalid_code" | "already_redeemed" | "unauthorized" | "error";
+      message: string;
+    };
+
 interface State {
   clovers: number;
   tickets: number;
@@ -307,6 +336,8 @@ interface State {
   pendingStreakFashion: number[];
   /** streak tiers whose fashion-ticket reward was paid (incl. converted old pending fashion) — prevents double pay */
   streakTicketPaid: number[];
+  /** redeemed promo coupon codes (normalized lowercase, e.g. 'webpiending') — prevents duplicate redemption */
+  redeemedCoupons: string[];
   sharedRooms: SharedRoom[];
   pin: string | null;
   /** character looks keyed by user id — one look per user, shared by every room */
@@ -342,6 +373,10 @@ interface State {
   addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
   /** applies a diary and reward state already committed atomically by the server RPC without double-paying. */
   applyServerDiaryCreation: (diary: Diary, serverReward: ServerPersonalDiaryRewardPayload) => AddDiaryResult;
+  /** redeems a coupon code locally (case-insensitive, trimmed) and grants its reward once. */
+  redeemCoupon: (rawCode: string) => RedeemCouponResult;
+  /** applies a coupon redemption already committed atomically by the server RPC without double-paying. */
+  applyServerCouponRedemption: (payload: RedeemCouponRpcResponse) => RedeemCouponResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
   /** edits a diary written today (KST); returns false if the date is not today or validation fails. Never grants rewards or alters createdAt. */
   updateDiary: (id: string, patch: LocalDiaryUpdatePatch) => boolean;
@@ -441,6 +476,7 @@ const initial = () => {
     diaryRewardDates: [] as string[],
     pendingStreakFashion: [] as number[],
     streakTicketPaid: [] as number[],
+    redeemedCoupons: [] as string[],
     sharedRooms: [
       {
         id: "r-a", name: "우리 셋 비밀기지", code: "A7K29P", hostId: "me",
@@ -582,7 +618,7 @@ export const useStore = create<State>()(
         const paid = s.diaryRewardDates ?? [];
         const eligPrev = eligibleDiaries(s.diaries, s.rewardEpochAt);
         const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
-        const diaries = [...s.diaries, diary];
+        const diaries = [...s.diaries, diary].sort((a, b) => b.createdAt - a.createdAt);
         const eligNext = eligibleDiaries(diaries, s.rewardEpochAt);
         const streak = computeStreak(eligNext, input.date, paid);
         const earned = firstToday ? diaryCloversForStreak(streak) : ECONOMY.extraDiary;
@@ -635,9 +671,11 @@ export const useStore = create<State>()(
       applyServerDiaryCreation: (diary, serverReward) => {
         const s = get();
         const exists = s.diaries.some((d) => d.id === diary.id);
-        const diaries = exists
-          ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
-          : [...s.diaries, diary];
+        const diaries = (
+          exists
+            ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
+            : [...s.diaries, diary]
+        ).sort((a, b) => b.createdAt - a.createdAt);
 
         const milestoneDays = Array.isArray(serverReward.newStreakMilestones)
           ? serverReward.newStreakMilestones
@@ -677,6 +715,68 @@ export const useStore = create<State>()(
         };
         settledServerDiaryResults.set(diary.id, result);
         return result;
+      },
+      redeemCoupon: (rawCode) => {
+        const code = normalizeCouponCode(typeof rawCode === "string" ? rawCode : "");
+        const reward = COUPON_REWARDS[code];
+        if (!code || !reward) {
+          return {
+            ok: false,
+            reason: "invalid_code",
+            message: COUPON_INVALID_MESSAGE,
+          };
+        }
+        const s = get();
+        const redeemed = s.redeemedCoupons ?? [];
+        if (redeemed.includes(code)) {
+          return {
+            ok: false,
+            reason: "already_redeemed",
+            message: COUPON_ALREADY_REDEEMED_MESSAGE,
+          };
+        }
+        const nextClovers = s.clovers + reward.clovers;
+        const nextTickets = s.tickets + reward.tickets;
+        const nextRedeemed = [...redeemed, code];
+        set({
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+        });
+        return {
+          ok: true,
+          code,
+          addedClovers: reward.clovers,
+          addedTickets: reward.tickets,
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+          message: COUPON_SUCCESS_MESSAGE,
+        };
+      },
+      applyServerCouponRedemption: (payload) => {
+        const s = get();
+        const code = normalizeCouponCode(payload.code ?? "webpiending");
+        const nextClovers = typeof payload.clovers === "number" ? payload.clovers : s.clovers;
+        const nextTickets = typeof payload.tickets === "number" ? payload.tickets : s.tickets;
+        const nextRedeemed = Array.isArray(payload.redeemedCoupons)
+          ? Array.from(new Set([...(s.redeemedCoupons ?? []), ...payload.redeemedCoupons]))
+          : Array.from(new Set([...(s.redeemedCoupons ?? []), code]));
+        set({
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+        });
+        return {
+          ok: true,
+          code,
+          addedClovers: typeof payload.addedClovers === "number" ? payload.addedClovers : 10000,
+          addedTickets: typeof payload.addedTickets === "number" ? payload.addedTickets : 4,
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+          message: COUPON_SUCCESS_MESSAGE,
+        };
       },
       updateDiary: (id, patch) => {
         const s = get();
@@ -763,7 +863,11 @@ export const useStore = create<State>()(
         set({ diaries: s.diaries.filter((x) => x.id !== id) });
         return true;
       },
-      setDiariesForUser: (userId, diaries) => set({ diaryOwnerId: userId, diaries }),
+      setDiariesForUser: (userId, diaries) =>
+        set({
+          diaryOwnerId: userId,
+          diaries: [...diaries].sort((a, b) => b.createdAt - a.createdAt),
+        }),
       clearUserDiaries: () => set({ diaryOwnerId: null, diaries: [] }),
       applyRemotePersonalRoom: (userId, remote) =>
         set((s) => ({
@@ -783,6 +887,11 @@ export const useStore = create<State>()(
           claimedTicketMilestones: remote.claimedTicketMilestones,
           pendingStreakFashion: remote.pendingStreakFashion,
           streakTicketPaid: remote.streakTicketPaid,
+          redeemedCoupons: Array.isArray(remote.redeemedCoupons)
+            ? remote.redeemedCoupons
+            : s.roomOwnerId === userId
+              ? (s.redeemedCoupons ?? [])
+              : [],
           attendance: remote.attendance,
           limitedClaims: remote.limitedClaims,
           characterLooks: { ...s.characterLooks, [ME.id]: remote.characterLook },
@@ -812,6 +921,7 @@ export const useStore = create<State>()(
           diaryRewardDates: init.diaryRewardDates,
           pendingStreakFashion: init.pendingStreakFashion,
           streakTicketPaid: init.streakTicketPaid,
+          redeemedCoupons: init.redeemedCoupons,
           attendance: init.attendance,
           limitedClaims: init.limitedClaims,
           characterLooks: { ...s.characterLooks, [ME.id]: DEFAULT_LOOK },
@@ -1295,7 +1405,7 @@ export const useStore = create<State>()(
     {
       name: "webpiending-v1",
       skipHydration: true,
-      version: 15,
+      version: 16,
       // v0 → v1: themes become permanently owned; the free theme and the currently applied one count as owned.
       migrate: (persisted, version) => {
         const st = (persisted ?? {}) as Partial<State>;
@@ -1407,6 +1517,10 @@ export const useStore = create<State>()(
             st.theme = "basic";
           }
           st.ownedThemes = Array.from(new Set<ThemeId>(["basic", ...(st.ownedThemes ?? [])]));
+        }
+        // v15 → v16: redeemed coupons ledger (new field only; existing data untouched)
+        if (version < 16) {
+          st.redeemedCoupons = Array.isArray(st.redeemedCoupons) ? st.redeemedCoupons : [];
         }
         return st as State;
       },

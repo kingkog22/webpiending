@@ -11,6 +11,7 @@ import {
 import { dateKey, useStore, type Diary } from "@/lib/store";
 import {
   DIARY_DELETE_CONFIRM_MESSAGE,
+  EDIT_REANALYSIS_AI_FAILED_MESSAGE,
   buildCalendarReturnHref,
   deletePersonalDiary,
   hasDiaryContentChanged,
@@ -532,5 +533,88 @@ describe("STEP 13-3 diary.$id — detail lookup, mandatory AI re-analysis on edi
 
     expect(buildCalendarReturnHref("2026-11-27")).toBe("/calendar?date=2026-11-27");
     expect(buildCalendarReturnHref("invalid")).toBe("/calendar");
+  });
+
+  it("enforces Strengthened Option B on diary edit: blocks sample fallback in connected env regardless of original source, allows sample in explicit offline env, and maps gemini->ai", async () => {
+    const today = dateKey();
+    const added = useStore.getState().addDiary({
+      date: today,
+      score: 6,
+      text: "기존 샘플 일기 본문",
+      emotion: "calm",
+      keywords: ["산책", "커피"],
+      selectedKeywords: ["산책"],
+      summary: "기존 요약",
+      analysisSource: "sample",
+    });
+
+    // 1. Even when an analyzer falls back to source: "sample", requireRemoteAi=true rejects it
+    const sampleFallbackAnalyzer: DiaryAnalyzer = {
+      name: "fallback",
+      isSample: true,
+      analyze: vi.fn(async () => ({
+        emotion: "joy" as const,
+        keywords: ["와플", "카페"],
+        summary: "",
+        source: "sample" as const,
+      })),
+    };
+    const blockedReanalysis = await runDiaryEditReanalysis({
+      draftText: "수정된 본문",
+      draftScore: 9,
+      analyzer: sampleFallbackAnalyzer,
+      requireRemoteAi: true,
+    });
+    expect(blockedReanalysis).toEqual({
+      ok: false,
+      message: EDIT_REANALYSIS_AI_FAILED_MESSAGE,
+    });
+    expect(useStore.getState().diaries[0]!.text).toBe("기존 샘플 일기 본문");
+
+    // 2. saveDiaryEdit also blocks saving a sample reanalysis when requireRemoteAi=true
+    const spyUpdate = vi.fn();
+    const connectedClient: DiaryClient = { ...pendingDiaryClient, connected: true, updateDiary: spyUpdate };
+    const blockedSave = await saveDiaryEdit({
+      diary: added.diary,
+      draftText: "수정된 본문",
+      draftScore: 9,
+      reanalysis: {
+        forText: "수정된 본문",
+        forScore: 9,
+        analysis: { emotion: "joy", keywords: ["와플"], summary: "", source: "sample" },
+        selectedKeyword: "와플",
+      },
+      client: connectedClient,
+      updateDiaryLocal: useStore.getState().updateDiary,
+      requireRemoteAi: true,
+    });
+    expect(blockedSave).toEqual({
+      ok: false,
+      message: EDIT_REANALYSIS_AI_FAILED_MESSAGE,
+    });
+    expect(spyUpdate).not.toHaveBeenCalled();
+    expect(useStore.getState().diaries[0]!.text).toBe("기존 샘플 일기 본문");
+
+    // 3. Explicit offline dev env (requireRemoteAi=false, pendingDiaryClient) allows sample re-analysis & save
+    const offlineReanalysis = await runDiaryEditReanalysis({
+      draftText: "오프라인 수정 본문",
+      draftScore: 8,
+      analyzer: sampleFallbackAnalyzer,
+      requireRemoteAi: false,
+    });
+    expect(offlineReanalysis.ok).toBe(true);
+    if (!offlineReanalysis.ok) return;
+    const offlineSave = await saveDiaryEdit({
+      diary: added.diary,
+      draftText: "오프라인 수정 본문",
+      draftScore: 8,
+      reanalysis: { ...offlineReanalysis.state, selectedKeyword: "와플" },
+      client: pendingDiaryClient,
+      updateDiaryLocal: useStore.getState().updateDiary,
+      requireRemoteAi: false,
+    });
+    expect(offlineSave.ok).toBe(true);
+    expect(useStore.getState().diaries[0]!.text).toBe("오프라인 수정 본문");
+    expect(useStore.getState().diaries[0]!.selectedKeywords).toEqual(["와플"]);
   });
 });

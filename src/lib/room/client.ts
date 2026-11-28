@@ -3,19 +3,24 @@ import { DEFAULT_LOOK, type CharacterLook } from "@/components/room/Character";
 import type { AttendanceRecord, LimitedClaim } from "@/lib/attendance";
 import { ECONOMY, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import { sanitizeLook } from "@/lib/character";
-import type { Database, UserRoomRow, UserRoomUpdate } from "@/lib/database.types";
+import type { Database, RedeemCouponRpcResponse, UserRoomRow, UserRoomUpdate } from "@/lib/database.types";
 import type { GachaRecord } from "@/lib/gacha";
 import {
+  COUPON_ALREADY_REDEEMED_MESSAGE,
+  COUPON_INVALID_MESSAGE,
+  COUPON_REWARDS,
   FIXED_FURNITURE_IDS,
   ME,
   basePlacements,
   computeStreak,
   eligibleDiaries,
+  normalizeCouponCode,
   registerPersonalStateSync,
   useStore,
   type PersonalRoomRemoteState,
   type PersonalSyncScope,
   type Placement,
+  type RedeemCouponResult,
   type RoomSnapshot,
 } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
@@ -35,6 +40,7 @@ export interface RoomClient {
   readonly connected: boolean;
   getOrCreateUserRoom(): Promise<RoomResult<PersonalRoomRemoteState>>;
   saveUserRoom(patch: UserRoomUpdate): Promise<RoomResult<PersonalRoomRemoteState>>;
+  redeemCoupon(rawCode: string): Promise<RedeemCouponResult>;
 }
 
 export const ROOM_NOT_CONNECTED_MESSAGE =
@@ -50,6 +56,7 @@ export const pendingRoomClient: RoomClient = {
   connected: false,
   getOrCreateUserRoom: notConnected,
   saveUserRoom: notConnected,
+  redeemCoupon: async (rawCode) => useStore.getState().redeemCoupon(rawCode),
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -101,6 +108,7 @@ export function rowToPersonalRoomState(row: UserRoomRow): PersonalRoomRemoteStat
     ? row.pending_streak_fashion
     : [];
   const streakTicketPaid = Array.isArray(row.streak_ticket_paid) ? row.streak_ticket_paid : [];
+  const redeemedCoupons = Array.isArray(row.redeemed_coupons) ? row.redeemed_coupons : [];
 
   const attendance = isPlainObject(row.attendance)
     ? (row.attendance as unknown as Record<string, AttendanceRecord>)
@@ -135,6 +143,7 @@ export function rowToPersonalRoomState(row: UserRoomRow): PersonalRoomRemoteStat
     claimedTicketMilestones,
     pendingStreakFashion,
     streakTicketPaid,
+    redeemedCoupons,
     attendance,
     limitedClaims,
     characterLook,
@@ -171,6 +180,7 @@ export function extractUserRoomUpdatePayload(
     claimed_ticket_milestones: s.claimedTicketMilestones ?? [],
     pending_streak_fashion: s.pendingStreakFashion ?? [],
     streak_ticket_paid: s.streakTicketPaid ?? [],
+    redeemed_coupons: s.redeemedCoupons ?? [],
     attendance: s.attendance ?? {},
     limited_claims: s.limitedClaims ?? {},
     character_look: s.characterLooks?.[ME.id] ?? DEFAULT_LOOK,
@@ -398,6 +408,75 @@ export function createSupabaseRoomClient(client: SupabaseClient<Database>): Room
         }
 
         return { ok: true, data: rowToPersonalRoomState(data) };
+      });
+    },
+
+    async redeemCoupon(rawCode) {
+      return enqueueSave(async () => {
+        const code = normalizeCouponCode(typeof rawCode === "string" ? rawCode : "");
+        if (!code || !(code in COUPON_REWARDS)) {
+          return {
+            ok: false,
+            reason: "invalid_code",
+            message: COUPON_INVALID_MESSAGE,
+          };
+        }
+
+        if ((useStore.getState().redeemedCoupons ?? []).includes(code)) {
+          return {
+            ok: false,
+            reason: "already_redeemed",
+            message: COUPON_ALREADY_REDEEMED_MESSAGE,
+          };
+        }
+
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) {
+          return {
+            ok: false,
+            reason: "unauthorized",
+            message: auth.message,
+          };
+        }
+
+        const { data, error } = await client.rpc("redeem_coupon", {
+          p_code: code,
+        });
+
+        if (error || !data) {
+          const e = (error ?? {}) as ErrorLike;
+          const errCode = (e.code ?? "").toLowerCase();
+          const errMsg = `${e.message ?? ""} ${e.details ?? ""}`.toLowerCase();
+
+          if (errCode === "23505" || errMsg.includes("already redeemed")) {
+            const curRedeemed = useStore.getState().redeemedCoupons ?? [];
+            if (!curRedeemed.includes(code)) {
+              useStore.setState({ redeemedCoupons: [...curRedeemed, code] });
+            }
+            return {
+              ok: false,
+              reason: "already_redeemed",
+              message: COUPON_ALREADY_REDEEMED_MESSAGE,
+            };
+          }
+
+          if (errCode === "22023" || errMsg.includes("invalid coupon")) {
+            return {
+              ok: false,
+              reason: "invalid_code",
+              message: COUPON_INVALID_MESSAGE,
+            };
+          }
+
+          const mapped = mapSupabaseRoomError(error);
+          return {
+            ok: false,
+            reason: mapped.reason === "unauthorized" ? "unauthorized" : "error",
+            message: mapped.message,
+          };
+        }
+
+        return useStore.getState().applyServerCouponRedemption(data as RedeemCouponRpcResponse);
       });
     },
   };

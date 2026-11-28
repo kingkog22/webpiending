@@ -1,16 +1,43 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import type { EmotionId } from "@/lib/ai/analyzer";
 import { EMOTIONS } from "@/lib/emotions";
 import { useStore, useStreak } from "@/lib/store";
 
 /** wallet: pass a shared room's own balance to show it instead of the personal one (never mixed). */
-export function TopBar({ title, wallet, showRewards }: { title?: string; wallet?: { clovers: number; tickets: number; label: string }; showRewards?: boolean }) {
+export function TopBar({
+  title,
+  wallet,
+  showRewards,
+  showBack = true,
+  onBack,
+}: {
+  title?: string;
+  wallet?: { clovers: number; tickets: number; label: string };
+  showRewards?: boolean;
+  showBack?: boolean;
+  onBack?: (() => void) | undefined;
+}) {
+  const router = useRouter();
+  const nav = useNavigate();
   const myClovers = useStore((s) => s.clovers);
   const myTickets = useStore((s) => s.tickets);
   const clovers = wallet ? wallet.clovers : myClovers;
   const tickets = wallet ? wallet.tickets : myTickets;
   const streak = useStreak();
+
+  const handleBack = () => {
+    if (onBack) {
+      onBack();
+      return;
+    }
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.history.back();
+    } else {
+      void nav({ to: "/" });
+    }
+  };
+
   return (
     <header className="fixed left-0 right-0 top-0 z-30 flex items-center justify-between gap-2 whitespace-nowrap px-3 py-3 pointer-events-none sm:px-6 sm:py-4">
       <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
@@ -23,6 +50,16 @@ export function TopBar({ title, wallet, showRewards }: { title?: string; wallet?
       </div>
       {title && <h1 className="pointer-events-auto hidden font-display text-2xl md:block">{title}</h1>}
       <nav className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+        {showBack && (
+          <button
+            type="button"
+            onClick={handleBack}
+            aria-label="돌아가기"
+            className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-secondary sm:px-4 sm:py-2"
+          >
+            ←<span className="hidden sm:inline"> 돌아가기</span>
+          </button>
+        )}
         {showRewards && <Link to="/rewards" aria-label="나의 보상" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-mint sm:px-4 sm:py-2">🎁<span className="hidden sm:inline"> 나의 보상</span></Link>}
         <Link to="/" aria-label="처음으로" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-secondary sm:px-4 sm:py-2">🏠<span className="hidden sm:inline"> 처음으로</span></Link>
         <Link to="/calendar" aria-label="캘린더" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-accent sm:px-4 sm:py-2">📅<span className="hidden sm:inline"> 캘린더</span></Link>

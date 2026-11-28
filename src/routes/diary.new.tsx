@@ -11,6 +11,7 @@ import {
 } from "@/lib/diary/client";
 import { EMOTIONS } from "@/lib/emotions";
 import { dateKey, useStore, type AddDiaryResult, type Diary } from "@/lib/store";
+import { isSupabaseConfigured } from "@/lib/supabase";
 
 export const Route = createFileRoute("/diary/new")({
   validateSearch: (s: Record<string, unknown>): { score?: number } => {
@@ -527,8 +528,17 @@ function NewDiary() {
             <div className="flex items-center gap-3">
               <EmotionFace emotion={analysis.emotion} size={52} />
               <div className="font-display text-lg">{EMOTIONS[analysis.emotion].name}</div>
-              {activeAnalyzer.isSample && <span className="chip ml-auto text-xs text-muted-foreground">샘플 분석</span>}
+              {analysis.source === "gemini" ? (
+                <span className="chip ml-auto text-xs text-primary">✨ Gemini AI 분석</span>
+              ) : (
+                <span className="chip ml-auto text-xs text-muted-foreground">샘플 분석 (대체 분석)</span>
+              )}
             </div>
+            {isSupabaseConfigured && analysis.source === "sample" && (
+              <p className="mt-3 rounded-2xl border border-border bg-butter/70 px-3.5 py-2.5 text-xs text-foreground/85" role="status">
+                AI 분석 서버와 연결되지 않아 대체(샘플) 분석 결과를 표시하고 있어요. 그대로 저장하거나 내용을 다듬어 다시 분석할 수 있어요.
+              </p>
+            )}
             <h3 className="mt-5 text-lg">캘린더에 남길 대표 키워드</h3>
             <p className="mt-1 text-sm text-muted-foreground">
               오늘의 일기를 대표하는 키워드 1개를 선택해 주세요.
@@ -598,7 +608,7 @@ function NewDiary() {
               </div>
             ))}
             <div className="mt-6 flex gap-2">
-              <Btn variant="soft" className="flex-1" onClick={() => nav({ to: "/personal-room" })}>방 꾸미러 가기</Btn>
+              <Btn variant="soft" className="flex-1" onClick={() => nav({ to: "/calendar" })}>📅 캘린더로 가기</Btn>
               <Btn className="flex-1" onClick={() => nav({ to: "/diary/$id", params: { id: result.diary.id } })}>일기 보기</Btn>
             </div>
           </div>

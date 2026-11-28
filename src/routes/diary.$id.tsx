@@ -1,5 +1,5 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { createFileRoute, Link, useBlocker, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EmotionFace, Modal, PinGate, TopBar } from "@/components/ui-kit";
 import { activeAnalyzer, type AnalysisResult, type DiaryAnalyzer } from "@/lib/ai/analyzer";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/lib/diary/client";
 import { EMOTIONS } from "@/lib/emotions";
 import { dateKey, useStore, type Diary, type LocalDiaryUpdatePatch } from "@/lib/store";
+import { isSupabaseConfigured } from "@/lib/supabase";
 import { selectSingleRepresentativeKeyword } from "@/routes/diary.new";
 
 export const Route = createFileRoute("/diary/$id")({
@@ -80,6 +81,34 @@ export function hasDiaryContentChanged(diary: Diary, draftText: string, draftSco
   return draftText.trim() !== diary.text.trim() || draftScore !== diary.score;
 }
 
+/**
+ * Returns true when an active diary edit has unsaved changes compared to the persisted diary:
+ * - edited body text or mood score
+ * - unsaved AI re-analysis result (including newly picked representative keyword)
+ * - pending representative keyword different from the persisted representative keyword
+ * Entering edit mode without changes, or reverting all edits back to saved values, returns false.
+ */
+export function hasUnsavedDiaryEdit(params: {
+  editing: boolean;
+  diary: Diary | null;
+  draftText: string;
+  draftScore: number;
+  reanalysis: EditReanalysisState | null;
+  pendingRepresentativeKeyword?: string | null;
+}): boolean {
+  const { editing, diary, draftText, draftScore, reanalysis, pendingRepresentativeKeyword } = params;
+  if (!editing || !diary) return false;
+  if (hasDiaryContentChanged(diary, draftText, draftScore)) return true;
+  if (reanalysis !== null) return true;
+  if (
+    pendingRepresentativeKeyword != null &&
+    pendingRepresentativeKeyword.trim() !== (getRepresentativeKeyword(diary) ?? "")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Returns true only when `reanalysis` matches the exact current trimmed text and mood score. */
 export function isEditReanalysisValid(
   reanalysis: EditReanalysisState | null,
@@ -94,13 +123,28 @@ export type RunEditReanalysisResult =
   | { ok: true; state: EditReanalysisState }
   | { ok: false; message: string };
 
-/** Runs AI re-analysis for an edited diary without mutating saved data or fabricating keywords. */
+export const EDIT_REANALYSIS_AI_FAILED_MESSAGE =
+  "AI 분석에 실패했어요. 잠시 후 다시 시도해 주세요. 기존에 저장된 일기와 분석 결과는 그대로 유지돼요.";
+
+/**
+ * Runs AI re-analysis for an edited diary without mutating saved data or fabricating keywords.
+ * Strengthened Option B:
+ * - In connected Supabase environments (`requireRemoteAi = true`), real remote AI success is mandatory;
+ *   any remote failure or `sample` fallback is rejected so existing diary & analysis remain untouched.
+ * - Only explicit offline dev environments (`requireRemoteAi = false`) permit `sample` re-analysis.
+ */
 export async function runDiaryEditReanalysis(params: {
   draftText: string;
   draftScore: number;
   analyzer?: DiaryAnalyzer;
+  requireRemoteAi?: boolean;
 }): Promise<RunEditReanalysisResult> {
-  const { draftText, draftScore, analyzer = activeAnalyzer } = params;
+  const {
+    draftText,
+    draftScore,
+    analyzer = activeAnalyzer,
+    requireRemoteAi = isSupabaseConfigured,
+  } = params;
   const trimmed = draftText.trim();
   if (!trimmed) {
     return { ok: false, message: "일기 내용을 입력해 주세요." };
@@ -109,14 +153,22 @@ export async function runDiaryEditReanalysis(params: {
     return { ok: false, message: "기분 점수는 1~10점 사이여야 해요." };
   }
   try {
-    const r = await analyzer.analyze(trimmed, draftScore);
+    const r = await analyzer.analyze(trimmed, draftScore, { requireRemoteAi });
+    if (requireRemoteAi && r.source === "sample") {
+      return {
+        ok: false,
+        message: EDIT_REANALYSIS_AI_FAILED_MESSAGE,
+      };
+    }
     const cleanedKeywords = Array.isArray(r.keywords)
       ? r.keywords.map((k) => (typeof k === "string" ? k.trim() : "")).filter(Boolean)
       : [];
     if (cleanedKeywords.length === 0) {
       return {
         ok: false,
-        message: "대표 키워드를 추출하지 못했어요. 내용을 조금 더 적거나 다시 분석해 주세요.",
+        message: requireRemoteAi
+          ? EDIT_REANALYSIS_AI_FAILED_MESSAGE
+          : "대표 키워드를 추출하지 못했어요. 내용을 조금 더 적거나 다시 분석해 주세요.",
       };
     }
     return {
@@ -132,7 +184,7 @@ export async function runDiaryEditReanalysis(params: {
   } catch {
     return {
       ok: false,
-      message: "일기 분석 중 문제가 발생했어요. 다시 분석하기를 눌러 주세요.",
+      message: EDIT_REANALYSIS_AI_FAILED_MESSAGE,
     };
   }
 }
@@ -159,6 +211,7 @@ export async function saveDiaryEdit(params: {
   client: DiaryClient;
   updateDiaryLocal: (id: string, patch: LocalDiaryUpdatePatch) => boolean;
   todayKst?: string;
+  requireRemoteAi?: boolean;
 }): Promise<SaveDiaryEditResult> {
   const {
     diary,
@@ -168,6 +221,7 @@ export async function saveDiaryEdit(params: {
     client,
     updateDiaryLocal,
     todayKst = dateKey(),
+    requireRemoteAi = isSupabaseConfigured || client.connected,
   } = params;
 
   if (!isDiaryEditableToday(diary.date, todayKst)) {
@@ -189,6 +243,13 @@ export async function saveDiaryEdit(params: {
     return {
       ok: false,
       message: "본문이나 기분 점수를 수정했어요. 저장 전에 AI 다시 분석하기를 먼저 실행해 주세요.",
+    };
+  }
+
+  if (requireRemoteAi && reanalysis.analysis.source === "sample") {
+    return {
+      ok: false,
+      message: EDIT_REANALYSIS_AI_FAILED_MESSAGE,
     };
   }
 
@@ -328,7 +389,7 @@ export async function deletePersonalDiary(params: {
   return { ok: true, deletedDate: diary.date };
 }
 
-function DiaryDetail() {
+export function DiaryDetail() {
   const { id } = Route.useParams();
   const nav = useNavigate();
   const cachedDiary = useStore((s) => s.diaries.find((d) => d.id === id));
@@ -347,20 +408,20 @@ function DiaryDetail() {
   const [reanalysis, setReanalysis] = useState<EditReanalysisState | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const hasUnsavedEditRef = useRef(false);
   const analyzeSeqRef = useRef(0);
 
   // Reset edit/re-analysis draft cleanly if account switches or diary ID changes
   useEffect(() => {
     analyzeSeqRef.current += 1;
+    hasUnsavedEditRef.current = false;
     setEditing(false);
     setReanalysis(null);
     setAnalyzing(false);
     setConfirmDeleteOpen(false);
-    setConfirmLeaveOpen(false);
     setErr(null);
   }, [id, diaryOwnerId]);
 
@@ -398,22 +459,60 @@ function DiaryDetail() {
 
   const diary = cachedDiary ?? remoteDiary;
 
-  const hasUnsavedEdit = Boolean(
-    editing &&
-      diary &&
-      (hasDiaryContentChanged(diary, draft, score) || reanalysis !== null),
-  );
+  const hasUnsavedEdit = hasUnsavedDiaryEdit({
+    editing,
+    diary,
+    draftText: draft,
+    draftScore: score,
+    reanalysis,
+  });
+  hasUnsavedEditRef.current = hasUnsavedEdit;
 
-  // Browser tab/reload guard while there are unsaved diary edits
+  // Hard-block internal SPA navigation & browser back/forward while a save/delete request is in flight
+  const shouldHardBlockNavigation = useCallback(() => busyRef.current, []);
+  useBlocker({
+    shouldBlockFn: shouldHardBlockNavigation,
+    enableBeforeUnload: false,
+    withResolver: false,
+  });
+
+  // Prompt confirmation modal on any SPA navigation or browser back/forward with unsaved edits
+  const shouldPromptUnsavedLeave = useCallback(
+    ({
+      current,
+      next,
+    }: {
+      current: { pathname: string; search: unknown };
+      next: { pathname: string; search: unknown };
+    }) => {
+      if (busyRef.current) return false;
+      if (!hasUnsavedEditRef.current) return false;
+      if (
+        current.pathname === next.pathname &&
+        JSON.stringify(current.search) === JSON.stringify(next.search)
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [],
+  );
+  const leaveBlocker = useBlocker({
+    shouldBlockFn: shouldPromptUnsavedLeave,
+    enableBeforeUnload: false,
+    withResolver: true,
+  });
+
+  // Browser tab/reload/external navigation guard while there are unsaved diary edits or an active save
   useEffect(() => {
-    if (!hasUnsavedEdit || typeof window === "undefined") return;
+    if ((!hasUnsavedEdit && !busy) || typeof window === "undefined") return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasUnsavedEdit]);
+  }, [hasUnsavedEdit, busy]);
 
   if (loadingRemote) {
     return (
@@ -540,6 +639,7 @@ function DiaryDetail() {
       if (outcome.diary && !cachedDiary) {
         setRemoteDiary(outcome.diary);
       }
+      hasUnsavedEditRef.current = false;
       setEditing(false);
       setReanalysis(null);
     } finally {
@@ -549,7 +649,8 @@ function DiaryDetail() {
   };
 
   const handleCancelEdit = () => {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    hasUnsavedEditRef.current = false;
     analyzeSeqRef.current += 1;
     setAnalyzing(false);
     setEditing(false);
@@ -558,11 +659,23 @@ function DiaryDetail() {
   };
 
   const handleReturnToCalendar = () => {
-    if (hasUnsavedEdit) {
-      setConfirmLeaveOpen(true);
-      return;
-    }
+    if (busyRef.current || busy) return;
     void nav({ href: calendarReturnHref });
+  };
+
+  const handleConfirmLeave = () => {
+    if (busyRef.current || busy) return;
+    hasUnsavedEditRef.current = false;
+    analyzeSeqRef.current += 1;
+    setAnalyzing(false);
+    setEditing(false);
+    setReanalysis(null);
+    setErr(null);
+    leaveBlocker.proceed?.();
+  };
+
+  const handleStayEditing = () => {
+    leaveBlocker.reset?.();
   };
 
   const handleSelectKeyword = async (candidate: string) => {
@@ -607,6 +720,9 @@ function DiaryDetail() {
         return;
       }
       setConfirmDeleteOpen(false);
+      hasUnsavedEditRef.current = false;
+      busyRef.current = false;
+      setBusy(false);
       await nav({ href: buildCalendarReturnHref(outcome.deletedDate), replace: true });
     } finally {
       busyRef.current = false;
@@ -616,7 +732,7 @@ function DiaryDetail() {
 
   return (
     <div className="min-h-screen bg-dots px-4 pb-16 pt-28">
-      <TopBar />
+      <TopBar onBack={handleReturnToCalendar} />
       <article className="panel mx-auto max-w-2xl p-5 animate-float-up sm:p-8">
         <div className="flex flex-wrap items-center gap-4">
           <EmotionFace emotion={diary.emotion} size={64} />
@@ -626,6 +742,13 @@ function DiaryDetail() {
               <span className="chip">{time}</span>
               <span className="chip">기분 {diary.score}/10</span>
               <span className="chip text-primary">{EMOTIONS[diary.emotion].name}</span>
+              {diary.analysisSource === "gemini" ? (
+                <span className="chip text-xs text-primary">✨ Gemini AI 분석</span>
+              ) : diary.analysisSource === "ai" ? (
+                <span className="chip text-xs text-primary">✨ AI 분석</span>
+              ) : (
+                <span className="chip text-xs text-muted-foreground">샘플 분석</span>
+              )}
               {representativeKeyword && (
                 <span className="chip border-primary/40 bg-primary/10 text-primary">
                   #{representativeKeyword}
@@ -766,7 +889,6 @@ function DiaryDetail() {
             {err && <p className="mt-3 text-sm text-destructive" role="alert">{err}</p>}
           </>
         )}
-
         {!editing && (
           <>
             <h3 className="mt-8 border-t border-border pt-6 text-lg">캘린더에 남길 대표 키워드</h3>
@@ -858,28 +980,24 @@ function DiaryDetail() {
         </div>
       </article>
 
-      <Modal open={confirmLeaveOpen} onClose={() => setConfirmLeaveOpen(false)}>
+      <Modal open={leaveBlocker.status === "blocked"} onClose={handleStayEditing}>
         <div className="text-center">
           <div className="text-4xl">📝</div>
           <h2 className="mt-2 font-display text-xl">수정 중인 내용이 있어요</h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            저장하지 않고 나가면 수정한 내용이 사라져요. 캘린더로 돌아갈까요?
+            저장하지 않고 나가면 수정한 내용이 사라져요. 이 페이지를 나갈까요?
           </p>
           <div className="mt-6 flex gap-2">
             <button
               type="button"
-              onClick={() => setConfirmLeaveOpen(false)}
+              onClick={handleStayEditing}
               className="flex-1 rounded-2xl border-2 border-border bg-background py-3 font-display text-sm hover:bg-muted"
             >
               계속 수정하기
             </button>
             <button
               type="button"
-              onClick={() => {
-                setConfirmLeaveOpen(false);
-                handleCancelEdit();
-                void nav({ href: calendarReturnHref });
-              }}
+              onClick={handleConfirmLeave}
               className="flex-1 rounded-2xl bg-primary py-3 font-display text-sm text-primary-foreground transition hover:opacity-95"
             >
               나가기

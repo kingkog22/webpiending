@@ -93,6 +93,15 @@ export type CreatePersonalDiaryRpcResponse = {
   reward: ServerPersonalDiaryRewardPayload;
 };
 
+export type RedeemCouponRpcResponse = {
+  code: string;
+  addedClovers: number;
+  addedTickets: number;
+  clovers: number;
+  tickets: number;
+  redeemedCoupons: string[];
+};
+
 export type UserRoomRow = {
   user_id: string;
   theme: string;
@@ -112,6 +121,7 @@ export type UserRoomRow = {
   claimed_ticket_milestones: number[];
   pending_streak_fashion: number[];
   streak_ticket_paid: number[];
+  redeemed_coupons?: string[];
   attendance: unknown;
   limited_claims: unknown;
   character_look: unknown;
@@ -140,6 +150,7 @@ export type UserRoomInsert = {
   claimed_ticket_milestones?: number[];
   pending_streak_fashion?: number[];
   streak_ticket_paid?: number[];
+  redeemed_coupons?: string[];
   attendance?: unknown;
   limited_claims?: unknown;
   character_look?: unknown;
@@ -168,6 +179,7 @@ export type UserRoomUpdate = {
   claimed_ticket_milestones?: number[];
   pending_streak_fashion?: number[];
   streak_ticket_paid?: number[];
+  redeemed_coupons?: string[];
   attendance?: unknown;
   limited_claims?: unknown;
   character_look?: unknown;
@@ -442,6 +454,12 @@ export type Database = {
           p_id?: string | null;
         };
         Returns: CreatePersonalDiaryRpcResponse;
+      };
+      redeem_coupon: {
+        Args: {
+          p_code: string;
+        };
+        Returns: RedeemCouponRpcResponse;
       };
       is_shared_room_member: {
         Args: { target_room_id: string };

@@ -169,15 +169,21 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     expect(getRepresentativeKeyword(legacyEmpty)).toBeNull();
   });
 
-  it("validates representative keyword (including null/empty/whitespace edge cases and keywords-only update) and allows duplicate keywords across diaries", async () => {
-    expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이"])).toEqual({
+  it("validates single representative keyword strictly (exactly 1 from AI-extracted keywords), preserves full keywords array, and maps gemini->ai on create and update", async () => {
+    expect(validateRepresentativeKeyword(["고양이", "산책", "카페", "와플"], ["고양이"])).toEqual({
       ok: true,
       keyword: "고양이",
     });
 
     // Rejects 0 keywords, 2+ keywords, null/undefined, empty string, whitespace string, or unextracted keyword
     expect(validateRepresentativeKeyword(["고양이", "산책"], []).ok).toBe(false);
-    expect(validateRepresentativeKeyword(["고양이", "산책"], ["고양이", "산책"]).ok).toBe(false);
+    expect(validateRepresentativeKeyword(["고양이", "산책", "카페"], ["고양이", "산책"]).ok).toBe(false);
+    expect(
+      validateRepresentativeKeyword(
+        ["고양이", "산책", "카페", "와플"],
+        ["고양이", "산책", "카페", "와플"],
+      ).ok,
+    ).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["시험"]).ok).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], [""]).ok).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", "산책"], ["   "]).ok).toBe(false);
@@ -186,7 +192,59 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     expect(validateRepresentativeKeyword(["고양이", ""], ["고양이"]).ok).toBe(false);
     expect(validateRepresentativeKeyword(["고양이", null as unknown as string], ["고양이"]).ok).toBe(false);
 
-    // Rejects updateDiary when AI keywords list is updated to exclude the existing representative keyword
+    // createDiary preserves full AI keywords (4+ not sliced to 3) and maps gemini -> ai for DB
+    let capturedRpcArgs: Record<string, unknown> | null = null;
+    const { client: geminiClient } = createMockDiarySupabase({
+      rpcHandler: async (_fn, args) => {
+        capturedRpcArgs = args;
+        const row: DiaryRow = {
+          ...sampleRow,
+          id: "d-gemini-1",
+          keywords: args["p_keywords"] as string[],
+          selected_keywords: args["p_selected_keywords"] as string[],
+          analysis_source: String(args["p_analysis_source"]),
+        };
+        return {
+          data: {
+            diary: row,
+            reward: {
+              firstOfDay: true,
+              earned: 24,
+              milestoneClovers: 0,
+              totalEarnedClovers: 24,
+              earnedTickets: 0,
+              newStreakMilestones: [],
+              newTicketMilestones: [],
+              streak: 1,
+              totalDiaryDays: 1,
+              clovers: 174,
+              tickets: 1,
+              diaryRewardDates: [TODAY],
+              claimedStreaks: [],
+              claimedTicketMilestones: [],
+            },
+          },
+          error: null,
+        };
+      },
+    });
+    const geminiApi = createSupabaseDiaryClient(geminiClient);
+    const createdGemini = await geminiApi.createDiary({
+      date: TODAY,
+      score: 9,
+      text: "제미나이 분석 테스트 일기",
+      emotion: "joy",
+      keywords: ["와플", "카페", "친구", "산책"],
+      selectedKeywords: ["와플"],
+      summary: "즐거운 하루",
+      analysisSource: "gemini",
+    });
+    expect(createdGemini.ok).toBe(true);
+    expect(capturedRpcArgs?.["p_keywords"]).toEqual(["와플", "카페", "친구", "산책"]);
+    expect(capturedRpcArgs?.["p_selected_keywords"]).toEqual(["와플"]);
+    expect(capturedRpcArgs?.["p_analysis_source"]).toBe("ai");
+
+    // updateDiary maps gemini -> ai, preserves full keywords, and omits analysis_source when undefined
     const todayDiary = rowToDiary({
       ...sampleRow,
       id: "d-kw-check",
@@ -197,6 +255,7 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     useStore.getState().setDiariesForUser("u-1", [todayDiary]);
     const { client, updateMock } = createMockDiarySupabase();
     const api = createSupabaseDiaryClient(client);
+
     const invalidKwUpdate = await api.updateDiary("d-kw-check", {
       keywords: ["카페", "시험"], // existing selectedKeyword "산책" is not in the new keywords list
     });
@@ -205,6 +264,30 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
       expect(invalidKwUpdate.reason).toBe("invalid_keyword");
     }
     expect(updateMock).not.toHaveBeenCalled();
+
+    const geminiUpdate = await api.updateDiary("d-kw-check", {
+      text: "재분석 수정 일기",
+      score: 8,
+      emotion: "excited",
+      keywords: ["카페", "시험", "커피", "저녁"],
+      selectedKeywords: ["커피"],
+      summary: "재분석 요약",
+      analysisSource: "gemini",
+    });
+    expect(geminiUpdate.ok).toBe(true);
+    expect(updateMock).toHaveBeenCalledWith({
+      text: "재분석 수정 일기",
+      score: 8,
+      emotion: "excited",
+      keywords: ["카페", "시험", "커피", "저녁"],
+      selected_keywords: ["커피"],
+      summary: "재분석 요약",
+      analysis_source: "ai",
+    });
+
+    updateMock.mockClear();
+    await api.updateDiary("d-kw-check", { text: "본문만 수정" });
+    expect(updateMock).toHaveBeenCalledWith({ text: "본문만 수정" });
 
     // Calendar helper: 0, 1, 2, 3, and 4+ diaries on the same date (latest 3 createdAt DESC, duplicates preserved)
     expect(getCalendarKeywordsForDate([])).toEqual([]);
@@ -708,5 +791,75 @@ describe("Personal Diary Multi-Entry, Representative Keywords, Rewards & Snapsho
     await syncUserDiariesWithSession(null, apiB);
     expect(useStore.getState().diaryOwnerId).toBeNull();
     expect(useStore.getState().diaries).toEqual([]);
+  });
+
+  it("manages multiple same-date diaries in latest-first order, pays rewards once, and supports independent edit/delete", () => {
+    useStore.getState().resetPersonalStateForGuest();
+    const initialClovers = useStore.getState().clovers;
+
+    const first = useStore.getState().addDiary({
+      id: "d-morning",
+      createdAt: 1_700_000_001_000,
+      date: TODAY,
+      score: 7,
+      text: "아침 산책 일기",
+      emotion: "calm",
+      keywords: ["산책", "아침", "공원"],
+      selectedKeywords: ["산책"],
+      summary: "아침 산책",
+      analysisSource: "gemini",
+    });
+    expect(first.earned).toBe(24);
+    expect(useStore.getState().clovers).toBe(initialClovers + 24);
+
+    const second = useStore.getState().addDiary({
+      id: "d-lunch",
+      createdAt: 1_700_000_002_000,
+      date: TODAY,
+      score: 9,
+      text: "점심 맛집 일기",
+      emotion: "joy",
+      keywords: ["점심", "파스타", "친구"],
+      selectedKeywords: ["파스타"],
+      summary: "점심 파스타",
+      analysisSource: "gemini",
+    });
+    expect(second.earned).toBe(0);
+    expect(second.rewards).toEqual([]);
+    expect(useStore.getState().clovers).toBe(initialClovers + 24);
+
+    // Latest-first order (d-lunch before d-morning)
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-lunch", "d-morning"]);
+
+    // Independent edit & single-keyword update on d-morning (2-keyword update is rejected)
+    expect(useStore.getState().updateDiary("d-morning", { text: "아침 공원 산책 수정본", score: 8 })).toBe(true);
+    useStore.getState().updateDiaryKeywords("d-morning", ["산책", "공원"]);
+    expect(useStore.getState().diaries.find((d) => d.id === "d-morning")?.selectedKeywords).toEqual(["산책"]);
+    useStore.getState().updateDiaryKeywords("d-morning", ["공원"]);
+    const morningAfterEdit = useStore.getState().diaries.find((d) => d.id === "d-morning");
+    const lunchAfterEdit = useStore.getState().diaries.find((d) => d.id === "d-lunch");
+    expect(morningAfterEdit?.text).toBe("아침 공원 산책 수정본");
+    expect(morningAfterEdit?.selectedKeywords).toEqual(["공원"]);
+    expect(morningAfterEdit?.createdAt).toBe(1_700_000_001_000);
+    expect(lunchAfterEdit?.text).toBe("점심 맛집 일기");
+
+    // Independent delete on d-morning preserves d-lunch and prevents double reward on a 3rd diary
+    expect(useStore.getState().deleteDiary("d-morning")).toBe(true);
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-lunch"]);
+
+    const third = useStore.getState().addDiary({
+      id: "d-evening",
+      createdAt: 1_700_000_003_000,
+      date: TODAY,
+      score: 8,
+      text: "저녁 독서 일기",
+      emotion: "calm",
+      keywords: ["독서", "저녁"],
+      selectedKeywords: ["독서"],
+      summary: "저녁 독서",
+      analysisSource: "gemini",
+    });
+    expect(third.earned).toBe(0);
+    expect(useStore.getState().diaries.map((d) => d.id)).toEqual(["d-evening", "d-lunch"]);
   });
 });
