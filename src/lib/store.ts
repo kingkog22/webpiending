@@ -190,6 +190,16 @@ export const isSeedDiary = (d: Diary): boolean =>
 export const eligibleDiaries = (diaries: Diary[], rewardEpochAt?: number): Diary[] =>
   rewardEpochAt ? diaries.filter((d) => d.createdAt >= rewardEpochAt && !isSeedDiary(d)) : diaries.filter((d) => !isSeedDiary(d));
 
+export interface LocalDiaryUpdatePatch {
+  text: string;
+  score: number;
+  emotion?: EmotionId | undefined;
+  keywords?: string[] | undefined;
+  selectedKeywords?: string[] | undefined;
+  summary?: string | undefined;
+  analysisSource?: AnalysisResult["source"] | undefined;
+}
+
 export interface AddDiaryResult {
   diary: Diary;
   earned: number;
@@ -333,8 +343,8 @@ interface State {
   /** applies a diary and reward state already committed atomically by the server RPC without double-paying. */
   applyServerDiaryCreation: (diary: Diary, serverReward: ServerPersonalDiaryRewardPayload) => AddDiaryResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
-  /** edits a diary written today (KST); returns false if the date is not today. Never grants rewards or alters createdAt. */
-  updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
+  /** edits a diary written today (KST); returns false if the date is not today or validation fails. Never grants rewards or alters createdAt. */
+  updateDiary: (id: string, patch: LocalDiaryUpdatePatch) => boolean;
   /** deletes a diary written today (KST) by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
   deleteDiary: (id: string) => boolean;
   /** replaces cached diaries for the given authenticated user (or clears when switching accounts). */
@@ -502,9 +512,34 @@ export function registerSharedRoomSync(handlers: SharedRoomSyncHandlers | null):
  */
 const settledServerDiaryResults = new Map<string, AddDiaryResult>();
 
-export function computeStreak(diaries: Diary[], asOf?: string): number {
-  const days = new Set(diaries.map((d) => d.date));
-  let cur = asOf ?? dateKey();
+function isValidKstDateKey(raw: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split("-").map(Number);
+  if (!y || !m || !d) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function computeStreak(
+  diaries: Diary[],
+  asOf?: string,
+  rewardDates?: readonly string[],
+): number {
+  const limit = asOf ?? dateKey();
+  const days = new Set<string>();
+  for (const d of diaries) {
+    if (typeof d.date === "string" && isValidKstDateKey(d.date) && d.date <= limit) {
+      days.add(d.date);
+    }
+  }
+  if (Array.isArray(rewardDates)) {
+    for (const rd of rewardDates) {
+      if (typeof rd === "string" && isValidKstDateKey(rd) && rd <= limit) {
+        days.add(rd);
+      }
+    }
+  }
+  let cur = limit;
   if (!asOf && !days.has(cur)) cur = shiftDateKey(cur, -1); // today not yet written — streak still alive if yesterday was written
   let n = 0;
   while (days.has(cur)) {
@@ -538,7 +573,7 @@ export const useStore = create<State>()(
             earned: 0,
             rewards: [],
             ticketRewards: [],
-            streak: computeStreak(elig, existing.date),
+            streak: computeStreak(elig, existing.date, s.diaryRewardDates),
             totalDiaryDays: (s.diaryRewardDates ?? []).length,
           };
         }
@@ -549,7 +584,7 @@ export const useStore = create<State>()(
         const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
         const diaries = [...s.diaries, diary];
         const eligNext = eligibleDiaries(diaries, s.rewardEpochAt);
-        const streak = computeStreak(eligNext, input.date);
+        const streak = computeStreak(eligNext, input.date, paid);
         const earned = firstToday ? diaryCloversForStreak(streak) : ECONOMY.extraDiary;
 
         const claimedStreaks = s.claimedStreaks ?? [];
@@ -646,11 +681,62 @@ export const useStore = create<State>()(
       updateDiary: (id, patch) => {
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
-        if (!d || d.date !== dateKey() || !patch.text.trim()) return false;
+        const trimmedText = patch.text.trim();
+        if (!d || d.date !== dateKey() || !trimmedText) return false;
+        if (!Number.isInteger(patch.score) || patch.score < 1 || patch.score > 10) return false;
+
+        let nextKeywords = d.keywords;
+        let nextSelectedKeywords = d.selectedKeywords;
+
+        if (patch.keywords !== undefined || patch.selectedKeywords !== undefined) {
+          const candidateKeywords =
+            patch.keywords !== undefined
+              ? patch.keywords.map((k) => (typeof k === "string" ? k.trim() : ""))
+              : d.keywords.map((k) => (typeof k === "string" ? k.trim() : ""));
+          const candidateSelected =
+            patch.selectedKeywords !== undefined
+              ? patch.selectedKeywords.map((k) => (typeof k === "string" ? k.trim() : ""))
+              : d.selectedKeywords.map((k) => (typeof k === "string" ? k.trim() : ""));
+
+          if (
+            !Array.isArray(candidateKeywords) ||
+            candidateKeywords.length === 0 ||
+            candidateKeywords.some((k) => !k)
+          ) {
+            return false;
+          }
+          if (
+            !Array.isArray(candidateSelected) ||
+            candidateSelected.length !== 1 ||
+            !candidateSelected[0] ||
+            !candidateKeywords.includes(candidateSelected[0])
+          ) {
+            return false;
+          }
+          nextKeywords = candidateKeywords;
+          nextSelectedKeywords = [candidateSelected[0]];
+        }
+
+        const nextEmotion = patch.emotion !== undefined ? patch.emotion : d.emotion;
+        const nextSummary = patch.summary !== undefined ? patch.summary : d.summary;
+        const nextAnalysisSource =
+          patch.analysisSource !== undefined ? patch.analysisSource : d.analysisSource;
+
         set({
           diaries: s.diaries.map((x) =>
             x.id === id
-              ? { ...x, text: patch.text.trim(), score: patch.score, createdAt: x.createdAt, updatedAt: Date.now() }
+              ? {
+                  ...x,
+                  text: trimmedText,
+                  score: patch.score,
+                  emotion: nextEmotion,
+                  keywords: nextKeywords,
+                  selectedKeywords: nextSelectedKeywords,
+                  summary: nextSummary,
+                  analysisSource: nextAnalysisSource,
+                  createdAt: x.createdAt,
+                  updatedAt: Date.now(),
+                }
               : x,
           ),
         });
@@ -1329,7 +1415,8 @@ export const useStore = create<State>()(
   ),
 );
 
-export const useStreak = () => useStore((s) => computeStreak(eligibleDiaries(s.diaries, s.rewardEpochAt)));
+export const useStreak = () =>
+  useStore((s) => computeStreak(eligibleDiaries(s.diaries, s.rewardEpochAt), undefined, s.diaryRewardDates));
 export const useAttendanceStreak = () => useStore((s) => computeAttendanceStreak(s.attendance ?? {}, kstDateKey()));
 export const useTotalDiaryDays = () => useStore((s) => (s.diaryRewardDates ?? []).length);
 

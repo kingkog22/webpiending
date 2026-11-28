@@ -147,8 +147,8 @@ export function extractUserRoomUpdatePayload(
   s: ReturnType<typeof useStore.getState>,
 ): UserRoomUpdate {
   const elig = eligibleDiaries(s.diaries ?? [], s.rewardEpochAt);
-  const streakCount = computeStreak(elig);
   const rewardDates = s.diaryRewardDates ?? [];
+  const streakCount = computeStreak(elig, undefined, rewardDates);
   const diaryDates = (s.diaries ?? []).map((d) => d.date);
   const allDates = [...rewardDates, ...diaryDates].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   const lastDiaryDate = allDates.at(-1) ?? null;

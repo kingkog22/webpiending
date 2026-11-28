@@ -59,6 +59,7 @@ export interface UpdateDiaryPatch {
   keywords?: string[];
   selectedKeywords?: string[];
   summary?: string;
+  analysisSource?: AnalysisResult["source"];
 }
 
 export interface ServerDiaryRewardSummary {
@@ -571,6 +572,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         updatePayload.selected_keywords = normalizedSelectedKeywords;
       }
       if (patch.summary !== undefined) updatePayload.summary = patch.summary;
+      if (patch.analysisSource !== undefined) updatePayload.analysis_source = patch.analysisSource;
 
       const { data, error } = await client
         .from("diaries")

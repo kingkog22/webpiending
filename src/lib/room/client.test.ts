@@ -237,5 +237,55 @@ describe("Step 6: Supabase Personal Room · Theme · Furniture · Streak · Rewa
       expect(patch.claimed_ticket_milestones).toBeUndefined();
     }
   });
+
+  it("keeps extractUserRoomUpdatePayload streak_count consistent with diaryRewardDates after deleting today's diary while layout scope still omits streak/wallet", () => {
+    useStore.getState().resetDemo();
+    const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+    const shift = (delta: number) => {
+      const [y, m, d] = today.split("-").map(Number);
+      return new Date(Date.UTC(y!, m! - 1, d! + delta)).toISOString().slice(0, 10);
+    };
+    const d1 = shift(-1);
+    const d2 = shift(-2);
+    useStore.setState({
+      diaries: [
+        {
+          id: "r-d2",
+          date: d2,
+          createdAt: 1000,
+          score: 7,
+          text: "이틀 전",
+          emotion: "calm",
+          keywords: ["휴식"],
+          selectedKeywords: ["휴식"],
+          summary: "",
+          analysisSource: "ai",
+        },
+        {
+          id: "r-d1",
+          date: d1,
+          createdAt: 2000,
+          score: 8,
+          text: "어제",
+          emotion: "joy",
+          keywords: ["산책"],
+          selectedKeywords: ["산책"],
+          summary: "",
+          analysisSource: "ai",
+        },
+      ],
+      // Today's diary was written then deleted -> diaryRewardDates still holds today
+      diaryRewardDates: [d2, d1, today],
+    });
+
+    const fullPayload = extractScopedUserRoomUpdatePayload(useStore.getState(), "full");
+    expect(fullPayload.streak_count).toBe(3);
+    expect(fullPayload.last_diary_date).toBe(today);
+
+    const layoutPayload = extractScopedUserRoomUpdatePayload(useStore.getState(), "layout");
+    expect(layoutPayload.streak_count).toBeUndefined();
+    expect(layoutPayload.clovers).toBeUndefined();
+    expect(layoutPayload.diary_reward_dates).toBeUndefined();
+  });
 });
 

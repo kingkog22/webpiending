@@ -22,7 +22,7 @@ import {
   restoreFurnitureToInitial,
   rotatePlacement,
 } from "./placement";
-import { dateKey, useStore } from "./store";
+import { computeStreak, dateKey, eligibleDiaries, useStore } from "./store";
 
 const base = { score: 5, text: "나의 일기", emotion: "joy" as const, keywords: [], selectedKeywords: [], summary: "", analysisSource: "sample" as const };
 const day = (n: number) => shiftDateKey(dateKey(), -n);
@@ -2504,5 +2504,89 @@ describe("stage 9 personal-room theme purchase, unlock, free preview & persisten
     // 16. Shared rooms & diaries untouched
     expect(JSON.stringify(useStore.getState().sharedRooms)).toBe(sharedBefore);
     expect(JSON.stringify(useStore.getState().diaries)).toBe(diariesBefore);
+  });
+});
+
+describe("STEP 13-7 regression — diary deletion preserves confirmed streak & rewardDates continuity", () => {
+  it("preserves streak 5 after deleting all of today's diaries, prevents duplicate reward on rewrite, continues to 6 next day, and resets to 1 after a real skipped day", () => {
+    useStore.getState().resetDemo();
+    const add = (d: string, text = "테스트 일기") => useStore.getState().addDiary({ ...base, date: d, text });
+
+    // 1. Seed 4 consecutive days (D-4 .. D-1)
+    add(day(4));
+    add(day(3));
+    add(day(2));
+    add(day(1));
+    expect(useStore.getState().clovers).toBe(150 + 24 * 4);
+    expect(
+      computeStreak(
+        eligibleDiaries(useStore.getState().diaries, useStore.getState().rewardEpochAt),
+        undefined,
+        useStore.getState().diaryRewardDates,
+      ),
+    ).toBe(4);
+
+    // 2. Write first diary today (D0) -> streak 5, +24 clovers
+    const firstToday = add(day(0), "오늘 첫 일기");
+    expect(firstToday.earned).toBe(24);
+    expect(firstToday.streak).toBe(5);
+    expect(useStore.getState().clovers).toBe(150 + 24 * 5);
+
+    // 3. Write extra diary today -> still streak 5 (same date counted once), +0 clovers
+    const secondToday = add(day(0), "오늘 두 번째 일기");
+    expect(secondToday.earned).toBe(0);
+    expect(secondToday.streak).toBe(5);
+    expect(useStore.getState().clovers).toBe(150 + 24 * 5);
+
+    // 4. Delete ALL of today's diaries -> streak MUST remain 5 via diaryRewardDates, clovers/tickets unchanged
+    expect(useStore.getState().deleteDiary(firstToday.diary.id)).toBe(true);
+    expect(useStore.getState().deleteDiary(secondToday.diary.id)).toBe(true);
+    expect(useStore.getState().diaries.filter((d) => d.date === day(0))).toHaveLength(0);
+    expect(useStore.getState().diaryRewardDates).toContain(day(0));
+    expect(useStore.getState().clovers).toBe(150 + 24 * 5);
+    expect(
+      computeStreak(
+        eligibleDiaries(useStore.getState().diaries, useStore.getState().rewardEpochAt),
+        undefined,
+        useStore.getState().diaryRewardDates,
+      ),
+    ).toBe(5);
+
+    // 5. Rewrite today -> still streak 5, 0 additional clovers
+    const rewrite = add(day(0), "오늘 재작성 일기");
+    expect(rewrite.earned).toBe(0);
+    expect(rewrite.streak).toBe(5);
+    expect(useStore.getState().clovers).toBe(150 + 24 * 5);
+
+    // 6. Delete today's rewritten diary again, then write TOMORROW (D+1) -> streak continues to 6!
+    expect(useStore.getState().deleteDiary(rewrite.diary.id)).toBe(true);
+    const tomorrow = shiftDateKey(day(0), 1);
+    const nextDayRes = add(tomorrow, "내일 일기");
+    expect(nextDayRes.earned).toBe(24);
+    expect(nextDayRes.streak).toBe(6);
+
+    // 7. Skip a real day (D+2 skipped, write on D+3) -> streak resets to 1
+    const afterSkip = shiftDateKey(day(0), 3);
+    const skipRes = add(afterSkip, "하루 건너뛴 일기");
+    expect(skipRes.streak).toBe(1);
+  });
+
+  it("keeps backward compatibility for 1/2-arg computeStreak calls, deduplicates overlapping dates, and ignores invalid or future rewardDates", () => {
+    const today = day(0);
+    const yesterday = day(1);
+    const future = shiftDateKey(today, 2);
+    const sampleDiaries = [
+      { ...base, id: "s1", date: yesterday, createdAt: 1000 },
+      { ...base, id: "s2", date: today, createdAt: 2000 },
+    ];
+
+    // 1-arg and 2-arg backward compatibility
+    expect(computeStreak(sampleDiaries)).toBe(2);
+    expect(computeStreak(sampleDiaries, today)).toBe(2);
+
+    // Overlapping rewardDates are never double-counted; invalid & future dates are ignored
+    expect(
+      computeStreak(sampleDiaries, today, [yesterday, today, today, future, "2026-02-30", "not-a-date"]),
+    ).toBe(2);
   });
 });
