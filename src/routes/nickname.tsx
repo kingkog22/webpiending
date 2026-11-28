@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Btn } from "@/components/ui-kit";
 import { AuthCard, Field, Notice } from "@/components/auth/AuthCard";
+import { notifyNicknameUpdated } from "@/lib/attendanceGuard";
 import { authClient } from "@/lib/auth/client";
 import { validateNickname, NICKNAME_MAX, NICKNAME_MIN } from "@/lib/auth/validation";
 
@@ -44,9 +45,14 @@ function Nickname() {
   const confirmed = check.state === "available" && check.name === name.trim();
   const onConfirm = async () => {
     if (!confirmed) return;
-    const r = await authClient.setNickname(name.trim());
-    if (r.ok) nav({ to: "/" });
-    else setCheck(r.reason === "taken" ? { state: "taken" } : { state: "message", text: r.message });
+    const trimmed = name.trim();
+    const r = await authClient.setNickname(trimmed);
+    if (r.ok) {
+      notifyNicknameUpdated(trimmed);
+      nav({ to: "/" });
+    } else {
+      setCheck(r.reason === "taken" ? { state: "taken" } : { state: "message", text: r.message });
+    }
   };
 
   return (

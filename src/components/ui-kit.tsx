@@ -1,33 +1,96 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import type { EmotionId } from "@/lib/ai/analyzer";
+import { normalizePathname } from "@/lib/attendanceGuard";
 import { EMOTIONS } from "@/lib/emotions";
 import { useStore, useStreak } from "@/lib/store";
 
 /** wallet: pass a shared room's own balance to show it instead of the personal one (never mixed). */
-export function TopBar({ title, wallet, showRewards }: { title?: string; wallet?: { clovers: number; tickets: number; label: string }; showRewards?: boolean }) {
+export function TopBar({
+  title,
+  wallet,
+  showRewards,
+  showBack = true,
+  onBack,
+}: {
+  title?: string;
+  wallet?: { clovers: number; tickets: number; label: string };
+  showRewards?: boolean;
+  showBack?: boolean;
+  onBack?: (() => void) | undefined;
+}) {
+  const router = useRouter();
+  const nav = useNavigate();
+  const rawPathname = useRouterState({ select: (s) => s.location.pathname });
+  const pathname = normalizePathname(rawPathname);
   const myClovers = useStore((s) => s.clovers);
   const myTickets = useStore((s) => s.tickets);
   const clovers = wallet ? wallet.clovers : myClovers;
   const tickets = wallet ? wallet.tickets : myTickets;
   const streak = useStreak();
+
+  const isHome = pathname === "/";
+  const isCalendar = pathname === "/calendar";
+  const isSettings = pathname === "/settings";
+  const isRewards = pathname === "/rewards";
+  const isPersonalRoom = pathname === "/personal-room";
+
+  const effectiveShowBack = showBack && !isHome;
+  const showHomeLink = !isHome;
+  const showCalendarLink = !isCalendar;
+  const showPersonalRoomLink = (isCalendar || isSettings || isRewards) && !isPersonalRoom;
+  const showSettingsLink = !isSettings;
+  const showRewardsLink = Boolean(showRewards && !isRewards);
+
+  const handleBack = () => {
+    if (onBack) {
+      onBack();
+      return;
+    }
+    if (typeof router.history.canGoBack === "function" && router.history.canGoBack()) {
+      router.history.back();
+    } else {
+      void nav({ to: "/" });
+    }
+  };
+
   return (
-    <header className="fixed left-0 right-0 top-0 z-30 flex items-center justify-between gap-2 whitespace-nowrap px-3 py-3 pointer-events-none sm:px-6 sm:py-4">
-      <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
-        {wallet && <div className="hidden rounded-full border-2 border-border bg-mint px-3 py-2 text-xs font-display shadow-soft sm:block">{wallet.label}</div>}
-        <div className="flex items-center gap-1.5 rounded-full border-2 border-border bg-card px-3 py-1.5 font-display text-base shadow-soft sm:px-4 sm:py-2 sm:text-lg" title={wallet ? "공유룸 네잎클로버" : "네잎클로버"}>
-          <span>🍀</span><span className="text-clover">{clovers}</span>
+    <header className="fixed left-0 right-0 top-0 z-30 pointer-events-none px-3 py-3 sm:px-6 sm:py-4">
+      <div className="relative flex items-center justify-between gap-2 whitespace-nowrap">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {wallet && <div className="hidden rounded-full border-2 border-border bg-mint px-3 py-2 text-xs font-display shadow-soft sm:block">{wallet.label}</div>}
+          <div className="flex items-center gap-1.5 rounded-full border-2 border-border bg-card px-3 py-1.5 font-display text-base shadow-soft sm:px-4 sm:py-2 sm:text-lg" title={wallet ? "공유룸 네잎클로버" : "네잎클로버"}>
+            <span>🍀</span><span className="text-clover">{clovers}</span>
+          </div>
+          {!wallet && <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="연속 작성">🔥 {streak}일</div>}
+          <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="테마 변경권">🎟️ {tickets}</div>
         </div>
-        {!wallet && <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="연속 작성">🔥 {streak}일</div>}
-        <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="테마 변경권">🎟️ {tickets}</div>
+        {title && (
+          <h1
+            title={title}
+            className="pointer-events-auto absolute left-1/2 top-1/2 hidden max-w-[min(22vw,11rem)] -translate-x-1/2 -translate-y-1/2 truncate text-center font-display text-2xl leading-tight md:block lg:max-w-[min(24vw,13rem)] xl:max-w-[min(32vw,22rem)]"
+          >
+            {title}
+          </h1>
+        )}
+        <nav className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {effectiveShowBack && (
+            <button
+              type="button"
+              onClick={handleBack}
+              aria-label="이전 화면"
+              className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft transition hover:bg-secondary sm:px-4 sm:py-2"
+            >
+              ←<span className="hidden sm:inline"> 이전 화면</span>
+            </button>
+          )}
+          {showRewardsLink && <Link to="/rewards" aria-label="나의 보상" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-mint sm:px-4 sm:py-2">🎁<span className="hidden sm:inline"> 나의 보상</span></Link>}
+          {showHomeLink && <Link to="/" aria-label="처음으로" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-secondary sm:px-4 sm:py-2">🏠<span className="hidden sm:inline"> 처음으로</span></Link>}
+          {showCalendarLink && <Link to="/calendar" aria-label="캘린더" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-accent sm:px-4 sm:py-2">📅<span className="hidden sm:inline"> 캘린더</span></Link>}
+          {showPersonalRoomLink && <Link to="/personal-room" aria-label="개인룸으로 가기" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-pink sm:px-4 sm:py-2">🛋️<span className="hidden sm:inline"> 개인룸으로 가기</span></Link>}
+          {showSettingsLink && <Link to="/settings" aria-label="설정" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-lavender sm:px-4 sm:py-2">⚙️</Link>}
+        </nav>
       </div>
-      {title && <h1 className="pointer-events-auto hidden font-display text-2xl md:block">{title}</h1>}
-      <nav className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
-        {showRewards && <Link to="/rewards" aria-label="나의 보상" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-mint sm:px-4 sm:py-2">🎁<span className="hidden sm:inline"> 나의 보상</span></Link>}
-        <Link to="/" aria-label="처음으로" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-secondary sm:px-4 sm:py-2">🏠<span className="hidden sm:inline"> 처음으로</span></Link>
-        <Link to="/calendar" aria-label="캘린더" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-accent sm:px-4 sm:py-2">📅<span className="hidden sm:inline"> 캘린더</span></Link>
-        <Link to="/settings" aria-label="설정" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-lavender sm:px-4 sm:py-2">⚙️</Link>
-      </nav>
     </header>
   );
 }

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn } from "@/components/ui-kit";
 import { AuthCard, Field, Notice } from "@/components/auth/AuthCard";
@@ -20,6 +20,7 @@ export const Route = createFileRoute("/signup")({
 });
 
 function Signup() {
+  const nav = useNavigate();
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
@@ -33,20 +34,42 @@ function Signup() {
     setErrors(next);
     if (next.email || next.pw || next.pw2) return;
     setBusy(true);
+    setNotice(null);
     const r = await authClient.signUp(email.trim(), pw);
+    if (!r.ok) {
+      setBusy(false);
+      setNotice(r.message);
+      return;
+    }
+    if (!r.data.needsEmailConfirm) {
+      const currentNick = await authClient.currentNickname();
+      setBusy(false);
+      await nav({ to: currentNick ? "/" : "/nickname", replace: true });
+      return;
+    }
     setBusy(false);
-    // when connected: show "check your email" and continue to /nickname after confirmation
-    setNotice(r.ok ? "인증 메일을 보냈어요. 메일의 링크를 누른 뒤 닉네임을 정해 주세요." : r.message);
+    setNotice("인증 메일을 보냈어요. 메일의 링크를 누른 뒤 닉네임을 정해 주세요.");
+  };
+
+  const google = async () => {
+    setBusy(true);
+    setNotice(null);
+    const r = await authClient.signInWithGoogle();
+    if (!r.ok) {
+      setBusy(false);
+      setNotice(r.message);
+    }
   };
 
   return (
-    <AuthCard title="회원가입" subtitle="나만의 방을 만들어 볼까요?">
+    <AuthCard title="회원가입" subtitle="나만의 방을 만들어 볼까요?" showHomeBack>
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label="이메일" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" error={errors.email} />
         <Field label="비밀번호" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={`영문+숫자 ${PASSWORD_MIN}자 이상`} error={errors.pw} />
         <Field label="비밀번호 확인" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} error={errors.pw2} />
         {notice && <Notice>{notice}</Notice>}
         <Btn type="submit" disabled={busy}>회원가입</Btn>
+        <Btn type="button" variant="soft" disabled={busy} onClick={google}>G Google로 계속하기</Btn>
       </form>
       <p className="mt-6 text-center text-sm">
         이미 계정이 있나요? <Link to="/login" className="font-display text-clover underline">로그인으로 돌아가기</Link>

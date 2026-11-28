@@ -1,6 +1,6 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { Btn, TopBar } from "@/components/ui-kit";
+import { TopBar } from "@/components/ui-kit";
 import {
   ATTENDANCE_TIERS, attendanceCloversForStreak, grantedLabel, nextAttendanceTierInfo,
 } from "@/lib/attendance";
@@ -26,14 +26,12 @@ export const Route = createFileRoute("/rewards")({
 const pad = (n: number) => String(n).padStart(2, "0");
 
 function Rewards() {
-  const router = useRouter();
   const [tab, setTab] = useState<"att" | "streak">("att");
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-24">
       <TopBar title="🎁 나의 보상" />
       <div className="mx-auto max-w-3xl">
-        <div className="mb-4 flex items-center justify-between">
-          <Btn variant="ghost" onClick={() => router.history.back()}>← 돌아가기</Btn>
+        <div className="mb-4 flex items-center justify-end">
           <span className="rounded-full bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-soft">개인 계정 보상 · 공유룸 지갑과 별개예요</span>
         </div>
         <div className="mb-5 flex gap-2 rounded-full bg-card p-1.5 shadow-soft">

@@ -18,24 +18,32 @@ import {
   ECONOMY, ROOM_COLORS, STREAK_REWARDS, TICKET_MILESTONES, diaryCloversForStreak,
   furnitureById, isAvailableTheme, themeById, type Reward, type ThemeId,
 } from "./catalog";
+import type { RedeemCouponRpcResponse, ServerPersonalDiaryRewardPayload } from "./database.types";
 
-export const dateKey = (d: Date = new Date()) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
+/** Korea Standard Time date key (UTC+9, no DST) — all personal/shared diaries, attendance, and snapshots are dated in KST. */
+export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+export const dateKey = (d: Date = new Date()) => kstDateKey(d);
 const daysAgo = (n: number) => {
   const d = new Date();
   d.setDate(d.getDate() - n);
   return d;
 };
-const uid = () => Math.random().toString(36).slice(2, 10);
+const uid = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
 
 export interface Diary {
   id: string;
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (KST)
   createdAt: number;
+  updatedAt?: number | null | undefined;
   score: number;
   text: string;
   emotion: EmotionId;
@@ -44,6 +52,29 @@ export interface Diary {
   summary: string;
   analysisSource: AnalysisResult["source"];
 }
+
+/**
+ * Returns the single representative keyword for a diary (first element of selectedKeywords).
+ * Backward-compatible with legacy diaries that have 0 keywords (returns null) or 2+ keywords (returns the first).
+ */
+export const getRepresentativeKeyword = (
+  diary: Pick<Diary, "selectedKeywords"> | null | undefined,
+): string | null => {
+  if (!diary || !Array.isArray(diary.selectedKeywords)) return null;
+  const first = diary.selectedKeywords.find((k) => typeof k === "string" && k.trim().length > 0);
+  return first ? first.trim() : null;
+};
+
+/**
+ * Returns up to 3 representative keywords for a calendar date cell, ordered from the 3 most recently
+ * created diaries on that date (createdAt DESC). Duplicate representative keywords are preserved.
+ */
+export const getCalendarKeywordsForDate = (diariesOnDate: readonly Diary[]): string[] =>
+  [...diariesOnDate]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 3)
+    .map((d) => getRepresentativeKeyword(d))
+    .filter((k): k is string => k !== null);
 
 export interface Placement {
   uid: string;
@@ -61,6 +92,8 @@ export interface RoomSnapshot {
   date: string;
   theme: ThemeId;
   placements: Placement[];
+  /** Basic room wall/floor color ID saved with this snapshot (optional for legacy snapshot compatibility). */
+  basicRoomColor?: string | undefined;
 }
 
 export interface Member {
@@ -82,9 +115,6 @@ export interface SharedRoom {
 }
 
 export const ME = { id: "me", name: "나", color: "#ffb7c5" };
-
-/** Korea Standard Time date key (UTC+9, no DST) — shared-room diaries are dated in KST. */
-export const kstDateKey = (d: Date = new Date()) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
 
 /** A diary written inside one shared room. Flat, row-like shape so it maps 1:1 to a future DB table. */
 export interface SharedDiary {
@@ -160,6 +190,16 @@ export const isSeedDiary = (d: Diary): boolean =>
 export const eligibleDiaries = (diaries: Diary[], rewardEpochAt?: number): Diary[] =>
   rewardEpochAt ? diaries.filter((d) => d.createdAt >= rewardEpochAt && !isSeedDiary(d)) : diaries.filter((d) => !isSeedDiary(d));
 
+export interface LocalDiaryUpdatePatch {
+  text: string;
+  score: number;
+  emotion?: EmotionId | undefined;
+  keywords?: string[] | undefined;
+  selectedKeywords?: string[] | undefined;
+  summary?: string | undefined;
+  analysisSource?: AnalysisResult["source"] | undefined;
+}
+
 export interface AddDiaryResult {
   diary: Diary;
   earned: number;
@@ -167,6 +207,59 @@ export interface AddDiaryResult {
   ticketRewards?: { count: number; tickets: number }[];
   streak?: number;
   totalDiaryDays?: number;
+}
+
+export interface PersonalRoomRemoteState {
+  theme: ThemeId;
+  ownedThemes: ThemeId[];
+  basicRoomColor: string;
+  owned: string[];
+  placements: Placement[];
+  snapshots: Record<string, RoomSnapshot>;
+  clovers: number;
+  tickets: number;
+  fashionTickets: number;
+  initialGrantClaimed: boolean;
+  diaryRewardDates: string[];
+  claimedStreaks: number[];
+  claimedTicketMilestones: number[];
+  pendingStreakFashion: number[];
+  streakTicketPaid: number[];
+  redeemedCoupons?: string[];
+  attendance: Record<string, AttendanceRecord>;
+  limitedClaims: Record<string, LimitedClaim>;
+  characterLook: CharacterLook;
+  ownedFashion: string[];
+  gachaHistory: GachaRecord[];
+}
+
+export interface SharedRoomsRemotePayload {
+  myDisplayName?: string;
+  sharedRooms: SharedRoom[];
+  sharedRoomStates: Record<string, SharedRoomState>;
+  sharedPerms: Record<string, Record<string, MemberPerms>>;
+  sharedDiaries: SharedDiary[];
+  sharedComments: SharedComment[];
+  sharedBadges: Record<string, Partial<Record<BadgeId, BadgeRecord>>>;
+  sharedMemberDays: Record<string, MemberDays>;
+}
+
+export interface SharedRoomSyncHandlers {
+  onRoomCreated?: (room: SharedRoom, state: SharedRoomState) => void;
+  onRoomLeft?: (roomId: string, wasHost: boolean, remainingMembers: number) => void;
+  onRoomStateUpdated?: (
+    roomId: string,
+    state: SharedRoomState,
+    badges?: Partial<Record<BadgeId, BadgeRecord>>,
+    memberDays?: MemberDays,
+  ) => void;
+  onMemberMoved?: (roomId: string, memberId: string, x: number, z: number) => void;
+  onMemberPermsUpdated?: (roomId: string, userId: string, perms: MemberPerms) => void;
+  onSharedDiaryAdded?: (diary: SharedDiary) => void;
+  onSharedDiaryUpdated?: (diary: SharedDiary) => void;
+  onSharedCommentAdded?: (comment: SharedComment) => void;
+  onSharedCommentUpdated?: (comment: SharedComment) => void;
+  onSharedCommentDeleted?: (commentId: string) => void;
 }
 
 /** Structured result for personal-room theme purchase (designed to map 1:1 to a future Supabase RPC). */
@@ -183,6 +276,34 @@ export type ThemePurchaseResult =
 export const isPersonalThemeOwned = (themeId: ThemeId, ownedThemes: readonly ThemeId[]): boolean =>
   themeId === "basic" || ownedThemes.includes(themeId);
 
+export const COUPON_REWARDS: Record<string, { clovers: number; tickets: number }> = {
+  webpiending: { clovers: 10000, tickets: 4 },
+};
+
+export const normalizeCouponCode = (rawCode: string): string => rawCode.trim().toLowerCase();
+
+export const COUPON_SUCCESS_MESSAGE =
+  "🎉 쿠폰이 적용되었어요! 클로버 10,000개와 테마 선택권 4개를 받았어요.";
+export const COUPON_INVALID_MESSAGE = "유효하지 않은 쿠폰 코드예요.";
+export const COUPON_ALREADY_REDEEMED_MESSAGE = "이미 사용한 쿠폰이에요.";
+
+export type RedeemCouponResult =
+  | {
+      ok: true;
+      code: string;
+      addedClovers: number;
+      addedTickets: number;
+      clovers: number;
+      tickets: number;
+      redeemedCoupons: string[];
+      message: string;
+    }
+  | {
+      ok: false;
+      reason: "invalid_code" | "already_redeemed" | "unauthorized" | "error";
+      message: string;
+    };
+
 interface State {
   clovers: number;
   tickets: number;
@@ -192,6 +313,12 @@ interface State {
   rewardEpochAt?: number | undefined;
   /** True once the one-time v14 dev/test personal economy initialization has run. */
   personalEconomyV14Initialized?: boolean | undefined;
+  /** Authenticated user ID that owns the currently cached diaries (null when signed out / unlinked). */
+  diaryOwnerId?: string | null | undefined;
+  /** Authenticated user ID that owns the currently cached personal room & reward state (null when signed out / unlinked). */
+  roomOwnerId?: string | null | undefined;
+  /** Authenticated user ID that owns the currently cached shared rooms (null when signed out / unlinked). */
+  sharedRoomOwnerId?: string | null | undefined;
   diaries: Diary[];
   owned: string[];
   placements: Placement[];
@@ -209,6 +336,8 @@ interface State {
   pendingStreakFashion: number[];
   /** streak tiers whose fashion-ticket reward was paid (incl. converted old pending fashion) — prevents double pay */
   streakTicketPaid: number[];
+  /** redeemed promo coupon codes (normalized lowercase, e.g. 'webpiending') — prevents duplicate redemption */
+  redeemedCoupons: string[];
   sharedRooms: SharedRoom[];
   pin: string | null;
   /** character looks keyed by user id — one look per user, shared by every room */
@@ -241,10 +370,30 @@ interface State {
   /** One-time session-only furniture install request from the shop (never persisted to localStorage). */
   pendingInstallId: string | null;
 
-  addDiary: (d: Omit<Diary, "id" | "createdAt">) => AddDiaryResult;
+  addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
+  /** applies a diary and reward state already committed atomically by the server RPC without double-paying. */
+  applyServerDiaryCreation: (diary: Diary, serverReward: ServerPersonalDiaryRewardPayload) => AddDiaryResult;
+  /** redeems a coupon code locally (case-insensitive, trimmed) and grants its reward once. */
+  redeemCoupon: (rawCode: string) => RedeemCouponResult;
+  /** applies a coupon redemption already committed atomically by the server RPC without double-paying. */
+  applyServerCouponRedemption: (payload: RedeemCouponRpcResponse) => RedeemCouponResult;
   updateDiaryKeywords: (id: string, kws: string[]) => void;
-  /** edits a diary written today; returns false if the date is not today. Never grants rewards. */
-  updateDiary: (id: string, patch: { text: string; score: number }) => boolean;
+  /** edits a diary written today (KST); returns false if the date is not today or validation fails. Never grants rewards or alters createdAt. */
+  updateDiary: (id: string, patch: LocalDiaryUpdatePatch) => boolean;
+  /** deletes a diary written today (KST) by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
+  deleteDiary: (id: string) => boolean;
+  /** replaces cached diaries for the given authenticated user (or clears when switching accounts). */
+  setDiariesForUser: (userId: string | null, diaries: Diary[]) => void;
+  /** clears cached diaries on logout so previous account's diaries never remain on screen. */
+  clearUserDiaries: () => void;
+  /** hydrates personal room, theme, furniture placements, streak, and reward state from Supabase for the given user. */
+  applyRemotePersonalRoom: (userId: string, remote: PersonalRoomRemoteState) => void;
+  /** resets personal room, theme, furniture, streak, and reward cache to initial defaults on logout or account switch. */
+  resetPersonalStateForGuest: () => void;
+  /** hydrates shared rooms, members, room states, perms, shared diaries/comments, and badges from Supabase. */
+  applyRemoteSharedRooms: (userId: string, remote: SharedRoomsRemotePayload) => void;
+  /** clears shared-room cache on logout or account switch so previous user's shared rooms never remain on screen. */
+  resetSharedStateForGuest: () => void;
   setPlacements: (p: Placement[]) => void;
   buy: (furnitureId: string) => boolean;
   /** Requests a one-time furniture installation transition to the personal room without deducting clovers or mutating placements yet. */
@@ -310,6 +459,9 @@ const initial = () => {
     initialGrantClaimed: true,
     rewardEpochAt: undefined as number | undefined,
     personalEconomyV14Initialized: true,
+    diaryOwnerId: null as string | null,
+    roomOwnerId: null as string | null,
+    sharedRoomOwnerId: null as string | null,
     diaries: [] as Diary[],
     owned: [...FIXED_FURNITURE_IDS] as string[],
     placements,
@@ -324,6 +476,7 @@ const initial = () => {
     diaryRewardDates: [] as string[],
     pendingStreakFashion: [] as number[],
     streakTicketPaid: [] as number[],
+    redeemedCoupons: [] as string[],
     sharedRooms: [
       {
         id: "r-a", name: "우리 셋 비밀기지", code: "A7K29P", hostId: "me",
@@ -360,9 +513,69 @@ const defaultStateCache: Record<string, SharedRoomState> = {};
 export const sharedStateOf = (s: Pick<State, "sharedRoomStates">, roomId: string): SharedRoomState =>
   s.sharedRoomStates?.[roomId] ?? (defaultStateCache[roomId] ??= defaultSharedState());
 
-export function computeStreak(diaries: Diary[], asOf?: string): number {
-  const days = new Set(diaries.map((d) => d.date));
-  let cur = asOf ?? dateKey();
+export type PersonalSyncScope =
+  | "layout"
+  | "appearance"
+  | "furniture_purchase"
+  | "theme_purchase"
+  | "attendance"
+  | "gacha"
+  | "diary_local"
+  | "full";
+
+let personalStateSyncListener: ((state: State, scope: PersonalSyncScope) => void) | null = null;
+export function registerPersonalStateSync(
+  fn: ((state: State, scope: PersonalSyncScope) => void) | null,
+): void {
+  personalStateSyncListener = fn;
+}
+function notifyPersonalStateMutated(state: State, scope: PersonalSyncScope = "full"): void {
+  if (state.roomOwnerId && personalStateSyncListener) {
+    personalStateSyncListener(state, scope);
+  }
+}
+
+let sharedRoomSyncHandlers: SharedRoomSyncHandlers | null = null;
+export function registerSharedRoomSync(handlers: SharedRoomSyncHandlers | null): void {
+  sharedRoomSyncHandlers = handlers;
+}
+
+/**
+ * Caches server-settled AddDiaryResult by diary ID so that if a caller invokes
+ * `diaryClient.createDiary()` (which commits & applies server rewards) and then calls
+ * `useStore.getState().addDiary({ id: dbRes.data.id, ... })`, the store returns the
+ * server-settled result idempotently without duplicating the diary or double-granting rewards.
+ */
+const settledServerDiaryResults = new Map<string, AddDiaryResult>();
+
+function isValidKstDateKey(raw: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split("-").map(Number);
+  if (!y || !m || !d) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function computeStreak(
+  diaries: Diary[],
+  asOf?: string,
+  rewardDates?: readonly string[],
+): number {
+  const limit = asOf ?? dateKey();
+  const days = new Set<string>();
+  for (const d of diaries) {
+    if (typeof d.date === "string" && isValidKstDateKey(d.date) && d.date <= limit) {
+      days.add(d.date);
+    }
+  }
+  if (Array.isArray(rewardDates)) {
+    for (const rd of rewardDates) {
+      if (typeof rd === "string" && isValidKstDateKey(rd) && rd <= limit) {
+        days.add(rd);
+      }
+    }
+  }
+  let cur = limit;
   if (!asOf && !days.has(cur)) cur = shiftDateKey(cur, -1); // today not yet written — streak still alive if yesterday was written
   let n = 0;
   while (days.has(cur)) {
@@ -382,15 +595,32 @@ export const useStore = create<State>()(
       pendingInstallId: null,
 
       addDiary: (input) => {
+        if (input.id && settledServerDiaryResults.has(input.id)) {
+          const settled = settledServerDiaryResults.get(input.id)!;
+          settledServerDiaryResults.delete(input.id);
+          return settled;
+        }
         const s = get();
-        const now = Date.now();
-        const diary: Diary = { ...input, id: uid(), createdAt: now };
+        if (input.id && s.diaries.some((d) => d.id === input.id)) {
+          const existing = s.diaries.find((d) => d.id === input.id)!;
+          const elig = eligibleDiaries(s.diaries, s.rewardEpochAt);
+          return {
+            diary: existing,
+            earned: 0,
+            rewards: [],
+            ticketRewards: [],
+            streak: computeStreak(elig, existing.date, s.diaryRewardDates),
+            totalDiaryDays: (s.diaryRewardDates ?? []).length,
+          };
+        }
+        const now = input.createdAt ?? Date.now();
+        const diary: Diary = { ...input, id: input.id ?? uid(), createdAt: now };
         const paid = s.diaryRewardDates ?? [];
         const eligPrev = eligibleDiaries(s.diaries, s.rewardEpochAt);
         const firstToday = !paid.includes(input.date) && !eligPrev.some((d) => d.date === input.date);
-        const diaries = [...s.diaries, diary];
+        const diaries = [...s.diaries, diary].sort((a, b) => b.createdAt - a.createdAt);
         const eligNext = eligibleDiaries(diaries, s.rewardEpochAt);
-        const streak = computeStreak(eligNext, input.date);
+        const streak = computeStreak(eligNext, input.date, paid);
         const earned = firstToday ? diaryCloversForStreak(streak) : ECONOMY.extraDiary;
 
         const claimedStreaks = s.claimedStreaks ?? [];
@@ -421,8 +651,7 @@ export const useStore = create<State>()(
           }),
         );
 
-        const snapshots = { ...s.snapshots };
-        if (!snapshots[input.date]) snapshots[input.date] = { date: input.date, theme: s.theme, placements: s.placements };
+        // 3D room snapshots are completely independent of diary writing and are never created or mutated here.
         set({
           diaries,
           clovers,
@@ -433,21 +662,313 @@ export const useStore = create<State>()(
           ownedFashion,
           pendingStreakFashion,
           diaryRewardDates: nextPaidDates,
-          snapshots,
           claimedStreaks: [...claimedStreaks, ...newRewards.map((r) => r.days)],
           claimedTicketMilestones: [...claimedTicketMilestones, ...newTicketMilestones.map((m) => m.count)],
         });
+        notifyPersonalStateMutated(get(), "diary_local");
         return { diary, earned, rewards: newRewards, ticketRewards: newTicketMilestones, streak, totalDiaryDays };
+      },
+      applyServerDiaryCreation: (diary, serverReward) => {
+        const s = get();
+        const exists = s.diaries.some((d) => d.id === diary.id);
+        const diaries = (
+          exists
+            ? s.diaries.map((d) => (d.id === diary.id ? diary : d))
+            : [...s.diaries, diary]
+        ).sort((a, b) => b.createdAt - a.createdAt);
+
+        const milestoneDays = Array.isArray(serverReward.newStreakMilestones)
+          ? serverReward.newStreakMilestones
+          : [];
+        const ticketMilestoneCounts = Array.isArray(serverReward.newTicketMilestones)
+          ? serverReward.newTicketMilestones
+          : [];
+
+        const rewards = STREAK_REWARDS.filter((r) => milestoneDays.includes(r.days));
+        const ticketRewards = TICKET_MILESTONES.filter((m) => ticketMilestoneCounts.includes(m.count));
+
+        set({
+          diaries,
+          clovers: typeof serverReward.clovers === "number" ? serverReward.clovers : s.clovers,
+          tickets: typeof serverReward.tickets === "number" ? serverReward.tickets : s.tickets,
+          diaryRewardDates: Array.isArray(serverReward.diaryRewardDates)
+            ? serverReward.diaryRewardDates
+            : s.diaryRewardDates,
+          claimedStreaks: Array.isArray(serverReward.claimedStreaks)
+            ? serverReward.claimedStreaks
+            : s.claimedStreaks,
+          claimedTicketMilestones: Array.isArray(serverReward.claimedTicketMilestones)
+            ? serverReward.claimedTicketMilestones
+            : s.claimedTicketMilestones,
+        });
+
+        const result: AddDiaryResult = {
+          diary,
+          earned: typeof serverReward.earned === "number" ? serverReward.earned : 0,
+          rewards,
+          ticketRewards,
+          streak: typeof serverReward.streak === "number" ? serverReward.streak : 1,
+          totalDiaryDays:
+            typeof serverReward.totalDiaryDays === "number"
+              ? serverReward.totalDiaryDays
+              : (serverReward.diaryRewardDates ?? s.diaryRewardDates).length,
+        };
+        settledServerDiaryResults.set(diary.id, result);
+        return result;
+      },
+      redeemCoupon: (rawCode) => {
+        const code = normalizeCouponCode(typeof rawCode === "string" ? rawCode : "");
+        const reward = COUPON_REWARDS[code];
+        if (!code || !reward) {
+          return {
+            ok: false,
+            reason: "invalid_code",
+            message: COUPON_INVALID_MESSAGE,
+          };
+        }
+        const s = get();
+        const redeemed = s.redeemedCoupons ?? [];
+        if (redeemed.includes(code)) {
+          return {
+            ok: false,
+            reason: "already_redeemed",
+            message: COUPON_ALREADY_REDEEMED_MESSAGE,
+          };
+        }
+        const nextClovers = s.clovers + reward.clovers;
+        const nextTickets = s.tickets + reward.tickets;
+        const nextRedeemed = [...redeemed, code];
+        set({
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+        });
+        return {
+          ok: true,
+          code,
+          addedClovers: reward.clovers,
+          addedTickets: reward.tickets,
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+          message: COUPON_SUCCESS_MESSAGE,
+        };
+      },
+      applyServerCouponRedemption: (payload) => {
+        const s = get();
+        const code = normalizeCouponCode(payload.code ?? "webpiending");
+        const nextClovers = typeof payload.clovers === "number" ? payload.clovers : s.clovers;
+        const nextTickets = typeof payload.tickets === "number" ? payload.tickets : s.tickets;
+        const nextRedeemed = Array.isArray(payload.redeemedCoupons)
+          ? Array.from(new Set([...(s.redeemedCoupons ?? []), ...payload.redeemedCoupons]))
+          : Array.from(new Set([...(s.redeemedCoupons ?? []), code]));
+        set({
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+        });
+        return {
+          ok: true,
+          code,
+          addedClovers: typeof payload.addedClovers === "number" ? payload.addedClovers : 10000,
+          addedTickets: typeof payload.addedTickets === "number" ? payload.addedTickets : 4,
+          clovers: nextClovers,
+          tickets: nextTickets,
+          redeemedCoupons: nextRedeemed,
+          message: COUPON_SUCCESS_MESSAGE,
+        };
       },
       updateDiary: (id, patch) => {
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
-        if (!d || d.date !== dateKey() || !patch.text.trim()) return false;
-        set({ diaries: s.diaries.map((x) => (x.id === id ? { ...x, text: patch.text.trim(), score: patch.score } : x)) });
+        const trimmedText = patch.text.trim();
+        if (!d || d.date !== dateKey() || !trimmedText) return false;
+        if (!Number.isInteger(patch.score) || patch.score < 1 || patch.score > 10) return false;
+
+        let nextKeywords = d.keywords;
+        let nextSelectedKeywords = d.selectedKeywords;
+
+        if (patch.keywords !== undefined || patch.selectedKeywords !== undefined) {
+          const candidateKeywords =
+            patch.keywords !== undefined
+              ? patch.keywords.map((k) => (typeof k === "string" ? k.trim() : ""))
+              : d.keywords.map((k) => (typeof k === "string" ? k.trim() : ""));
+          const candidateSelected =
+            patch.selectedKeywords !== undefined
+              ? patch.selectedKeywords.map((k) => (typeof k === "string" ? k.trim() : ""))
+              : d.selectedKeywords.map((k) => (typeof k === "string" ? k.trim() : ""));
+
+          if (
+            !Array.isArray(candidateKeywords) ||
+            candidateKeywords.length === 0 ||
+            candidateKeywords.some((k) => !k)
+          ) {
+            return false;
+          }
+          if (
+            !Array.isArray(candidateSelected) ||
+            candidateSelected.length !== 1 ||
+            !candidateSelected[0] ||
+            !candidateKeywords.includes(candidateSelected[0])
+          ) {
+            return false;
+          }
+          nextKeywords = candidateKeywords;
+          nextSelectedKeywords = [candidateSelected[0]];
+        }
+
+        const nextEmotion = patch.emotion !== undefined ? patch.emotion : d.emotion;
+        const nextSummary = patch.summary !== undefined ? patch.summary : d.summary;
+        const nextAnalysisSource =
+          patch.analysisSource !== undefined ? patch.analysisSource : d.analysisSource;
+
+        set({
+          diaries: s.diaries.map((x) =>
+            x.id === id
+              ? {
+                  ...x,
+                  text: trimmedText,
+                  score: patch.score,
+                  emotion: nextEmotion,
+                  keywords: nextKeywords,
+                  selectedKeywords: nextSelectedKeywords,
+                  summary: nextSummary,
+                  analysisSource: nextAnalysisSource,
+                  createdAt: x.createdAt,
+                  updatedAt: Date.now(),
+                }
+              : x,
+          ),
+        });
         return true;
       },
-      updateDiaryKeywords: (id, kws) =>
-        set({ diaries: get().diaries.map((d) => (d.id === id ? { ...d, selectedKeywords: kws } : d)) }),
+      updateDiaryKeywords: (id, kws) => {
+        const s = get();
+        const d = s.diaries.find((x) => x.id === id);
+        if (!d || d.date !== dateKey()) return;
+        if (!Array.isArray(kws) || kws.length !== 1 || typeof kws[0] !== "string" || !kws[0].trim()) return;
+        const picked = kws[0].trim();
+        if (!Array.isArray(d.keywords) || d.keywords.length === 0 || !d.keywords.includes(picked)) return;
+        set({
+          diaries: s.diaries.map((x) =>
+            x.id === id ? { ...x, selectedKeywords: [picked], createdAt: x.createdAt, updatedAt: Date.now() } : x,
+          ),
+        });
+      },
+      deleteDiary: (id) => {
+        const s = get();
+        const d = s.diaries.find((x) => x.id === id);
+        if (!d || d.date !== dateKey()) return false;
+        settledServerDiaryResults.delete(id);
+        set({ diaries: s.diaries.filter((x) => x.id !== id) });
+        return true;
+      },
+      setDiariesForUser: (userId, diaries) =>
+        set({
+          diaryOwnerId: userId,
+          diaries: [...diaries].sort((a, b) => b.createdAt - a.createdAt),
+        }),
+      clearUserDiaries: () => set({ diaryOwnerId: null, diaries: [] }),
+      applyRemotePersonalRoom: (userId, remote) =>
+        set((s) => ({
+          roomOwnerId: userId,
+          theme: remote.theme,
+          ownedThemes: remote.ownedThemes,
+          basicRoomColor: remote.basicRoomColor,
+          owned: remote.owned,
+          placements: remote.placements,
+          snapshots: remote.snapshots,
+          clovers: remote.clovers,
+          tickets: remote.tickets,
+          fashionTickets: remote.fashionTickets,
+          initialGrantClaimed: remote.initialGrantClaimed,
+          diaryRewardDates: remote.diaryRewardDates,
+          claimedStreaks: remote.claimedStreaks,
+          claimedTicketMilestones: remote.claimedTicketMilestones,
+          pendingStreakFashion: remote.pendingStreakFashion,
+          streakTicketPaid: remote.streakTicketPaid,
+          redeemedCoupons: Array.isArray(remote.redeemedCoupons)
+            ? remote.redeemedCoupons
+            : s.roomOwnerId === userId
+              ? (s.redeemedCoupons ?? [])
+              : [],
+          attendance: remote.attendance,
+          limitedClaims: remote.limitedClaims,
+          characterLooks: { ...s.characterLooks, [ME.id]: remote.characterLook },
+          ownedFashion: remote.ownedFashion,
+          gachaHistory: remote.gachaHistory,
+        })),
+      resetPersonalStateForGuest: () => {
+        const init = initial();
+        ME.name = "나";
+        set((s) => ({
+          roomOwnerId: null,
+          diaryOwnerId: null,
+          sharedRoomOwnerId: null,
+          diaries: [],
+          clovers: init.clovers,
+          tickets: init.tickets,
+          fashionTickets: init.fashionTickets,
+          initialGrantClaimed: init.initialGrantClaimed,
+          owned: init.owned,
+          placements: init.placements,
+          theme: init.theme,
+          ownedThemes: init.ownedThemes,
+          basicRoomColor: init.basicRoomColor,
+          snapshots: init.snapshots,
+          claimedStreaks: init.claimedStreaks,
+          claimedTicketMilestones: init.claimedTicketMilestones,
+          diaryRewardDates: init.diaryRewardDates,
+          pendingStreakFashion: init.pendingStreakFashion,
+          streakTicketPaid: init.streakTicketPaid,
+          redeemedCoupons: init.redeemedCoupons,
+          attendance: init.attendance,
+          limitedClaims: init.limitedClaims,
+          characterLooks: { ...s.characterLooks, [ME.id]: DEFAULT_LOOK },
+          ownedFashion: init.ownedFashion,
+          gachaHistory: init.gachaHistory,
+          sharedRooms: init.sharedRooms,
+          sharedDiaries: init.sharedDiaries,
+          sharedComments: init.sharedComments,
+          sharedRoomStates: init.sharedRoomStates,
+          sharedPerms: init.sharedPerms,
+          sharedRewards: init.sharedRewards,
+          sharedBadges: init.sharedBadges,
+          sharedMemberDays: init.sharedMemberDays,
+          pendingInstallId: null,
+          unlocked: false,
+        }));
+      },
+      applyRemoteSharedRooms: (userId, remote) => {
+        if (remote.myDisplayName) {
+          ME.name = remote.myDisplayName;
+        }
+        set({
+          sharedRoomOwnerId: userId,
+          sharedRooms: remote.sharedRooms,
+          sharedRoomStates: remote.sharedRoomStates,
+          sharedPerms: remote.sharedPerms,
+          sharedDiaries: remote.sharedDiaries,
+          sharedComments: remote.sharedComments,
+          sharedBadges: remote.sharedBadges,
+          sharedMemberDays: remote.sharedMemberDays,
+        });
+      },
+      resetSharedStateForGuest: () => {
+        const init = initial();
+        ME.name = "나";
+        set({
+          sharedRoomOwnerId: null,
+          sharedRooms: init.sharedRooms,
+          sharedDiaries: init.sharedDiaries,
+          sharedComments: init.sharedComments,
+          sharedRoomStates: init.sharedRoomStates,
+          sharedPerms: init.sharedPerms,
+          sharedRewards: init.sharedRewards,
+          sharedBadges: init.sharedBadges,
+          sharedMemberDays: init.sharedMemberDays,
+        });
+      },
       setPlacements: (rawPlacements) => {
         const cur = get().placements ?? [];
         const base = basePlacements();
@@ -481,13 +1002,22 @@ export const useStore = create<State>()(
           return true;
         });
         const today = dateKey();
-        set({ placements, snapshots: { ...get().snapshots, [today]: { date: today, theme: get().theme, placements } } });
+        const s = get();
+        set({
+          placements,
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: s.theme, placements, basicRoomColor: s.basicRoomColor },
+          },
+        });
+        notifyPersonalStateMutated(get(), "layout");
       },
       buy: (id) => {
         const f = furnitureById(id);
         const s = get();
         if (!f || f.fixed || f.price <= 0 || s.owned.includes(id) || s.clovers < f.price) return false;
         set({ clovers: s.clovers - f.price, owned: [...s.owned, id] });
+        notifyPersonalStateMutated(get(), "furniture_purchase");
         return true;
       },
       requestInstallFurniture: (id) => {
@@ -523,8 +1053,12 @@ export const useStore = create<State>()(
           tickets: s.tickets - cost,
           ownedThemes: nextOwnedThemes,
           theme: t,
-          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
+          },
         });
+        notifyPersonalStateMutated(get(), "theme_purchase");
         return { ok: true, themeId: t, spentTickets: cost };
       },
       applyPersonalTheme: (t) => {
@@ -535,8 +1069,12 @@ export const useStore = create<State>()(
         const today = dateKey();
         set({
           theme: t,
-          snapshots: { ...s.snapshots, [today]: { date: today, theme: t, placements: s.placements } },
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: t, placements: s.placements, basicRoomColor: s.basicRoomColor },
+          },
         });
+        notifyPersonalStateMutated(get(), "layout");
         return true;
       },
       changeTheme: (t) => {
@@ -547,10 +1085,32 @@ export const useStore = create<State>()(
         }
         return get().purchasePersonalTheme(t).ok;
       },
-      setBasicRoomColor: (c) => set({ basicRoomColor: c }),
+      setBasicRoomColor: (c) => {
+        const s = get();
+        const today = dateKey();
+        set({
+          basicRoomColor: c,
+          snapshots: {
+            ...s.snapshots,
+            [today]: { date: today, theme: s.theme, placements: s.placements, basicRoomColor: c },
+          },
+        });
+        notifyPersonalStateMutated(get(), "layout");
+      },
       createSharedRoom: (name) => {
         const room: SharedRoom = { id: uid(), name, code: genCode(), hostId: ME.id, members: [{ ...ME, x: 0, z: 0.8, isDemo: false }], createdAt: Date.now() };
-        set({ sharedRooms: [...get().sharedRooms, room] });
+        const st = defaultSharedState();
+        set((s) => ({
+          sharedRooms: [...s.sharedRooms, room],
+          sharedRoomStates: { ...s.sharedRoomStates, [room.id]: st },
+          sharedPerms: {
+            ...s.sharedPerms,
+            [room.id]: { [ME.id]: { decorate: true, purchase: true } },
+          },
+        }));
+        if (sharedRoomSyncHandlers?.onRoomCreated) {
+          sharedRoomSyncHandlers.onRoomCreated(room, st);
+        }
         return room;
       },
       joinByCode: (code) => {
@@ -563,13 +1123,26 @@ export const useStore = create<State>()(
         set({ sharedRooms: [...get().sharedRooms, room] });
         return room;
       },
-      moveMember: (roomId, memberId, x, z) =>
+      moveMember: (roomId, memberId, x, z) => {
         set({
           sharedRooms: get().sharedRooms.map((r) =>
             r.id !== roomId ? r : { ...r, members: r.members.map((m) => (m.id === memberId ? { ...m, x, z } : m)) },
           ),
-        }),
-      leaveRoom: (roomId) => set({ sharedRooms: get().sharedRooms.filter((r) => r.id !== roomId) }),
+        });
+        if (get().sharedRoomOwnerId && sharedRoomSyncHandlers?.onMemberMoved) {
+          sharedRoomSyncHandlers.onMemberMoved(roomId, memberId, x, z);
+        }
+      },
+      leaveRoom: (roomId) => {
+        const s = get();
+        const target = s.sharedRooms.find((r) => r.id === roomId);
+        const wasHost = target?.hostId === ME.id;
+        const remaining = target ? Math.max(0, target.members.length - 1) : 0;
+        set({ sharedRooms: s.sharedRooms.filter((r) => r.id !== roomId) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomLeft) {
+          sharedRoomSyncHandlers.onRoomLeft(roomId, wasHost, remaining);
+        }
+      },
       sharedBuyFurniture: (roomId, fid) => {
         if (!SHARED_ECONOMY_ENABLED) return "invalid";
         const s = get();
@@ -603,7 +1176,11 @@ export const useStore = create<State>()(
         const st = sharedStateOf(s, roomId);
         if (!permsOf(room, s.sharedPerms?.[roomId], ME.id).decorate) return false;
         if (!validateSharedPlacements(st, placements)) return false;
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, placements } } });
+        const nextSt = { ...st, placements };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       sharedExpand: (roomId) => {
@@ -612,7 +1189,11 @@ export const useStore = create<State>()(
         const st = sharedStateOf(s, roomId);
         const c = canExpand(room, st, ME.id);
         if (!c.ok) return false;
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, level: c.next } } }); // wallet & placements untouched
+        const nextSt = { ...st, level: c.next };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } }); // wallet & placements untouched
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       sharedSetColor: (roomId, colorId) => {
@@ -620,7 +1201,11 @@ export const useStore = create<State>()(
         const room = s.sharedRooms.find((r) => r.id === roomId);
         if (!permsOf(room, s.sharedPerms?.[roomId], ME.id).decorate || !ROOM_COLORS.some((c) => c.id === colorId)) return false;
         const st = sharedStateOf(s, roomId);
-        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, color: colorId } } });
+        const nextSt = { ...st, color: colorId };
+        set({ sharedRoomStates: { ...s.sharedRoomStates, [roomId]: nextSt } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, nextSt, s.sharedBadges?.[roomId], s.sharedMemberDays?.[roomId]);
+        }
         return true;
       },
       setMemberPerms: (roomId, userId, perms, localTest) => {
@@ -631,11 +1216,18 @@ export const useStore = create<State>()(
         if (!isHost && !(localTest && userId === ME.id)) return false;
         const roomPerms = s.sharedPerms?.[roomId] ?? {};
         const cur = roomPerms[userId] ?? { decorate: false, purchase: false };
-        set({ sharedPerms: { ...s.sharedPerms, [roomId]: { ...roomPerms, [userId]: { ...cur, ...perms } } } });
+        const nextPerms = { ...cur, ...perms };
+        set({ sharedPerms: { ...s.sharedPerms, [roomId]: { ...roomPerms, [userId]: nextPerms } } });
+        if (s.sharedRoomOwnerId && !localTest && sharedRoomSyncHandlers?.onMemberPermsUpdated) {
+          sharedRoomSyncHandlers.onMemberPermsUpdated(roomId, userId, nextPerms);
+        }
         return true;
       },
       setPin: (pin) => set({ pin, unlocked: true }),
-      setMyLook: (look) => set((s) => ({ characterLooks: { ...s.characterLooks, [ME.id]: look } })),
+      setMyLook: (look) => {
+        set((s) => ({ characterLooks: { ...s.characterLooks, [ME.id]: look } }));
+        notifyPersonalStateMutated(get(), "appearance");
+      },
       addSharedDiary: (roomId, text) => {
         const s = get();
         const room = s.sharedRooms.find((r) => r.id === roomId);
@@ -647,6 +1239,9 @@ export const useStore = create<State>()(
         const grant = shouldGrantDiaryReward(s.sharedRewards ?? [], s.sharedDiaries, roomId, ME.id, date);
         if (!grant || !SHARED_ECONOMY_ENABLED) {
           set({ sharedDiaries: [...s.sharedDiaries, diary] });
+          if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryAdded) {
+            sharedRoomSyncHandlers.onSharedDiaryAdded(diary);
+          }
           return diary;
         }
         const st = sharedStateOf(s, roomId);
@@ -655,6 +1250,9 @@ export const useStore = create<State>()(
           sharedRewards: [...(s.sharedRewards ?? []), { roomId, userId: ME.id, date, diaryId: diary.id, amount: SHARED_FIRST_DIARY_CLOVERS, at: Date.now() }],
           sharedRoomStates: { ...s.sharedRoomStates, [roomId]: { ...st, clovers: st.clovers + SHARED_FIRST_DIARY_CLOVERS } },
         });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryAdded) {
+          sharedRoomSyncHandlers.onSharedDiaryAdded(diary);
+        }
         return diary;
       },
       updateSharedDiary: (id, text) => {
@@ -662,7 +1260,11 @@ export const useStore = create<State>()(
         const d = s.sharedDiaries.find((x) => x.id === id);
         const body = text.trim();
         if (!d || !body || d.authorId !== ME.id || d.date !== kstDateKey()) return false;
-        set({ sharedDiaries: s.sharedDiaries.map((x) => (x.id === id ? { ...x, text: body, updatedAt: Date.now() } : x)) });
+        const updated: SharedDiary = { ...d, text: body, updatedAt: Date.now() };
+        set({ sharedDiaries: s.sharedDiaries.map((x) => (x.id === id ? updated : x)) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedDiaryUpdated) {
+          sharedRoomSyncHandlers.onSharedDiaryUpdated(updated);
+        }
         return true;
       },
       addSharedComment: (diaryId, text) => {
@@ -673,6 +1275,9 @@ export const useStore = create<State>()(
         if (!d || !room || !body || !room.members.some((m) => m.id === ME.id)) return null;
         const c: SharedComment = { id: uid(), diaryId, roomId: d.roomId, authorId: ME.id, authorName: ME.name, createdAt: Date.now(), updatedAt: null, text: body };
         set({ sharedComments: [...s.sharedComments, c] });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentAdded) {
+          sharedRoomSyncHandlers.onSharedCommentAdded(c);
+        }
         return c;
       },
       updateSharedComment: (id, text) => {
@@ -680,7 +1285,11 @@ export const useStore = create<State>()(
         const c = s.sharedComments.find((x) => x.id === id);
         const body = text.trim();
         if (!c || !body || c.authorId !== ME.id) return false;
-        set({ sharedComments: s.sharedComments.map((x) => (x.id === id ? { ...x, text: body, updatedAt: Date.now() } : x)) });
+        const updated: SharedComment = { ...c, text: body, updatedAt: Date.now() };
+        set({ sharedComments: s.sharedComments.map((x) => (x.id === id ? updated : x)) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentUpdated) {
+          sharedRoomSyncHandlers.onSharedCommentUpdated(updated);
+        }
         return true;
       },
       deleteSharedComment: (id) => {
@@ -688,6 +1297,9 @@ export const useStore = create<State>()(
         const c = s.sharedComments.find((x) => x.id === id);
         if (!c || c.authorId !== ME.id) return false;
         set({ sharedComments: s.sharedComments.filter((x) => x.id !== id) });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onSharedCommentDeleted) {
+          sharedRoomSyncHandlers.onSharedCommentDeleted(id);
+        }
         return true;
       },
       unlock: () => set({ unlocked: true }),
@@ -726,16 +1338,23 @@ export const useStore = create<State>()(
           clovers += rec.clovers;
         }
         set({ attendance, limitedClaims: claims, clovers, tickets, fashionTickets, owned, ownedFashion, initialGrantClaimed });
+        notifyPersonalStateMutated(get(), "attendance");
         return rec;
       },
       markAttendancePopupSeen: (date) => {
         const r = get().attendance?.[date];
-        if (r && !r.popupSeen) set({ attendance: { ...get().attendance, [date]: { ...r, popupSeen: true } } });
+        if (r && !r.popupSeen) {
+          set({ attendance: { ...get().attendance, [date]: { ...r, popupSeen: true } } });
+          notifyPersonalStateMutated(get(), "attendance");
+        }
       },
       drawFashion: (payment) => {
         const s = get();
         const r = performDraw({ clovers: s.clovers, fashionTickets: s.fashionTickets ?? 0, ownedFashion: s.ownedFashion ?? [] }, payment);
-        if (r.ok) set({ ...r.next, gachaHistory: [...(s.gachaHistory ?? []), r.record] });
+        if (r.ok) {
+          set({ ...r.next, gachaHistory: [...(s.gachaHistory ?? []), r.record] });
+          notifyPersonalStateMutated(get(), "gacha");
+        }
         return r;
       },
       syncRoomBadges: (roomId) => {
@@ -766,6 +1385,9 @@ export const useStore = create<State>()(
           sharedMemberDays: { ...s.sharedMemberDays, [roomId]: days },
           sharedBadges: add.length ? { ...s.sharedBadges, [roomId]: nextEarned } : s.sharedBadges,
         });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), nextEarned, days);
+        }
         return add;
       },
       markBadgesNotified: (roomId, ids) => {
@@ -775,13 +1397,19 @@ export const useStore = create<State>()(
         const next = { ...cur };
         ids.forEach((id) => { const b = next[id]; if (b) next[id] = { ...b, notified: true }; });
         set({ sharedBadges: { ...s.sharedBadges, [roomId]: next } });
+        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
+          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), next, s.sharedMemberDays?.[roomId]);
+        }
       },
-      resetDemo: () => set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null }),
+      resetDemo: () => {
+        settledServerDiaryResults.clear();
+        set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null });
+      },
     }),
     {
       name: "webpiending-v1",
       skipHydration: true,
-      version: 15,
+      version: 16,
       // v0 → v1: themes become permanently owned; the free theme and the currently applied one count as owned.
       migrate: (persisted, version) => {
         const st = (persisted ?? {}) as Partial<State>;
@@ -894,6 +1522,10 @@ export const useStore = create<State>()(
           }
           st.ownedThemes = Array.from(new Set<ThemeId>(["basic", ...(st.ownedThemes ?? [])]));
         }
+        // v15 → v16: redeemed coupons ledger (new field only; existing data untouched)
+        if (version < 16) {
+          st.redeemedCoupons = Array.isArray(st.redeemedCoupons) ? st.redeemedCoupons : [];
+        }
         return st as State;
       },
       partialize: ({ unlocked, introSeen, hydrated, pendingInstallId, ...rest }) => rest as unknown as State,
@@ -901,14 +1533,17 @@ export const useStore = create<State>()(
   ),
 );
 
-export const useStreak = () => useStore((s) => computeStreak(eligibleDiaries(s.diaries, s.rewardEpochAt)));
+export const useStreak = () =>
+  useStore((s) => computeStreak(eligibleDiaries(s.diaries, s.rewardEpochAt), undefined, s.diaryRewardDates));
 export const useAttendanceStreak = () => useStore((s) => computeAttendanceStreak(s.attendance ?? {}, kstDateKey()));
 export const useTotalDiaryDays = () => useStore((s) => (s.diaryRewardDates ?? []).length);
 
+/**
+ * Returns the saved 3D room snapshot for the exact date, or null if no snapshot was saved on that date.
+ * Never substitutes another date's snapshot or the live room for a past date without a saved snapshot.
+ */
 export function snapshotFor(date: string, snapshots: Record<string, RoomSnapshot>): RoomSnapshot | null {
-  const keys = Object.keys(snapshots).filter((k) => k <= date).sort();
-  const k = keys[keys.length - 1];
-  return k ? snapshots[k] ?? null : null;
+  return snapshots[date] ?? null;
 }
 
 const EMPTY_LOOK = {} as Partial<CharacterLook>;

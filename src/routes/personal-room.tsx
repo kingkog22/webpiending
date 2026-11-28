@@ -4,6 +4,7 @@ import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/ro
 import type { SelectedFurnitureScreenPos } from "@/components/room/Room3D";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, PinGate, TopBar } from "@/components/ui-kit";
+import { authClient, useAuthSession } from "@/lib/auth/client";
 import { ROOM_COLORS, THEMES, previewThemeById, themeById, furnitureById, isAvailableTheme, type ThemeId } from "@/lib/catalog";
 import {
   arePlacementsEqual,
@@ -75,9 +76,77 @@ export function resolvePersonalRoomColors(theme: ReturnType<typeof previewThemeB
   };
 }
 
+export const DEFAULT_PERSONAL_ROOM_TITLE = "나의 개인룸";
+
+/**
+ * Formats the personal room TopBar title from verified auth & nickname state.
+ * Falls back to "나의 개인룸" when offline, signed out, loading, missing a valid nickname,
+ * or when the nickname owner does not match the currently authenticated user.
+ */
+export function formatPersonalRoomTitle(params: {
+  connected: boolean;
+  loading: boolean;
+  user: { id: string } | null;
+  nickname: string | null;
+  nicknameOwnerId?: string | null | undefined;
+}): string {
+  const { connected, loading, user, nickname, nicknameOwnerId } = params;
+  if (!connected || loading || !user) return DEFAULT_PERSONAL_ROOM_TITLE;
+  if (nicknameOwnerId !== undefined && nicknameOwnerId !== user.id) {
+    return DEFAULT_PERSONAL_ROOM_TITLE;
+  }
+  const trimmed = typeof nickname === "string" ? nickname.trim() : "";
+  return trimmed ? `${trimmed}의 개인룸` : DEFAULT_PERSONAL_ROOM_TITLE;
+}
+
 function PersonalRoom() {
   const nav = useNavigate();
   const s = useStore();
+  const { user, nickname, loading: authLoading } = useAuthSession();
+  const [verifiedNick, setVerifiedNick] = useState<{ userId: string; nickname: string | null } | null>(null);
+  const nickSeqRef = useRef(0);
+  const prevUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!authClient.connected || !uid) {
+      nickSeqRef.current += 1;
+      prevUserIdRef.current = null;
+      setVerifiedNick(null);
+      return;
+    }
+
+    // Account switch detected: immediately clear previous user's nickname and fetch fresh owner-verified nickname
+    if (prevUserIdRef.current !== null && prevUserIdRef.current !== uid) {
+      prevUserIdRef.current = uid;
+      setVerifiedNick(null);
+      const seq = ++nickSeqRef.current;
+      void authClient
+        .currentNickname()
+        .then((nextNick) => {
+          if (nickSeqRef.current !== seq) return;
+          setVerifiedNick({ userId: uid, nickname: nextNick });
+        })
+        .catch(() => {
+          if (nickSeqRef.current !== seq) return;
+          setVerifiedNick({ userId: uid, nickname: null });
+        });
+      return;
+    }
+
+    prevUserIdRef.current = uid;
+    if (!authLoading) {
+      setVerifiedNick({ userId: uid, nickname });
+    }
+  }, [user?.id, nickname, authLoading]);
+
+  const personalRoomTitle = formatPersonalRoomTitle({
+    connected: authClient.connected,
+    loading: authLoading,
+    user,
+    nickname: verifiedNick?.nickname ?? null,
+    nicknameOwnerId: verifiedNick?.userId ?? null,
+  });
   const [selected, setSelected] = useState<string | null>(null);
   const [invOpen, setInvOpen] = useState(false);
   /** false = 일반 모드 (character lives in the room), true = 가구 꾸미기 모드 */
@@ -418,7 +487,7 @@ function PersonalRoom() {
 
   return (
     <div className="relative h-screen overflow-hidden" style={{ background: theme.bg }}>
-      <TopBar showRewards />
+      <TopBar title={personalRoomTitle} showRewards />
       <FurnitureThumbnailQueueHost />
       <RoomView
         colors={colors}

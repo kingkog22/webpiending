@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useAuthSession } from "@/lib/auth/client";
 import { useStore } from "@/lib/store";
-import { TopBar } from "@/components/ui-kit";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -25,9 +25,10 @@ function Logo({ className = "" }: { className?: string }) {
   );
 }
 
-function Index() {
+export function Index() {
   const introSeen = useStore((s) => s.introSeen);
   const setIntroSeen = useStore((s) => s.setIntroSeen);
+  const { user, loading } = useAuthSession();
   const [showIntro, setShowIntro] = useState(!introSeen);
   useEffect(() => {
     if (!showIntro) return;
@@ -43,8 +44,7 @@ function Index() {
     );
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center gap-8 bg-dots px-6 pt-20 text-center">
-      <TopBar />
+    <main className="flex min-h-screen flex-col items-center justify-center gap-8 bg-dots px-6 py-12 text-center">
       <div className="animate-float-up text-center">
         <Logo />
         <p className="mt-3 text-base text-muted-foreground">눈치 보지 않는 나만의 솔직한 공간, 매일 채워가는 나만의 방</p>
@@ -58,6 +58,12 @@ function Index() {
           <span>📅 캘린더 보기</span>
           <span className="text-xs text-muted-foreground">지난 감정과 방 둘러보기</span>
         </Link>
+        {!loading && !user && (
+          <Link to="/login" className="animate-float-up flex h-14 flex-col items-center justify-center rounded-2xl border-2 border-border bg-card font-display text-lg text-foreground shadow-soft transition hover:-translate-y-0.5 hover:bg-mint/60" style={{ animationDelay: "0.3s" }}>
+            <span>🔑 로그인하기</span>
+            <span className="text-xs text-muted-foreground">내 계정으로 방과 일기 이어가기</span>
+          </Link>
+        )}
       </div>
     </main>
   );

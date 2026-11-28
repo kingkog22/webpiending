@@ -1,110 +1,412 @@
-// AI analysis module. Swap `activeAnalyzer` for a real API-backed analyzer later.
+// AI analysis module. Calls Supabase Edge Function `analyze-diary` (Gemini Flash)
+// and automatically falls back to `sampleAnalyzer` if offline, unconfigured, or if the API fails.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/lib/database.types";
+import { supabase } from "@/lib/supabase";
+
 export type EmotionId = "joy" | "calm" | "excited" | "sad" | "angry" | "tired";
+export type AnalysisSource = "sample" | "ai" | "gemini";
 
 export interface AnalysisResult {
   emotion: EmotionId;
   keywords: string[];
-  /** kept for compatibility with stored diaries; the sample analyzer leaves it empty */
+  /** 1-line summary from Gemini; the sample analyzer leaves it empty */
   summary: string;
-  source: "sample" | "ai";
+  source: AnalysisSource;
+}
+
+export interface AnalyzeOptions {
+  /**
+   * When true (e.g. diary edit re-analysis in a connected Supabase environment),
+   * disables automatic sampleAnalyzer fallback and throws on any remote AI failure.
+   */
+  requireRemoteAi?: boolean | undefined;
 }
 
 export interface DiaryAnalyzer {
   name: string;
   isSample: boolean;
-  analyze(text: string, score: number): Promise<AnalysisResult>;
+  analyze(text: string, score: number, options?: AnalyzeOptions): Promise<AnalysisResult>;
 }
 
-/* ---------------- sample (rule-based) analyzer ----------------
- * Ranks candidate keywords by how central they are to the diary:
- *  1. the object of an action ("와플을 먹었다" → 와플)        weight 5
- *  2. feeling / wish phrases ("맛있었다" → 맛있다, "또 먹고 싶다") weight 4
- *  3. specific topic words from the dictionary                    weight 3
- *  4. generic background words (학교, 회사, 오늘…)                weight 1, only used as filler
+const VALID_EMOTIONS = new Set<EmotionId>(["joy", "calm", "excited", "sad", "angry", "tired"]);
+
+/**
+ * Pure emotion/abstract words that must never be returned as calendar keywords
+ * (emotions are already represented by the `emotion` field).
+ */
+const FORBIDDEN_EMOTION_KEYWORDS = new Set([
+  "슬픔",
+  "우울",
+  "우울함",
+  "기쁨",
+  "즐거움",
+  "화남",
+  "분노",
+  "짜증",
+  "속상함",
+  "속상",
+  "피곤함",
+  "피곤",
+  "지침",
+  "졸림",
+  "행복",
+  "행복함",
+  "설렘",
+  "기대",
+  "신남",
+  "뿌듯함",
+  "여유",
+  "외로움",
+  "눈물",
+  "다짐",
+  "반성",
+  "후회",
+  "맛있다",
+  "맛없다",
+  "재미있다",
+  "생각",
+  "기분",
+  "감정",
+  "마음",
+]);
+
+/* ---------------- sample (context & topic rule-based) analyzer ----------------
+ * Extracts 1~3 concrete subject/event/context keywords from the diary body
+ * without returning abstract emotion words ("슬픔", "속상함", "다짐", etc.):
+ *  1. Multi-word & contextual situation rules (e.g. "말을 잘 안 듣" -> "훈육", "강남역 카페", "전공 시험", "코딩 과제", "밤새" -> "밤샘")
+ *  2. Object of an action ("크로플을 먹었다" → "크로플", "게임을 한다" → "게임")
+ *  3. Concrete person / place / activity / food / daily topic dictionary
+ *  4. Korean particle-stripped noun extraction for uncovered concrete nouns
  */
 
-const GENERIC = new Set(["학교", "회사", "집", "오늘", "어제", "내일", "아침", "점심", "저녁", "하루", "수업", "시간", "생각", "정말", "진짜", "너무", "그냥", "다음", "나", "우리", "같이"]);
+const STOPWORDS = new Set([
+  "오늘",
+  "어제",
+  "내일",
+  "아침",
+  "점심",
+  "저녁",
+  "하루",
+  "시간",
+  "생각",
+  "정말",
+  "진짜",
+  "너무",
+  "그냥",
+  "다음",
+  "우리",
+  "같이",
+  "함께",
+  "혼자",
+  "조금",
+  "많이",
+  "계속",
+  "다시",
+  "갑자기",
+  "오랜만",
+  "요즘",
+  "이번",
+  "정신",
+  "마음",
+  "기분",
+  "스트레스",
+  "한숨",
+  " 때문",
+  "정도",
+  "느낌",
+  "생각보다",
+]);
 
-// Phrase patterns → keyword (+ emotion hint)
-const PHRASES: { re: RegExp; kw: string | ((m: RegExpMatchArray) => string); emotion?: EmotionId }[] = [
-  { re: /(또|다시)\s*([가-힣]+?)고\s*싶/, kw: (m) => `다시 ${m[2]}고 싶다`, emotion: "joy" },
-  { re: /맛있/, kw: "맛있다", emotion: "joy" },
-  { re: /맛없/, kw: "맛없다", emotion: "sad" },
-  { re: /재미있|재밌/, kw: "재미있다", emotion: "joy" },
-  { re: /행복/, kw: "행복", emotion: "joy" },
-  { re: /설레/, kw: "설렘", emotion: "excited" },
-  { re: /기대/, kw: "기대", emotion: "excited" },
-  { re: /신났|신나/, kw: "신남", emotion: "excited" },
-  { re: /뿌듯/, kw: "뿌듯함", emotion: "joy" },
-  { re: /편안|평온|여유/, kw: "여유", emotion: "calm" },
-  { re: /피곤|지쳤|힘들/, kw: "피곤함", emotion: "tired" },
-  { re: /졸리|졸려|졸았/, kw: "졸림", emotion: "tired" },
-  { re: /슬프|슬펐/, kw: "슬픔", emotion: "sad" },
-  { re: /우울/, kw: "우울", emotion: "sad" },
-  { re: /외로/, kw: "외로움", emotion: "sad" },
-  { re: /울었|눈물/, kw: "눈물", emotion: "sad" },
-  { re: /화가|화났/, kw: "화남", emotion: "angry" },
-  { re: /짜증/, kw: "짜증", emotion: "angry" },
-  { re: /싸웠/, kw: "다툼", emotion: "angry" },
+// Emotion-only hints (used purely to infer `emotion`, never added to `keywords`)
+const EMOTION_HINTS: { re: RegExp; emotion: EmotionId; weight?: number }[] = [
+  { re: /맛있|재미있|재밌|행복|뿌듯|스트레스\s*다\s*풀|좋았|최고/, emotion: "joy", weight: 2 },
+  { re: /설레|기대|신났|신나|두근/, emotion: "excited", weight: 2 },
+  { re: /편안|평온|여유|차분|힐링/, emotion: "calm", weight: 2 },
+  { re: /피곤|지쳤|힘들|졸리|졸려|졸았|밤새|못\s*잤|정신\s*차리/, emotion: "tired", weight: 2 },
+  { re: /슬프|슬펐|우울|외로|울었|눈물|속상/, emotion: "sad", weight: 2 },
+  { re: /화가|화났|짜증|싸웠|열받|말을\s*잘\s*안\s*듣/, emotion: "angry", weight: 1 },
 ];
 
-// Specific topic words (emotion hint optional)
-const TOPICS: { word: string; kw?: string; emotion?: EmotionId }[] = [
-  { word: "친구", emotion: "joy" }, { word: "카페", emotion: "calm" }, { word: "커피", emotion: "calm" },
-  { word: "여행", emotion: "excited" }, { word: "야근", emotion: "tired" }, { word: "시험", emotion: "tired" },
-  { word: "공부" }, { word: "가족", emotion: "calm" }, { word: "엄마", kw: "가족", emotion: "calm" }, { word: "아빠", kw: "가족", emotion: "calm" },
-  { word: "산책", emotion: "calm" }, { word: "운동", emotion: "excited" }, { word: "영화", emotion: "joy" },
-  { word: "음악", emotion: "calm" }, { word: "노래", emotion: "calm" }, { word: "비가", kw: "비", emotion: "calm" }, { word: "눈이", kw: "눈", emotion: "excited" },
-  { word: "생일", emotion: "excited" }, { word: "선물", emotion: "joy" }, { word: "강아지", emotion: "joy" }, { word: "고양이", emotion: "joy" },
+// High-priority compound phrases & contextual situation rules -> concrete keyword
+const CONTEXT_RULES: { re: RegExp; kw: string | ((m: RegExpMatchArray) => string); weight: number; emotion?: EmotionId }[] = [
+  { re: /([가-힣]{2,6}역)\s*(카페|맛집|식당|영화관|공원)/, kw: (m) => `${m[1]} ${m[2]}`, weight: 6, emotion: "joy" },
+  { re: /전공\s*시험/, kw: "전공 시험", weight: 6, emotion: "tired" },
+  { re: /(코딩|프로그래밍|개발|팀|조별)\s*(과제|프로젝트)/, kw: (m) => `${m[1]} ${m[2]}`, weight: 6, emotion: "tired" },
+  { re: /말을\s*(?:잘\s*)?안\s*듣|혼냈|타일렀|훈육/, kw: "훈육", weight: 4 },
+  { re: /밤새|밤샘|철야|한숨도\s*못\s*잤/, kw: "밤샘", weight: 5, emotion: "tired" },
+  { re: /수다\s*떨|수다를/, kw: "수다", weight: 4, emotion: "joy" },
 ];
 
-// Verbs that make the preceding noun the thing the diary is about
-const ACTION = "(먹|마시|봤|보|샀|사|만들|했|하|들었|듣|읽|갔|가|받|그렸|탔)";
-const OBJECT_RE = new RegExp(`([가-힣]{2,6})(을|를|에|에서|랑|이랑|와|과)\\s*(?:정말\\s*|너무\\s*|같이\\s*)?${ACTION}`, "g");
+// Concrete topic words (people, activities, places, food, work/study, daily events)
+const TOPICS: { word: string; kw?: string; emotion?: EmotionId; weight?: number }[] = [
+  // Family & people
+  { word: "아들", weight: 5 },
+  { word: "딸", weight: 5 },
+  { word: "아이들", kw: "아이", weight: 5 },
+  { word: "아이", weight: 5 },
+  { word: "육아", weight: 5 },
+  { word: "엄마", weight: 4, emotion: "calm" },
+  { word: "아빠", weight: 4, emotion: "calm" },
+  { word: "부모님", weight: 4, emotion: "calm" },
+  { word: "가족", weight: 4, emotion: "calm" },
+  { word: "동생", weight: 4 },
+  { word: "언니", weight: 4 },
+  { word: "오빠", weight: 4 },
+  { word: "형", weight: 4 },
+  { word: "누나", weight: 4 },
+  { word: "친구", weight: 4, emotion: "joy" },
+  { word: "강아지", weight: 5, emotion: "joy" },
+  { word: "고양이", weight: 5, emotion: "joy" },
+  // Food & cafe
+  { word: "크로플", weight: 5, emotion: "joy" },
+  { word: "와플", weight: 5, emotion: "joy" },
+  { word: "케이크", weight: 5, emotion: "joy" },
+  { word: "디저트", weight: 4, emotion: "joy" },
+  { word: "아메리카노", kw: "커피", weight: 4, emotion: "calm" },
+  { word: "커피", weight: 4, emotion: "calm" },
+  { word: "카페", weight: 4, emotion: "calm" },
+  { word: "국수", weight: 5, emotion: "joy" },
+  { word: "떡볶이", weight: 5, emotion: "joy" },
+  { word: "파스타", weight: 5, emotion: "joy" },
+  { word: "치킨", weight: 5, emotion: "joy" },
+  { word: "피자", weight: 5, emotion: "joy" },
+  { word: "삼겹살", weight: 5, emotion: "joy" },
+  { word: "맛집", weight: 4, emotion: "joy" },
+  { word: "요리", weight: 4, emotion: "calm" },
+  // Hobby, leisure & daily life
+  { word: "게임", weight: 5 },
+  { word: "산책", weight: 4, emotion: "calm" },
+  { word: "운동", weight: 4, emotion: "excited" },
+  { word: "헬스", weight: 4, emotion: "excited" },
+  { word: "러닝", weight: 4, emotion: "excited" },
+  { word: "영화", weight: 4, emotion: "joy" },
+  { word: "드라마", weight: 4, emotion: "joy" },
+  { word: "독서", weight: 4, emotion: "calm" },
+  { word: "음악", weight: 4, emotion: "calm" },
+  { word: "노래", weight: 4, emotion: "calm" },
+  { word: "여행", weight: 5, emotion: "excited" },
+  { word: "쇼핑", weight: 4, emotion: "joy" },
+  { word: "청소", weight: 4, emotion: "calm" },
+  { word: "빨래", weight: 4, emotion: "calm" },
+  { word: "생일", weight: 5, emotion: "excited" },
+  { word: "선물", weight: 5, emotion: "joy" },
+  // Study & work
+  { word: "시험", weight: 4, emotion: "tired" },
+  { word: "코딩", weight: 4 },
+  { word: "과제", weight: 4, emotion: "tired" },
+  { word: "공부", weight: 4 },
+  { word: "수업", weight: 3 },
+  { word: "강의", weight: 3 },
+  { word: "발표", weight: 4, emotion: "tired" },
+  { word: "면접", weight: 5, emotion: "tired" },
+  { word: "야근", weight: 5, emotion: "tired" },
+  { word: "회의", weight: 4, emotion: "tired" },
+  { word: "출근", weight: 3, emotion: "tired" },
+  { word: "퇴근", weight: 4, emotion: "joy" },
+  { word: "알바", weight: 4, emotion: "tired" },
+  { word: "병원", weight: 4, emotion: "tired" },
+  // Weather
+  { word: "비가", kw: "비", weight: 3, emotion: "calm" },
+  { word: "비 오는", kw: "비", weight: 3, emotion: "calm" },
+  { word: "눈이", kw: "눈", weight: 3, emotion: "excited" },
+];
+
+// Verbs that make the preceding noun the concrete object/topic of the diary
+const ACTION =
+  "(먹|마시|봤|보|샀|사|만들|했|하|한다|들었|듣|읽|갔|가|받|그렸|탔|풀|쳤|하느라)";
+const OBJECT_RE = new RegExp(
+  `([가-힣]{2,6})(?:을|를|에|에서|랑|이랑|와|과)\\s*(?:정말\\s*|너무\\s*|같이\\s*|또\\s*)?${ACTION}`,
+  "g",
+);
+
+// Extract Korean noun stems attached to common particles (은/는/이/가/을/를/와/과/랑/이랑/에서/에/도)
+const PARTICLE_NOUN_RE =
+  /([가-힣]{2,5})(?:에서|이랑|으로|하고|에게|한테|부터|까지|은|는|이|가|을|를|와|과|랑|에|도)(?=\s|[.,!?]|$)/g;
 
 export const sampleAnalyzer: DiaryAnalyzer = {
   name: "샘플 분석기",
   isSample: true,
   async analyze(text, score) {
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 300));
     const scores = new Map<string, number>();
     const add = (kw: string, w: number, pos: number) => {
+      const cleaned = kw.trim();
+      if (!cleaned || FORBIDDEN_EMOTION_KEYWORDS.has(cleaned) || STOPWORDS.has(cleaned)) return;
       const v = w * 100 - pos * 0.01; // earlier mention breaks ties
-      if ((scores.get(kw) ?? -Infinity) < v) scores.set(kw, v);
+      if ((scores.get(cleaned) ?? -Infinity) < v) scores.set(cleaned, v);
     };
     const tally: Partial<Record<EmotionId, number>> = {};
     const hint = (e?: EmotionId, w = 1) => e && (tally[e] = (tally[e] ?? 0) + w);
 
+    for (const eh of EMOTION_HINTS) {
+      if (eh.re.test(text)) {
+        hint(eh.emotion, eh.weight ?? 1);
+      }
+    }
+
+    for (const rule of CONTEXT_RULES) {
+      const m = text.match(rule.re);
+      if (!m) continue;
+      const kw = typeof rule.kw === "string" ? rule.kw : rule.kw(m);
+      add(kw, rule.weight, m.index ?? 0);
+      hint(rule.emotion, 2);
+    }
+
     for (const m of text.matchAll(OBJECT_RE)) {
       const noun = m[1]!;
-      add(noun, GENERIC.has(noun) ? 1 : 5, m.index ?? 0);
+      if (!STOPWORDS.has(noun) && !FORBIDDEN_EMOTION_KEYWORDS.has(noun)) {
+        add(noun, 5, m.index ?? 0);
+      }
     }
-    for (const p of PHRASES) {
-      const m = text.match(p.re);
-      if (!m) continue;
-      add(typeof p.kw === "string" ? p.kw : p.kw(m), 4, m.index ?? 0);
-      hint(p.emotion, 2);
-    }
+
     for (const t of TOPICS) {
       const i = text.indexOf(t.word);
       if (i < 0) continue;
-      add(t.kw ?? t.word, 3, i);
+      add(t.kw ?? t.word, t.weight ?? 4, i);
       hint(t.emotion);
     }
 
-    let keywords = [...scores.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
-    // drop generic filler when there are enough meaningful keywords
-    const meaningful = keywords.filter((k) => (scores.get(k) ?? 0) >= 200);
-    if (meaningful.length >= 2) keywords = meaningful;
-    keywords = keywords.filter((k, i) => !keywords.some((o, j) => j < i && o.includes(k))).slice(0, 5);
+    for (const m of text.matchAll(PARTICLE_NOUN_RE)) {
+      const stem = m[1]!;
+      if (
+        !STOPWORDS.has(stem) &&
+        !FORBIDDEN_EMOTION_KEYWORDS.has(stem) &&
+        !/(었|았|겠|한다|했다|하자|하느라|면서|는데|이라|여서)$/.test(stem)
+      ) {
+        add(stem, 2.5, m.index ?? 0);
+      }
+    }
+
+    // Sort candidates by score descending, then drop shorter substrings that are already covered by a compound keyword
+    const sorted = [...scores.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    const deduped: string[] = [];
+    for (const kw of sorted) {
+      if (deduped.some((existing) => existing.includes(kw) || kw.includes(existing))) {
+        // If a compound phrase (e.g. "강남역 카페", "전공 시험", "코딩 과제") is already selected, skip its sub-token
+        continue;
+      }
+      deduped.push(kw);
+      if (deduped.length >= 3) break;
+    }
 
     let emotion: EmotionId = score >= 8 ? "joy" : score >= 6 ? "calm" : score >= 4 ? "tired" : "sad";
     const top = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
     if (top) emotion = top[0] as EmotionId;
-    if (keywords.length === 0) keywords.push(score >= 6 ? "평범한 하루" : "생각 많은 날");
-    return { emotion, keywords, summary: "", source: "sample" };
+    if (deduped.length === 0) deduped.push("일상 기록");
+    return { emotion, keywords: deduped.slice(0, 3), summary: "", source: "sample" };
   },
 };
 
-// Replace with a real analyzer (e.g. server function calling an AI API) when available.
-export const activeAnalyzer: DiaryAnalyzer = sampleAnalyzer;
+interface EdgeAnalyzeResponse {
+  emotion?: unknown;
+  keywords?: unknown;
+  summary?: unknown;
+  error?: unknown;
+}
+
+export function createGeminiAnalyzer(
+  client: SupabaseClient<Database> | null = supabase,
+  fallback: DiaryAnalyzer = sampleAnalyzer,
+): DiaryAnalyzer {
+  return {
+    name: "Gemini AI 분석기",
+    isSample: false,
+    async analyze(text, score, options) {
+      const requireRemoteAi = Boolean(options?.requireRemoteAi);
+      const trimmed = text.trim();
+      if (!trimmed) {
+        if (requireRemoteAi) {
+          throw new Error("Diary text is empty.");
+        }
+        return fallback.analyze(text, score);
+      }
+      if (!client) {
+        if (requireRemoteAi) {
+          throw new Error("Supabase client is not configured for remote AI analysis.");
+        }
+        console.warn(
+          "[analyze-diary] Supabase client is not configured (check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY). Falling back to sampleAnalyzer.",
+        );
+        return fallback.analyze(text, score);
+      }
+
+      try {
+        const { data, error } = await client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
+          body: { text: trimmed, score },
+        });
+
+        if (error || !data || data.error) {
+          let detail: unknown = data?.error ?? error?.message ?? "Unknown Edge Function error";
+          const ctx = (error as { context?: Response } | null)?.context;
+          if (ctx && typeof ctx.clone === "function") {
+            try {
+              const errJson = (await ctx.clone().json()) as { error?: unknown };
+              if (errJson?.error) detail = errJson.error;
+            } catch {
+              // ignore non-JSON error body
+            }
+          }
+          if (requireRemoteAi) {
+            throw new Error(typeof detail === "string" ? detail : "Edge Function AI analysis failed");
+          }
+          console.warn("[analyze-diary] Edge Function returned an error; falling back to sampleAnalyzer:", detail);
+          return fallback.analyze(text, score);
+        }
+
+        const emotion: EmotionId =
+          typeof data.emotion === "string" && VALID_EMOTIONS.has(data.emotion as EmotionId)
+            ? (data.emotion as EmotionId)
+            : score >= 8
+              ? "joy"
+              : score >= 6
+                ? "calm"
+                : score >= 4
+                  ? "tired"
+                  : "sad";
+
+        const rawKeywords: string[] = [];
+        if (Array.isArray(data.keywords)) {
+          for (const kw of data.keywords) {
+            if (typeof kw === "string") {
+              const cleaned = kw.replace(/^#+/, "").trim();
+              if (cleaned && !rawKeywords.includes(cleaned)) {
+                rawKeywords.push(cleaned);
+              }
+            }
+          }
+        }
+
+        // Filter out pure emotion words if concrete keywords exist
+        const concreteKeywords = rawKeywords.filter((kw) => !FORBIDDEN_EMOTION_KEYWORDS.has(kw));
+        const keywords = (concreteKeywords.length > 0 ? concreteKeywords : rawKeywords).slice(0, 3);
+
+        if (keywords.length === 0) {
+          if (requireRemoteAi) {
+            throw new Error("Remote AI returned no valid keywords.");
+          }
+          return fallback.analyze(text, score);
+        }
+
+        const summary = typeof data.summary === "string" ? data.summary.trim() : "";
+
+        return {
+          emotion,
+          keywords,
+          summary,
+          source: "gemini",
+        };
+      } catch (err) {
+        if (requireRemoteAi) {
+          throw err instanceof Error ? err : new Error("Remote AI analysis failed");
+        }
+        console.warn("[analyze-diary] Network or unexpected error; falling back to sampleAnalyzer:", err);
+        return fallback.analyze(text, score);
+      }
+    },
+  };
+}
+
+export const geminiAnalyzer: DiaryAnalyzer = createGeminiAnalyzer(supabase, sampleAnalyzer);
+
+export const activeAnalyzer: DiaryAnalyzer = geminiAnalyzer;
