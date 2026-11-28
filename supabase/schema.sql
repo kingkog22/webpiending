@@ -998,6 +998,59 @@ CREATE TRIGGER trg_shared_room_comments_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_shared_updated_at();
 
+-- 13-2. Auto-register host in public.shared_room_members whenever a shared room is created
+CREATE OR REPLACE FUNCTION public.handle_new_shared_room()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_nick text;
+BEGIN
+  SELECT coalesce(nullif(btrim(p.nickname), ''), '나')
+  INTO v_nick
+  FROM public.profiles AS p
+  WHERE p.id = NEW.host_id;
+
+  INSERT INTO public.shared_room_members (
+    room_id,
+    user_id,
+    display_name,
+    color,
+    x,
+    z,
+    can_decorate,
+    can_purchase
+  )
+  VALUES (
+    NEW.id,
+    NEW.host_id,
+    coalesce(v_nick, '나'),
+    '#ffb7c5',
+    0,
+    0.8,
+    true,
+    true
+  )
+  ON CONFLICT (room_id, user_id) DO UPDATE
+  SET
+    can_decorate = true,
+    can_purchase = true;
+
+  RETURN NEW;
+END;
+$$;
+
+ALTER FUNCTION public.handle_new_shared_room() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.handle_new_shared_room() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_on_shared_room_created ON public.shared_rooms;
+CREATE TRIGGER trg_on_shared_room_created
+  AFTER INSERT ON public.shared_rooms
+  FOR EACH ROW
+  EXECUTE FUNCTION public.handle_new_shared_room();
+
 -- 14. Non-recursive Membership & Host Check Helper Functions (SECURITY DEFINER)
 CREATE OR REPLACE FUNCTION public.is_shared_room_member(target_room_id uuid)
 RETURNS boolean

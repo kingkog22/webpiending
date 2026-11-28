@@ -1,12 +1,14 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BadgeSync } from "@/components/BadgeSync";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, TopBar } from "@/components/ui-kit";
+import { authClient } from "@/lib/auth/client";
 import { ROOM_COLORS, furnitureById } from "@/lib/catalog";
 import { findFreeSpot, removePlacement, rotatePlacement } from "@/lib/placement";
 import { SHARED_DEFAULT_COLOR, boundsForLevel, canExpand, countPlaced, levelDef, levelOf, permsOf, sharedAvailableFurniture, sharedLimitOf } from "@/lib/sharedRoom";
+import { sharedRoomClient, syncSharedRoomsWithSession } from "@/lib/sharedRoom/client";
 import { ME, sharedStateOf, useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/shared-room/$id")({
@@ -42,6 +44,16 @@ function SharedRoomPage() {
   const [invOpen, setInvOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (room || !sharedRoomClient.connected || !authClient.connected) return;
+    void authClient.getSession().then((u) => {
+      if (u?.id) {
+        void syncSharedRoomsWithSession(u.id);
+      }
+    });
+  }, [room]);
+
   if (!room)
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3">

@@ -439,5 +439,134 @@ describe("Step 7: Supabase Shared Rooms · Invite Code RPC · Diaries · Comment
     });
     expect(received).toHaveLength(2);
   });
+
+  it("persists a newly created shared room to DB even before sharedRoomOwnerId is hydrated, and restores it after logout and re-login", async () => {
+    const dbRooms: SharedRoomRow[] = [];
+    const dbMembers: SharedRoomMemberRow[] = [];
+
+    const insertRoomMock = vi.fn().mockImplementation(async (row: Partial<SharedRoomRow>) => {
+      dbRooms.push({
+        id: row.id ?? sampleRoomRow.id,
+        name: row.name ?? "새 공유룸",
+        code: row.code ?? "NEW123",
+        host_id: row.host_id ?? "u-host",
+        level: row.level ?? 1,
+        color: row.color ?? "mint",
+        theme: row.theme ?? "basic",
+        owned_themes: row.owned_themes ?? ["basic"],
+        owned_furniture: row.owned_furniture ?? ["bed", "desk", "chair"],
+        placements: row.placements ?? SHARED_DEFAULT_PLACEMENTS,
+        clovers: row.clovers ?? 0,
+        tickets: row.tickets ?? 0,
+        badges: {},
+        member_days: {},
+        created_at: "2026-11-28T12:00:00.000Z",
+        updated_at: "2026-11-28T12:00:00.000Z",
+      });
+      return { data: null, error: null };
+    });
+
+    const upsertMemberMock = vi.fn().mockImplementation(async (row: Partial<SharedRoomMemberRow>) => {
+      dbMembers.push({
+        room_id: row.room_id ?? sampleRoomRow.id,
+        user_id: row.user_id ?? "u-host",
+        display_name: row.display_name ?? "우재",
+        color: row.color ?? "#ffb7c5",
+        x: row.x ?? 0,
+        z: row.z ?? 0.8,
+        can_decorate: row.can_decorate ?? true,
+        can_purchase: row.can_purchase ?? true,
+        joined_at: "2026-11-28T12:00:00.000Z",
+        updated_at: "2026-11-28T12:00:00.000Z",
+      });
+      return { data: null, error: null };
+    });
+
+    const mockClient = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({
+          data: { session: { user: { id: "u-host" } } },
+          error: null,
+        }),
+      },
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "profiles") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: vi.fn().mockResolvedValue({ data: { nickname: "우재" }, error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === "shared_rooms") {
+          return {
+            select: () => ({
+              order: vi.fn().mockImplementation(async () => ({ data: [...dbRooms], error: null })),
+            }),
+            insert: insertRoomMock,
+          };
+        }
+        if (table === "shared_room_members") {
+          return {
+            select: () => ({
+              in: () => ({
+                order: vi.fn().mockImplementation(async () => ({ data: [...dbMembers], error: null })),
+              }),
+            }),
+            upsert: upsertMemberMock,
+          };
+        }
+        return {
+          select: () => ({
+            in: () => ({
+              order: vi.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+          }),
+        };
+      }),
+    } as unknown as SupabaseClient<Database>;
+
+    const api = createSupabaseSharedRoomClient(mockClient);
+
+    // 1. User creates a new shared room while logged in (even if sharedRoomOwnerId was null before initial sync)
+    useStore.getState().resetPersonalStateForGuest();
+    expect(useStore.getState().sharedRoomOwnerId).toBeNull();
+
+    const createdRoom = useStore.getState().createSharedRoom("영구 보존 비밀기지");
+    const createRes = await api.createRoom(createdRoom, defaultSharedState());
+    expect(createRes.ok).toBe(true);
+    expect(insertRoomMock).toHaveBeenCalledTimes(1);
+    expect(upsertMemberMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        room_id: createdRoom.id,
+        user_id: "u-host",
+        can_decorate: true,
+        can_purchase: true,
+      }),
+      { onConflict: "room_id,user_id" },
+    );
+    expect(useStore.getState().sharedRoomOwnerId).toBe("u-host");
+
+    // 2. User logs out -> local store resets to guest demo rooms
+    await syncSharedRoomsWithSession(null, api);
+    expect(useStore.getState().sharedRoomOwnerId).toBeNull();
+    expect(useStore.getState().sharedRooms.some((r) => r.id === createdRoom.id)).toBe(false);
+
+    // 3. User logs back in -> listMyRooms / syncSharedRoomsWithSession restores the created room from DB
+    await syncSharedRoomsWithSession("u-host", api);
+    expect(useStore.getState().sharedRoomOwnerId).toBe("u-host");
+    expect(useStore.getState().sharedRooms).toHaveLength(1);
+    expect(useStore.getState().sharedRooms[0]).toMatchObject({
+      id: createdRoom.id,
+      name: "영구 보존 비밀기지",
+      code: createdRoom.code,
+      hostId: ME.id,
+    });
+    expect(useStore.getState().sharedPerms[createdRoom.id]?.[ME.id]).toEqual({
+      decorate: true,
+      purchase: true,
+    });
+  });
 });
 

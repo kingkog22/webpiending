@@ -1103,8 +1103,12 @@ export const useStore = create<State>()(
         set((s) => ({
           sharedRooms: [...s.sharedRooms, room],
           sharedRoomStates: { ...s.sharedRoomStates, [room.id]: st },
+          sharedPerms: {
+            ...s.sharedPerms,
+            [room.id]: { [ME.id]: { decorate: true, purchase: true } },
+          },
         }));
-        if (get().sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomCreated) {
+        if (sharedRoomSyncHandlers?.onRoomCreated) {
           sharedRoomSyncHandlers.onRoomCreated(room, st);
         }
         return room;

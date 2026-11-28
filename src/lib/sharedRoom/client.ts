@@ -46,6 +46,7 @@ export type SharedRoomResult<T = void> =
 export interface SharedRoomClient {
   readonly connected: boolean;
   loadMySharedRooms(): Promise<SharedRoomResult<SharedRoomsRemotePayload>>;
+  listMyRooms(): Promise<SharedRoomResult<SharedRoomsRemotePayload>>;
   createRoom(room: SharedRoom, state: SharedRoomState): Promise<SharedRoomResult<void>>;
   joinByCode(code: string): Promise<SharedRoomResult<{ roomId: string }>>;
   leaveRoom(roomId: string, wasHost: boolean, remainingMembers: number): Promise<SharedRoomResult<void>>;
@@ -79,6 +80,7 @@ const notConnected = async () => ({
 export const pendingSharedRoomClient: SharedRoomClient = {
   connected: false,
   loadMySharedRooms: notConnected,
+  listMyRooms: notConnected,
   createRoom: notConnected,
   joinByCode: notConnected,
   leaveRoom: notConnected,
@@ -359,10 +361,23 @@ async function requireAuthenticatedUserId(
 }
 
 export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>): SharedRoomClient {
+  let mutationQueue: Promise<unknown> = Promise.resolve();
+  const enqueueMutation = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = mutationQueue.then(fn, fn);
+    mutationQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   return {
     connected: true,
 
     async loadMySharedRooms() {
+      // Wait for any in-flight room creation or mutation so we never read stale DB state
+      await mutationQueue;
+
       const auth = await requireAuthenticatedUserId(client);
       if (!auth.ok) return auth;
       const userId = auth.data;
@@ -381,6 +396,7 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
         .order("created_at", { ascending: true });
 
       if (roomsErr) {
+        console.error("[sharedRoomClient.loadMySharedRooms] Failed to query shared_rooms:", roomsErr);
         return { ok: false, ...mapSupabaseSharedRoomError(roomsErr) };
       }
 
@@ -412,9 +428,42 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
           .order("created_at", { ascending: true }),
       ]);
 
-      if (membersRes.error) return { ok: false, ...mapSupabaseSharedRoomError(membersRes.error) };
-      if (diariesRes.error) return { ok: false, ...mapSupabaseSharedRoomError(diariesRes.error) };
-      if (commentsRes.error) return { ok: false, ...mapSupabaseSharedRoomError(commentsRes.error) };
+      if (membersRes.error) {
+        console.error("[sharedRoomClient.loadMySharedRooms] Failed to query shared_room_members:", membersRes.error);
+        return { ok: false, ...mapSupabaseSharedRoomError(membersRes.error) };
+      }
+      if (diariesRes.error) {
+        console.warn("[sharedRoomClient.loadMySharedRooms] Failed to query shared_room_diaries (continuing with rooms):", diariesRes.error);
+      }
+      if (commentsRes.error) {
+        console.warn("[sharedRoomClient.loadMySharedRooms] Failed to query shared_room_comments (continuing with rooms):", commentsRes.error);
+      }
+
+      const memberRows = membersRes.data ?? [];
+
+      // Self-heal: if the current user is the host of any room but missing from shared_room_members, upsert them
+      for (const r of roomList) {
+        if (
+          r.host_id === userId &&
+          !memberRows.some((m) => m.room_id === r.id && m.user_id === userId)
+        ) {
+          void client
+            .from("shared_room_members")
+            .upsert(
+              {
+                room_id: r.id,
+                user_id: userId,
+                display_name: myDisplayName,
+                color: ME.color,
+                x: 0,
+                z: 0.8,
+                can_decorate: true,
+                can_purchase: true,
+              },
+              { onConflict: "room_id,user_id" },
+            );
+        }
+      }
 
       return {
         ok: true,
@@ -422,57 +471,72 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
           userId,
           myDisplayName,
           roomList,
-          membersRes.data ?? [],
+          memberRows,
           diariesRes.data ?? [],
           commentsRes.data ?? [],
         ),
       };
     },
 
+    async listMyRooms() {
+      return this.loadMySharedRooms();
+    },
+
     async createRoom(room, state) {
-      const auth = await requireAuthenticatedUserId(client);
-      if (!auth.ok) return auth;
-      const userId = auth.data;
+      return enqueueMutation(async () => {
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) {
+          console.warn("[sharedRoomClient.createRoom] Skipped DB insert (not authenticated):", auth.message);
+          return auth;
+        }
+        const userId = auth.data;
 
-      const { error: roomError } = await client.from("shared_rooms").insert({
-        id: room.id,
-        name: room.name.trim() || "새 공유룸",
-        code: room.code.toUpperCase(),
-        host_id: userId,
-        level: state.level ?? 1,
-        color: state.color ?? SHARED_DEFAULT_COLOR,
-        theme: state.theme ?? "basic",
-        owned_themes: state.ownedThemes,
-        owned_furniture: state.owned,
-        placements: state.placements,
-        clovers: state.clovers,
-        tickets: state.tickets,
+        const { error: roomError } = await client.from("shared_rooms").insert({
+          id: room.id,
+          name: room.name.trim() || "새 공유룸",
+          code: room.code.toUpperCase(),
+          host_id: userId,
+          level: state.level ?? 1,
+          color: state.color ?? SHARED_DEFAULT_COLOR,
+          theme: state.theme ?? "basic",
+          owned_themes: state.ownedThemes,
+          owned_furniture: state.owned,
+          placements: state.placements,
+          clovers: state.clovers,
+          tickets: state.tickets,
+        });
+
+        if (roomError) {
+          console.error("[sharedRoomClient.createRoom] Failed to insert into public.shared_rooms:", roomError);
+          return { ok: false, ...mapSupabaseSharedRoomError(roomError) };
+        }
+
+        const hostMember = room.members.find((m) => m.id === ME.id);
+        const { error: memberError } = await client.from("shared_room_members").upsert(
+          {
+            room_id: room.id,
+            user_id: userId,
+            display_name: hostMember?.name || ME.name || "나",
+            color: hostMember?.color || ME.color,
+            x: hostMember?.x ?? 0,
+            z: hostMember?.z ?? 0.8,
+            can_decorate: true,
+            can_purchase: true,
+          },
+          { onConflict: "room_id,user_id" },
+        );
+
+        if (memberError) {
+          console.error("[sharedRoomClient.createRoom] Failed to upsert host into public.shared_room_members:", memberError);
+          return { ok: false, ...mapSupabaseSharedRoomError(memberError) };
+        }
+
+        if (useStore.getState().sharedRoomOwnerId !== userId) {
+          useStore.setState({ sharedRoomOwnerId: userId });
+        }
+
+        return { ok: true, data: undefined };
       });
-
-      if (roomError) {
-        return { ok: false, ...mapSupabaseSharedRoomError(roomError) };
-      }
-
-      const hostMember = room.members.find((m) => m.id === ME.id);
-      const { error: memberError } = await client.from("shared_room_members").upsert(
-        {
-          room_id: room.id,
-          user_id: userId,
-          display_name: hostMember?.name || ME.name || "나",
-          color: hostMember?.color || ME.color,
-          x: hostMember?.x ?? 0,
-          z: hostMember?.z ?? 0.8,
-          can_decorate: true,
-          can_purchase: true,
-        },
-        { onConflict: "room_id,user_id" },
-      );
-
-      if (memberError) {
-        return { ok: false, ...mapSupabaseSharedRoomError(memberError) };
-      }
-
-      return { ok: true, data: undefined };
     },
 
     async joinByCode(code) {
@@ -866,6 +930,8 @@ export async function syncSharedRoomsWithSession(
   const res = await api.loadMySharedRooms();
   if (res.ok) {
     useStore.getState().applyRemoteSharedRooms(userId, res.data);
+  } else {
+    console.error("[syncSharedRoomsWithSession] Failed to load shared rooms:", res.message);
   }
 }
 

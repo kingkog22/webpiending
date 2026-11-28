@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Btn, Modal, TopBar } from "@/components/ui-kit";
+import { authClient } from "@/lib/auth/client";
 import { sharedRoomClient, syncSharedRoomsWithSession } from "@/lib/sharedRoom/client";
 import { ME, useStore } from "@/lib/store";
 
@@ -29,8 +30,17 @@ function SharedList() {
   const [name, setName] = useState("");
 
   useEffect(() => {
-    if (sharedRoomClient.connected && sharedRoomOwnerId) {
+    if (!sharedRoomClient.connected) return;
+    if (sharedRoomOwnerId) {
       void syncSharedRoomsWithSession(sharedRoomOwnerId);
+      return;
+    }
+    if (authClient.connected) {
+      void authClient.getSession().then((u) => {
+        if (u?.id) {
+          void syncSharedRoomsWithSession(u.id);
+        }
+      });
     }
   }, [sharedRoomOwnerId]);
 
