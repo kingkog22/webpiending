@@ -2,9 +2,28 @@ import type { InputHTMLAttributes, ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 
 /** Shared shell for account screens — reuses panel/bg-dots styles. */
-export function AuthCard({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+export function AuthCard({
+  title,
+  subtitle,
+  showHomeBack = false,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  showHomeBack?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-dots px-6 py-16">
+    <div className="relative flex min-h-screen items-center justify-center bg-dots px-6 py-16">
+      {showHomeBack && (
+        <Link
+          to="/"
+          aria-label="메인 화면으로"
+          className="fixed right-4 top-4 z-30 rounded-full border-2 border-border bg-card px-4 py-2 text-sm shadow-soft transition hover:bg-secondary sm:right-6 sm:top-6"
+        >
+          ← 메인 화면으로
+        </Link>
+      )}
       <div className="panel w-full max-w-md p-8">
         <Link to="/" className="mb-2 block text-center text-4xl" aria-label="처음 화면으로">🍀</Link>
         <h1 className="text-center font-display text-3xl text-clover">{title}</h1>

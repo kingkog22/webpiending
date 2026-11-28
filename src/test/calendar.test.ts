@@ -56,7 +56,7 @@ describe("STEP 13-4 calendar — representative keywords (max 3), duplicates, cr
       showMore: false,
     });
 
-    // 2 diaries with identical representative keyword -> duplicates preserved + showMore (2)
+    // 2 diaries with identical representative keyword -> duplicates preserved, no showMore (< 4)
     const d2 = makeDiary({ id: "d2", createdAt: 2000, keywords: ["와플", "저녁"], selectedKeywords: ["와플"] });
     expect(getCalendarCellDisplay([d1, d2])).toEqual({
       tags: [
@@ -64,10 +64,10 @@ describe("STEP 13-4 calendar — representative keywords (max 3), duplicates, cr
         { id: "d1", keyword: "와플" },
       ],
       totalCount: 2,
-      showMore: true,
+      showMore: false,
     });
 
-    // 3 diaries -> 3 representative keywords + showMore (3)
+    // 3 diaries -> 3 representative keywords, no showMore (< 4)
     const d3 = makeDiary({ id: "d3", createdAt: 3000, keywords: ["영화"], selectedKeywords: ["영화"] });
     expect(getCalendarCellDisplay([d1, d2, d3])).toEqual({
       tags: [
@@ -76,11 +76,33 @@ describe("STEP 13-4 calendar — representative keywords (max 3), duplicates, cr
         { id: "d1", keyword: "와플" },
       ],
       totalCount: 3,
+      showMore: false,
+    });
+
+    // 3 -> 4 diaries: only latest 3 representative keywords, totalCount = 4, showMore = true
+    const d4 = makeDiary({ id: "d4", createdAt: 4000, keywords: ["산책"], selectedKeywords: ["산책"] });
+    expect(getCalendarCellDisplay([d1, d2, d3, d4])).toEqual({
+      tags: [
+        { id: "d4", keyword: "산책" },
+        { id: "d3", keyword: "영화" },
+        { id: "d2", keyword: "와플" },
+      ],
+      totalCount: 4,
       showMore: true,
     });
 
+    // 4 -> 3 diaries (after deletion): showMore hides again
+    expect(getCalendarCellDisplay([d1, d2, d3])).toEqual({
+      tags: [
+        { id: "d3", keyword: "영화" },
+        { id: "d2", keyword: "와플" },
+        { id: "d1", keyword: "와플" },
+      ],
+      totalCount: 3,
+      showMore: false,
+    });
+
     // 5 diaries -> only latest 3 representative keywords, totalCount = 5, showMore = true
-    const d4 = makeDiary({ id: "d4", createdAt: 4000, keywords: ["산책"], selectedKeywords: ["산책"] });
     const d5 = makeDiary({ id: "d5", createdAt: 5000, keywords: ["커피"], selectedKeywords: ["커피"] });
     const res5 = getCalendarCellDisplay([d1, d3, d5, d2, d4]);
     expect(res5).toEqual({
@@ -141,7 +163,7 @@ describe("STEP 13-4 calendar — representative keywords (max 3), duplicates, cr
     expect(display).toEqual({
       tags: [{ id: "leg-multi", keyword: "첫키워드" }],
       totalCount: 2,
-      showMore: true,
+      showMore: false,
     });
     // Original legacy objects remain unmutated
     expect(legacyMulti.selectedKeywords).toEqual(["첫키워드", "둘째키워드"]);

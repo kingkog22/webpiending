@@ -4,20 +4,25 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
+import {
+  NICKNAME_UPDATED_EVENT,
+  shouldGrantAttendanceToday,
+} from "../lib/attendanceGuard";
 import { authClient } from "../lib/auth/client";
 import { syncUserDiariesWithSession } from "../lib/diary/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { syncUserRoomWithSession } from "../lib/room/client";
 import { syncSharedRoomsWithSession } from "../lib/sharedRoom/client";
-import { useStore } from "../lib/store";
-import { AttendancePopup } from "../components/AttendancePopup";
+import { kstDateKey, useStore } from "../lib/store";
+import { AttendancePopup, type AttendanceAuthGate } from "../components/AttendancePopup";
 
 function NotFoundComponent() {
   return (
@@ -93,59 +98,157 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const hydrated = useStore((s) => s.hydrated);
+  const [authGate, setAuthGate] = useState<AttendanceAuthGate>({
+    userId: null,
+    roomLoaded: false,
+    nicknameReady: false,
+  });
+  const syncSeqRef = useRef(0);
+
+  // One-time store hydration & auth subscription (never re-subscribes on route changes)
   useEffect(() => {
+    let cancelled = false;
     let unsubAuth: (() => void) | undefined;
-    const ensureOnboardingIfNeeded = async (uid: string | null) => {
-      if (!uid || typeof window === "undefined") return;
-      const path = window.location.pathname;
-      if (path === "/nickname" || path === "/reset-password") return;
-      const nick = await authClient.currentNickname();
-      if (!nick) {
-        void router.navigate({ to: "/nickname", replace: true });
+
+    const syncSessionAndGate = async (
+      uid: string | null,
+      redirectOnboarding: boolean,
+    ) => {
+      const seq = ++syncSeqRef.current;
+      // Immediately clear previous account readiness so stale popups/grants can never leak
+      setAuthGate({ userId: uid, roomLoaded: false, nicknameReady: false });
+
+      await Promise.all([
+        syncUserRoomWithSession(uid),
+        syncUserDiariesWithSession(uid),
+        syncSharedRoomsWithSession(uid),
+      ]);
+      if (cancelled || syncSeqRef.current !== seq) return;
+
+      if (!uid) {
+        setAuthGate({ userId: null, roomLoaded: false, nicknameReady: false });
+        return;
       }
+
+      const roomLoaded = useStore.getState().roomOwnerId === uid;
+      let nicknameReady = false;
+      try {
+        const nick = await authClient.currentNickname();
+        if (cancelled || syncSeqRef.current !== seq) return;
+        const trimmed = typeof nick === "string" ? nick.trim() : "";
+        if (trimmed) {
+          nicknameReady = true;
+        } else if (redirectOnboarding && typeof window !== "undefined") {
+          const curPath = window.location.pathname;
+          if (curPath !== "/nickname" && curPath !== "/reset-password") {
+            void router.navigate({ to: "/nickname", replace: true });
+          }
+        }
+      } catch {
+        // Distinguish nickname lookup failure from confirmed unset nickname: do not redirect or grant
+        if (cancelled || syncSeqRef.current !== seq) return;
+        nicknameReady = false;
+      }
+
+      setAuthGate({ userId: uid, roomLoaded, nicknameReady });
     };
+
+    const onNicknameUpdated = () => {
+      if (!authClient.connected) return;
+      void (async () => {
+        const seq = ++syncSeqRef.current;
+        const sessionUser = await authClient.getSession();
+        if (cancelled || syncSeqRef.current !== seq) return;
+        const uid = sessionUser?.id ?? null;
+        if (!uid) {
+          setAuthGate({ userId: null, roomLoaded: false, nicknameReady: false });
+          return;
+        }
+        if (useStore.getState().roomOwnerId !== uid) {
+          await syncUserRoomWithSession(uid);
+          if (cancelled || syncSeqRef.current !== seq) return;
+        }
+        let nicknameReady = false;
+        try {
+          const nick = await authClient.currentNickname();
+          if (cancelled || syncSeqRef.current !== seq) return;
+          nicknameReady = Boolean(typeof nick === "string" && nick.trim());
+        } catch {
+          if (cancelled || syncSeqRef.current !== seq) return;
+          nicknameReady = false;
+        }
+        const roomLoaded = useStore.getState().roomOwnerId === uid;
+        setAuthGate({ userId: uid, roomLoaded, nicknameReady });
+      })();
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener(NICKNAME_UPDATED_EVENT, onNicknameUpdated);
+    }
+
     Promise.resolve(useStore.persist.rehydrate()).then(async () => {
+      if (cancelled) return;
       if (authClient.connected) {
         const sessionUser = await authClient.getSession();
+        if (cancelled) return;
         const userId = sessionUser?.id ?? null;
-        await Promise.all([
-          syncUserRoomWithSession(userId),
-          syncUserDiariesWithSession(userId),
-          syncSharedRoomsWithSession(userId),
-        ]);
-        if (userId) {
-          useStore.getState().checkInToday();
-          await ensureOnboardingIfNeeded(userId);
-        }
+        await syncSessionAndGate(userId, true);
+        if (cancelled) return;
         unsubAuth = authClient.onAuthStateChange((nextUser, event) => {
           const nextId = nextUser?.id ?? null;
-          void Promise.all([
-            syncUserRoomWithSession(nextId),
-            syncUserDiariesWithSession(nextId),
-            syncSharedRoomsWithSession(nextId),
-          ]).then(async () => {
-            if (nextId) {
-              useStore.getState().checkInToday();
-              if (event === "SIGNED_IN" || event === "INITIAL_SESSION") {
-                await ensureOnboardingIfNeeded(nextId);
-              }
-            }
-          });
+          const shouldRedirect =
+            event === "SIGNED_IN" || event === "INITIAL_SESSION";
+          void syncSessionAndGate(nextId, shouldRedirect);
         });
-      } else {
-        // common entry point in offline/demo mode
-        useStore.getState().checkInToday();
       }
-      useStore.setState({ hydrated: true });
+      if (!cancelled) {
+        useStore.setState({ hydrated: true });
+      }
     });
+
     return () => {
+      cancelled = true;
+      syncSeqRef.current += 1;
       unsubAuth?.();
+      if (typeof window !== "undefined") {
+        window.removeEventListener(NICKNAME_UPDATED_EVENT, onNicknameUpdated);
+      }
     };
   }, [router]);
+
+  // Single common attendance grant evaluation path on route/readiness transitions
+  useEffect(() => {
+    if (!hydrated) return;
+    const state = useStore.getState();
+    const today = kstDateKey();
+    if (
+      shouldGrantAttendanceToday({
+        connected: authClient.connected,
+        pathname,
+        today,
+        attendance: state.attendance,
+        userId: authGate.userId,
+        roomOwnerId: state.roomOwnerId ?? null,
+        roomLoaded: authGate.roomLoaded,
+        nicknameReady: authGate.nicknameReady,
+      })
+    ) {
+      state.checkInToday(today);
+    }
+  }, [hydrated, pathname, authGate]);
+
   return (
     <QueryClientProvider client={queryClient}>
-      {hydrated ? <><Outlet /><AttendancePopup /></> : <div className="min-h-screen bg-background" />}
+      {hydrated ? (
+        <>
+          <Outlet />
+          <AttendancePopup authGate={authGate} />
+        </>
+      ) : (
+        <div className="min-h-screen bg-background" />
+      )}
     </QueryClientProvider>
   );
 }

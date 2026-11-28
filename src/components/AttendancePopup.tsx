@@ -1,16 +1,35 @@
 import { useRouterState } from "@tanstack/react-router";
 import { Btn, Modal } from "@/components/ui-kit";
 import { grantedLabel, nextAttendanceTierInfo } from "@/lib/attendance";
+import { shouldShowAttendancePopup } from "@/lib/attendanceGuard";
+import { authClient } from "@/lib/auth/client";
 import { kstDateKey, useAttendanceStreak, useStore } from "@/lib/store";
 
-/** Shows today's attendance reward once, after the user has left the start screen. Granting happens in __root, not here. */
-export function AttendancePopup() {
+export interface AttendanceAuthGate {
+  userId: string | null;
+  roomLoaded: boolean;
+  nicknameReady: boolean;
+}
+
+/** Shows today's attendance reward once on service screens after auth/onboarding & data load. Granting happens in __root, not here. */
+export function AttendancePopup({ authGate }: { authGate?: AttendanceAuthGate | undefined }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const today = kstDateKey();
-  const rec = useStore((s) => s.attendance?.[today]);
+  const attendance = useStore((s) => s.attendance);
+  const roomOwnerId = useStore((s) => s.roomOwnerId) ?? null;
   const attStreak = useAttendanceStreak();
   const seen = useStore((s) => s.markAttendancePopupSeen);
-  if (!rec || rec.popupSeen || path === "/") return null;
+  const visible = shouldShowAttendancePopup({
+    connected: authClient.connected,
+    pathname: path,
+    today,
+    attendance,
+    userId: authGate?.userId ?? null,
+    roomOwnerId,
+    nicknameReady: authGate?.nicknameReady ?? false,
+  });
+  const rec = attendance?.[today];
+  if (!visible || !rec) return null;
   const streak = rec.streak ?? Math.max(1, attStreak);
   const nextTier = nextAttendanceTierInfo(streak);
   const close = () => seen(today);

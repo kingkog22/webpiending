@@ -71,7 +71,7 @@ function Login() {
   };
 
   return (
-    <AuthCard title="로그인" subtitle="다시 만나서 반가워요!">
+    <AuthCard title="로그인" subtitle="다시 만나서 반가워요!" showHomeBack>
       {user && (
         <div className="mb-4 flex flex-col gap-2 rounded-2xl bg-mint/60 p-4 text-sm">
           <div>

@@ -196,13 +196,19 @@ describe("INT-09-2 diary.$id — unsaved edit leave protection (useBlocker + Top
     expect(screen.queryByText("수정 중인 내용이 있어요")).not.toBeInTheDocument();
   });
 
-  it("blocks TopBar 처음으로/캘린더/설정, 돌아가기, calendar return button, and other diary navigation on unsaved body/score/keyword edits; preserves draft on cancel and goes to original destination on confirm", async () => {
+  it("blocks TopBar 처음으로/캘린더/설정, bottom calendar return button, and other diary navigation on unsaved body/score/keyword edits; shows restored top-right 이전 화면; preserves draft on cancel and goes to original destination on confirm", async () => {
     const today = dateKey();
     const { router } = buildTestRouter(["/diary/d-guard-1"]);
     render(<RouterProvider router={router} />);
 
+    // Diary detail restores the top-right '이전 화면' button alongside 처음으로/캘린더/설정
+    const editBtn = await screen.findByRole("button", { name: /일기 수정/ });
+    const prevBtn = screen.getByRole("button", { name: "이전 화면" });
+    expect(prevBtn).toBeInTheDocument();
+    expect(prevBtn.closest("nav")).not.toBeNull();
+
     // Enter edit mode & change body text
-    fireEvent.click(await screen.findByRole("button", { name: /일기 수정/ }));
+    fireEvent.click(editBtn);
     const textarea = screen.getByRole("textbox");
     fireEvent.change(textarea, { target: { value: "미저장 수정 본문" } });
 
@@ -284,14 +290,25 @@ describe("INT-09-2 diary.$id — unsaved edit leave protection (useBlocker + Top
     });
     expect(screen.getByRole("radio", { name: /#노을/ })).toHaveAttribute("aria-checked", "true");
 
-    // TopBar 돌아가기 -> confirm -> returns to /calendar?date=TODAY
-    fireEvent.click(screen.getByRole("button", { name: "돌아가기" }));
+    // TopBar 우측 캘린더 -> confirm -> goes to initial /calendar (no date query preserved)
+    fireEvent.click(screen.getByRole("link", { name: "캘린더" }));
     await waitFor(() => {
       expect(screen.getAllByText("수정 중인 내용이 있어요")).toHaveLength(1);
     });
     fireEvent.click(screen.getByRole("button", { name: "나가기" }));
     await waitFor(() => {
-      expect(screen.getByTestId("dest-href")).toHaveTextContent(`/calendar?date=${today}`);
+      expect(screen.getByTestId("dest-label")).toHaveTextContent("calendar");
+      expect(screen.getByTestId("dest-href")).toHaveTextContent("/calendar");
+      expect(screen.getByTestId("dest-href").textContent).toBe("/calendar");
+    });
+
+    // Re-enter diary -> bottom 캘린더로 돌아가기 (without edits) -> restores /calendar?date=TODAY
+    await act(async () => {
+      await router.navigate({ to: "/diary/$id", params: { id: "d-guard-1" } });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /캘린더로 돌아가기/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId("dest-href").textContent).toBe(`/calendar?date=${today}`);
     });
   });
 
@@ -445,9 +462,9 @@ describe("INT-09-2 diary.$id — unsaved edit leave protection (useBlocker + Top
       fireEvent.click(await screen.findByRole("button", { name: /일기 수정/ }));
       fireEvent.change(screen.getByRole("textbox"), { target: { value: "뒤로가기 차단 테스트" } });
 
-      // Simulate browser back navigation (popstate)
+      // Simulate clicking restored top-right '이전 화면' button (triggers browserHistory.back() -> popstate)
       await act(async () => {
-        browserHistory.back();
+        fireEvent.click(screen.getByRole("button", { name: "이전 화면" }));
       });
 
       await waitFor(() => {

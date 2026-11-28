@@ -79,7 +79,7 @@ export function getCalendarCellDisplay(diariesOnDate: readonly Diary[]): Calenda
   return {
     tags,
     totalCount: diariesOnDate.length,
-    showMore: diariesOnDate.length >= 2,
+    showMore: diariesOnDate.length > MAX_CALENDAR_KEYWORDS,
   };
 }
 
@@ -419,7 +419,7 @@ function Calendar() {
 
   return (
     <div className="min-h-screen bg-background px-3 pb-16 pt-24 sm:px-6">
-      <TopBar title="캘린더" />
+      <TopBar title="캘린더" showRewards />
       <div className="mx-auto max-w-5xl">
         {picked && (
           <section className="panel mb-6 overflow-hidden animate-float-up">

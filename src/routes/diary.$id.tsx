@@ -732,7 +732,7 @@ export function DiaryDetail() {
 
   return (
     <div className="min-h-screen bg-dots px-4 pb-16 pt-28">
-      <TopBar onBack={handleReturnToCalendar} />
+      <TopBar />
       <article className="panel mx-auto max-w-2xl p-5 animate-float-up sm:p-8">
         <div className="flex flex-wrap items-center gap-4">
           <EmotionFace emotion={diary.emotion} size={64} />

@@ -62,7 +62,7 @@ function Signup() {
   };
 
   return (
-    <AuthCard title="회원가입" subtitle="나만의 방을 만들어 볼까요?">
+    <AuthCard title="회원가입" subtitle="나만의 방을 만들어 볼까요?" showHomeBack>
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <Field label="이메일" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" error={errors.email} />
         <Field label="비밀번호" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={`영문+숫자 ${PASSWORD_MIN}자 이상`} error={errors.pw} />

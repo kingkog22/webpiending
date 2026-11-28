@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
-import { useAuthSession } from "@/lib/auth/client";
+import { authClient, useAuthSession } from "@/lib/auth/client";
 import { STREAK_REWARDS, furnitureById } from "@/lib/catalog";
 import { roomClient } from "@/lib/room/client";
 import { useStore, useStreak } from "@/lib/store";
@@ -18,7 +18,7 @@ export const Route = createFileRoute("/settings")({
   component: Settings,
 });
 
-function Settings() {
+export function Settings() {
   const { user, nickname, loading, signOut } = useAuthSession();
   const pin = useStore((s) => s.pin);
   const setPin = useStore((s) => s.setPin);
@@ -33,6 +33,48 @@ function Settings() {
   const [couponBusy, setCouponBusy] = useState(false);
   const [couponFeedback, setCouponFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const redeemLocalCoupon = useStore((s) => s.redeemCoupon);
+
+  // Connected Supabase mode: require authentication before exposing personal settings
+  if (authClient.connected && loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-dots px-6 pb-16 pt-28">
+        <TopBar title="설정" showRewards />
+        <div className="panel w-full max-w-md p-8 text-center">
+          <div className="text-4xl animate-pulse">⚙️</div>
+          <p className="mt-3 font-display text-lg text-muted-foreground">로그인 상태를 확인하고 있어요…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authClient.connected && !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-dots px-6 pb-16 pt-28">
+        <TopBar title="설정" showRewards />
+        <div className="panel animate-float-up w-full max-w-md p-8 text-center">
+          <div className="text-5xl">🔑</div>
+          <h2 className="mt-3 font-display text-2xl">로그인이 필요해요</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            로그인하고 나만의 방과 일기를 이어가세요!
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+            <Link
+              to="/login"
+              className="flex-1 rounded-2xl bg-primary px-5 py-3 text-center font-display text-base text-primary-foreground shadow-pop transition hover:-translate-y-0.5"
+            >
+              🔑 로그인하기
+            </Link>
+            <Link
+              to="/"
+              className="flex-1 rounded-2xl border-2 border-border bg-secondary px-5 py-3 text-center font-display text-base text-secondary-foreground transition hover:bg-pink"
+            >
+              🏠 메인 화면으로
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const handleRedeemCoupon = async () => {
     if (couponBusy) return;
@@ -67,7 +109,7 @@ function Settings() {
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-28">
-      <TopBar title="설정" />
+      <TopBar title="설정" showRewards />
       <div className="mx-auto flex max-w-2xl flex-col gap-5">
         <section className="rounded-3xl bg-card p-6 shadow-soft">
           <h2 className="font-display text-xl">👤 계정</h2>
