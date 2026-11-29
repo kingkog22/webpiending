@@ -40,6 +40,8 @@ export interface FurnitureDef {
   personalCatalog?: true;
   /** Sold in the personal room furniture shop (16 items totaling 1,440 clovers) */
   personalShop?: true;
+  /** Sold exclusively in the shared room furniture shop (16 items totaling 1,180 clovers) */
+  sharedShop?: true;
   /** Allowed host furniture IDs for snap-only items like cushion */
   snapTargets?: ("bed" | "sofa")[];
 }
@@ -104,6 +106,24 @@ export const FURNITURE: FurnitureDef[] = [
   { id: "snowman", name: "눈사람", emoji: "⛄", price: 22, theme: "christmas", footprint: [0.8, 0.8], kind: "floor" },
   { id: "acornsquirrel", name: "도토리 다람쥐 피규어", emoji: "🐿️", price: 0, theme: "basic", footprint: [0.36, 0.36], kind: "top", limited: true },
   { id: "fireplace", name: "벽난로", emoji: "🔥", price: 48, theme: "christmas", footprint: [1.8, 0.7], kind: "floor", surface: { height: 1.41, size: [1.9, 0.6], offset: [0, 0.05] } },
+
+  // ---- 6-2. 공유룸 전용 클로버 구매 가구 16종 (총 1,180 클로버) ----
+  { id: "trampoline", name: "트램펄린", emoji: "🤸", price: 130, theme: "basic", footprint: [1.5, 1.5], kind: "floor", sharedShop: true },
+  { id: "rockinghorse", name: "흔들목마", emoji: "🐴", price: 100, theme: "basic", footprint: [1.1, 0.7], kind: "floor", sharedShop: true },
+  { id: "jukebox", name: "주크박스", emoji: "🎶", price: 70, theme: "basic", footprint: [0.9, 0.6], kind: "floor", sharedShop: true },
+  { id: "clawmachine", name: "인형뽑기 기계", emoji: "🧸", price: 90, theme: "basic", footprint: [1.0, 0.9], kind: "floor", sharedShop: true },
+  { id: "arcademachine", name: "아케이드 게임기", emoji: "🕹️", price: 80, theme: "basic", footprint: [0.9, 0.85], kind: "floor", sharedShop: true },
+  { id: "ballpit", name: "볼풀장", emoji: "🎪", price: 150, theme: "basic", footprint: [1.8, 1.8], kind: "floor", sharedShop: true },
+  { id: "swing", name: "그네", emoji: "🎠", price: 120, theme: "basic", footprint: [1.5, 1.1], kind: "floor", sharedShop: true },
+  { id: "sharedtv", name: "대형 TV + TV장", emoji: "📺", price: 80, theme: "basic", footprint: [1.8, 0.65], kind: "floor", sharedShop: true, surface: { height: 0.52, size: [1.65, 0.5], reserved: [{ at: [0, 0], size: [1.1, 0.35] }] } },
+  { id: "photobooth", name: "포토부스", emoji: "📸", price: 70, theme: "basic", footprint: [1.3, 1.1], kind: "floor", sharedShop: true },
+  { id: "campingtent", name: "캠핑 텐트", emoji: "⛺", price: 70, theme: "basic", footprint: [1.7, 1.6], kind: "floor", sharedShop: true },
+  { id: "boardgametable", name: "보드게임 테이블", emoji: "🎲", price: 60, theme: "basic", footprint: [1.3, 1.3], kind: "floor", sharedShop: true, surface: { height: 0.68, size: [1.1, 1.1] } },
+  { id: "cottoncandy", name: "솜사탕 가게", emoji: "🍭", price: 40, theme: "basic", footprint: [1.1, 0.8], kind: "floor", sharedShop: true },
+  { id: "popcorn", name: "팝콘 기계", emoji: "🍿", price: 30, theme: "basic", footprint: [0.85, 0.75], kind: "floor", sharedShop: true },
+  { id: "neonsign", name: "네온사인 조명", emoji: "✨", price: 20, theme: "basic", footprint: [0.5, 0.4], kind: "top", sharedShop: true },
+  { id: "minifountain", name: "미니 분수", emoji: "⛲", price: 40, theme: "basic", footprint: [1.1, 1.1], kind: "floor", sharedShop: true },
+  { id: "balloonarch", name: "풍선 아치", emoji: "🎈", price: 30, theme: "basic", footprint: [1.6, 0.5], kind: "floor", sharedShop: true },
 ];
 
 /** 19 personal-room furniture items (3 fixed + 16 shop items). */
@@ -111,6 +131,9 @@ export const PERSONAL_FURNITURE: FurnitureDef[] = FURNITURE.filter((f) => f.pers
 
 /** 16 purchasable personal-room furniture items (sum = 1,440 clovers). */
 export const PERSONAL_SHOP_FURNITURE: FurnitureDef[] = FURNITURE.filter((f) => f.personalShop);
+
+/** 16 purchasable shared-room furniture items (sum = 1,180 clovers). */
+export const SHARED_SHOP_FURNITURE: FurnitureDef[] = FURNITURE.filter((f) => f.sharedShop);
 
 /** limited furniture shows up only for owners; everything else follows the normal rules */
 export const isFurnitureVisible = (id: string, owned: string[]) => !furnitureById(id)?.limited || owned.includes(id);

@@ -9,12 +9,14 @@ import { useStore, useStreak } from "@/lib/store";
 export function TopBar({
   title,
   wallet,
+  hideWallet = false,
   showRewards,
   showBack = true,
   onBack,
 }: {
   title?: string;
-  wallet?: { clovers: number; tickets: number; label: string };
+  wallet?: { clovers: number; tickets?: number; label?: string; hideTickets?: boolean };
+  hideWallet?: boolean;
   showRewards?: boolean;
   showBack?: boolean;
   onBack?: (() => void) | undefined;
@@ -26,7 +28,7 @@ export function TopBar({
   const myClovers = useStore((s) => s.clovers);
   const myTickets = useStore((s) => s.tickets);
   const clovers = wallet ? wallet.clovers : myClovers;
-  const tickets = wallet ? wallet.tickets : myTickets;
+  const tickets = wallet ? (wallet.tickets ?? 0) : myTickets;
   const streak = useStreak();
 
   const isHome = pathname === "/";
@@ -58,12 +60,18 @@ export function TopBar({
     <header className="fixed left-0 right-0 top-0 z-30 pointer-events-none px-3 py-3 sm:px-6 sm:py-4">
       <div className="relative flex items-center justify-between gap-2 whitespace-nowrap">
         <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {wallet && <div className="hidden rounded-full border-2 border-border bg-mint px-3 py-2 text-xs font-display shadow-soft sm:block">{wallet.label}</div>}
-          <div className="flex items-center gap-1.5 rounded-full border-2 border-border bg-card px-3 py-1.5 font-display text-base shadow-soft sm:px-4 sm:py-2 sm:text-lg" title={wallet ? "공유룸 네잎클로버" : "네잎클로버"}>
-            <span>🍀</span><span className="text-clover">{clovers}</span>
-          </div>
-          {!wallet && <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="연속 작성">🔥 {streak}일</div>}
-          <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="테마 변경권">🎟️ {tickets}</div>
+          {!hideWallet && (
+            <>
+              {wallet?.label && <div className="hidden rounded-full border-2 border-border bg-mint px-3 py-2 text-xs font-display shadow-soft sm:block">{wallet.label}</div>}
+              <div className="flex items-center gap-1.5 rounded-full border-2 border-border bg-card px-3 py-1.5 font-display text-base shadow-soft sm:px-4 sm:py-2 sm:text-lg" title={wallet ? "공유룸 네잎클로버" : "네잎클로버"}>
+                <span>🍀</span><span className="text-clover">{clovers}</span>
+              </div>
+              {!wallet && <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="연속 작성">🔥 {streak}일</div>}
+              {(!wallet || !wallet.hideTickets) && (
+                <div className="rounded-full border-2 border-border bg-card px-2.5 py-1.5 text-sm shadow-soft sm:px-3 sm:py-2" title="테마 변경권">🎟️ {tickets}</div>
+              )}
+            </>
+          )}
         </div>
         {title && (
           <h1

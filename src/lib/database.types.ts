@@ -204,6 +204,7 @@ export type SharedRoomRow = {
   tickets: number;
   badges: unknown;
   member_days: unknown;
+  layout_revision?: number;
   created_at: string;
   updated_at: string;
 };
@@ -223,6 +224,7 @@ export type SharedRoomInsert = {
   tickets?: number;
   badges?: unknown;
   member_days?: unknown;
+  layout_revision?: number;
   created_at?: string;
   updated_at?: string;
 };
@@ -242,6 +244,7 @@ export type SharedRoomUpdate = {
   tickets?: number;
   badges?: unknown;
   member_days?: unknown;
+  layout_revision?: number;
   created_at?: string;
   updated_at?: string;
 };
@@ -381,6 +384,193 @@ export type SharedRoomMessageUpdate = {
   created_at?: string;
 };
 
+export type SharedRoomRewardClaimRow = {
+  id: string;
+  room_id: string;
+  user_id: string;
+  reward_type: "attendance" | "first_diary";
+  reward_date: string;
+  amount: number;
+  created_at: string;
+};
+
+export type SharedRoomRewardClaimInsert = {
+  id?: string;
+  room_id: string;
+  user_id?: string;
+  reward_type: "attendance" | "first_diary";
+  reward_date: string;
+  amount: number;
+  created_at?: string;
+};
+
+export type SharedRoomRewardClaimUpdate = {
+  id?: string;
+  room_id?: string;
+  user_id?: string;
+  reward_type?: "attendance" | "first_diary";
+  reward_date?: string;
+  amount?: number;
+  created_at?: string;
+};
+
+export type SharedRoomLayoutLockRow = {
+  room_id: string;
+  editor_user_id: string | null;
+  lock_token: string;
+  lock_revision: number;
+  expires_at: string;
+  updated_at: string;
+};
+
+export type SharedRoomLayoutLockInsert = {
+  room_id: string;
+  editor_user_id?: string | null;
+  lock_token?: string;
+  lock_revision?: number;
+  expires_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomLayoutLockUpdate = {
+  room_id?: string;
+  editor_user_id?: string | null;
+  lock_token?: string;
+  lock_revision?: number;
+  expires_at?: string;
+  updated_at?: string;
+};
+
+export type SharedRoomActivityLogRow = {
+  id: string;
+  room_id: string;
+  actor_user_id: string | null;
+  actor_name: string;
+  event_type: string;
+  payload: unknown;
+  idempotency_key: string | null;
+  created_at: string;
+};
+
+export type SharedRoomActivityLogInsert = {
+  id?: string;
+  room_id: string;
+  actor_user_id?: string | null;
+  actor_name?: string;
+  event_type: string;
+  payload?: unknown;
+  idempotency_key?: string | null;
+  created_at?: string;
+};
+
+export type SharedRoomActivityLogUpdate = {
+  id?: string;
+  room_id?: string;
+  actor_user_id?: string | null;
+  actor_name?: string;
+  event_type?: string;
+  payload?: unknown;
+  idempotency_key?: string | null;
+  created_at?: string;
+};
+
+export type PreviewSharedRoomRpcResponse = {
+  roomId: string;
+  name: string;
+  code: string;
+  memberCount: number;
+  maxMembers: number;
+  alreadyMember: boolean;
+};
+
+export type LeaveSharedRoomRpcResponse = {
+  roomId: string;
+  deletedRoom: boolean;
+};
+
+export type TransferSharedRoomHostRpcResponse = {
+  roomId: string;
+  previousHostId: string;
+  newHostId: string;
+  newHostName: string;
+};
+
+export type UpdateSharedRoomPermsRpcResponse = {
+  roomId: string;
+  targetUserId: string;
+  canDecorate: boolean;
+};
+
+export type ExpandSharedRoomLevelRpcResponse = {
+  roomId: string;
+  level: number;
+};
+
+export type ManageSharedRoomRpcResponse = {
+  roomId: string;
+  action: "rename" | "delete";
+  name?: string;
+  deleted?: boolean;
+};
+
+export type ClaimSharedRoomAttendanceRpcResponse = {
+  roomId: string;
+  date: string;
+  granted: boolean;
+  amount: number;
+  clovers: number;
+};
+
+export type CreateSharedRoomDiaryRpcResponse = {
+  diary: SharedRoomDiaryRow;
+  firstOfDay: boolean;
+  earned: number;
+  clovers: number;
+};
+
+export type DeleteSharedRoomDiaryRpcResponse = {
+  diaryId: string;
+  roomId: string;
+  deleted: boolean;
+};
+
+export type PurchaseSharedRoomFurnitureRpcResponse = {
+  roomId: string;
+  furnitureId: string;
+  furnitureName: string;
+  spentClovers: number;
+  clovers: number;
+  ownedFurniture: string[];
+};
+
+export type AcquireSharedRoomEditLockRpcResponse = {
+  acquired: boolean;
+  roomId: string;
+  editorUserId: string;
+  editorName: string;
+  lockToken?: string;
+  expiresAt: string;
+  layoutRevision: number;
+};
+
+export type HeartbeatSharedRoomEditLockRpcResponse = {
+  ok: boolean;
+  roomId: string;
+  expiresAt?: string;
+};
+
+export type ReleaseSharedRoomEditLockRpcResponse = {
+  released: boolean;
+  roomId: string;
+};
+
+export type SaveSharedRoomLayoutRpcResponse = {
+  roomId: string;
+  layoutRevision: number;
+  color: string;
+  placements: unknown;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -432,6 +622,24 @@ export type Database = {
         Update: SharedRoomMessageUpdate;
         Relationships: [];
       };
+      shared_room_reward_claims: {
+        Row: SharedRoomRewardClaimRow;
+        Insert: SharedRoomRewardClaimInsert;
+        Update: SharedRoomRewardClaimUpdate;
+        Relationships: [];
+      };
+      shared_room_layout_locks: {
+        Row: SharedRoomLayoutLockRow;
+        Insert: SharedRoomLayoutLockInsert;
+        Update: SharedRoomLayoutLockUpdate;
+        Relationships: [];
+      };
+      shared_room_activity_logs: {
+        Row: SharedRoomActivityLogRow;
+        Insert: SharedRoomActivityLogInsert;
+        Update: SharedRoomActivityLogUpdate;
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -469,9 +677,71 @@ export type Database = {
         Args: { target_room_id: string };
         Returns: boolean;
       };
+      preview_shared_room_by_code: {
+        Args: { invite_code: string };
+        Returns: PreviewSharedRoomRpcResponse | null;
+      };
       join_shared_room_by_code: {
         Args: { invite_code: string };
         Returns: string | null;
+      };
+      leave_shared_room: {
+        Args: { p_room_id: string };
+        Returns: LeaveSharedRoomRpcResponse;
+      };
+      transfer_shared_room_host: {
+        Args: { p_room_id: string; p_new_host_id: string };
+        Returns: TransferSharedRoomHostRpcResponse;
+      };
+      update_shared_room_member_permissions: {
+        Args: { p_room_id: string; p_target_user_id: string; p_can_decorate: boolean };
+        Returns: UpdateSharedRoomPermsRpcResponse;
+      };
+      expand_shared_room_level: {
+        Args: { p_room_id: string };
+        Returns: ExpandSharedRoomLevelRpcResponse;
+      };
+      manage_shared_room: {
+        Args: { p_room_id: string; p_action: string; p_name?: string | null };
+        Returns: ManageSharedRoomRpcResponse;
+      };
+      claim_shared_room_attendance: {
+        Args: { p_room_id: string };
+        Returns: ClaimSharedRoomAttendanceRpcResponse;
+      };
+      create_shared_room_diary: {
+        Args: { p_room_id: string; p_text: string; p_id?: string | null };
+        Returns: CreateSharedRoomDiaryRpcResponse;
+      };
+      delete_shared_room_diary: {
+        Args: { p_diary_id: string };
+        Returns: DeleteSharedRoomDiaryRpcResponse;
+      };
+      purchase_shared_room_furniture: {
+        Args: { p_room_id: string; p_furniture_id: string };
+        Returns: PurchaseSharedRoomFurnitureRpcResponse;
+      };
+      acquire_shared_room_edit_lock: {
+        Args: { p_room_id: string };
+        Returns: AcquireSharedRoomEditLockRpcResponse;
+      };
+      heartbeat_shared_room_edit_lock: {
+        Args: { p_room_id: string; p_lock_token: string };
+        Returns: HeartbeatSharedRoomEditLockRpcResponse;
+      };
+      release_shared_room_edit_lock: {
+        Args: { p_room_id: string; p_lock_token?: string | null };
+        Returns: ReleaseSharedRoomEditLockRpcResponse;
+      };
+      save_shared_room_layout: {
+        Args: {
+          p_room_id: string;
+          p_lock_token?: string | null;
+          p_expected_revision?: number | null;
+          p_placements: unknown;
+          p_color?: string | null;
+        };
+        Returns: SaveSharedRoomLayoutRpcResponse;
       };
     };
     Enums: {

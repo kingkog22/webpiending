@@ -2,13 +2,27 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ChatMessage } from "@/components/chat/ChatPanel";
 import type { ThemeId } from "@/lib/catalog";
 import type {
+  AcquireSharedRoomEditLockRpcResponse,
+  ClaimSharedRoomAttendanceRpcResponse,
+  CreateSharedRoomDiaryRpcResponse,
   Database,
+  DeleteSharedRoomDiaryRpcResponse,
+  ExpandSharedRoomLevelRpcResponse,
+  HeartbeatSharedRoomEditLockRpcResponse,
+  ManageSharedRoomRpcResponse,
+  PreviewSharedRoomRpcResponse,
+  PurchaseSharedRoomFurnitureRpcResponse,
+  ReleaseSharedRoomEditLockRpcResponse,
+  SaveSharedRoomLayoutRpcResponse,
+  SharedRoomActivityLogRow,
   SharedRoomCommentRow,
   SharedRoomDiaryRow,
+  SharedRoomLayoutLockRow,
   SharedRoomMemberRow,
   SharedRoomMessageRow,
   SharedRoomRow,
   SharedRoomUpdate,
+  TransferSharedRoomHostRpcResponse,
 } from "@/lib/database.types";
 import type { BadgeId, BadgeRecord, MemberDays } from "@/lib/quests";
 import {
@@ -39,6 +53,41 @@ export type SharedRoomFailureReason =
   | "forbidden"
   | "error";
 
+export interface ActivityLogItem {
+  id: string;
+  roomId: string;
+  actorUserId: string | null;
+  actorName: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+  at: number;
+}
+
+export interface SharedRoomActiveLock {
+  roomId: string;
+  editorUserId: string;
+  editorName: string;
+  expiresAt: string;
+}
+
+export interface SharedRoomLiveMotion {
+  userId: string;
+  name: string;
+  color: string;
+  x: number;
+  z: number;
+  rot?: number;
+  pose?: "idle" | "walk" | "sit" | "lie";
+  seatUid?: string | null;
+  furnitureId?: string | null;
+}
+
+export interface SharedRoomLiveSessionHandle {
+  broadcastMotion: (motion: Omit<SharedRoomLiveMotion, "userId" | "name" | "color">) => void;
+  unsubscribe: () => void;
+}
+
 export type SharedRoomResult<T = void> =
   | { ok: true; data: T }
   | { ok: false; reason: SharedRoomFailureReason; message: string };
@@ -48,8 +97,25 @@ export interface SharedRoomClient {
   loadMySharedRooms(): Promise<SharedRoomResult<SharedRoomsRemotePayload>>;
   listMyRooms(): Promise<SharedRoomResult<SharedRoomsRemotePayload>>;
   createRoom(room: SharedRoom, state: SharedRoomState): Promise<SharedRoomResult<void>>;
+  previewByCode(code: string): Promise<SharedRoomResult<PreviewSharedRoomRpcResponse | null>>;
   joinByCode(code: string): Promise<SharedRoomResult<{ roomId: string }>>;
   leaveRoom(roomId: string, wasHost: boolean, remainingMembers: number): Promise<SharedRoomResult<void>>;
+  transferHost(roomId: string, newHostId: string): Promise<SharedRoomResult<TransferSharedRoomHostRpcResponse>>;
+  renameRoom(roomId: string, name: string): Promise<SharedRoomResult<ManageSharedRoomRpcResponse>>;
+  deleteRoom(roomId: string, confirmName: string): Promise<SharedRoomResult<ManageSharedRoomRpcResponse>>;
+  expandRoomLevel(roomId: string): Promise<SharedRoomResult<ExpandSharedRoomLevelRpcResponse>>;
+  claimAttendance(roomId: string): Promise<SharedRoomResult<ClaimSharedRoomAttendanceRpcResponse>>;
+  purchaseFurniture(roomId: string, furnitureId: string): Promise<SharedRoomResult<PurchaseSharedRoomFurnitureRpcResponse>>;
+  acquireEditLock(roomId: string): Promise<SharedRoomResult<AcquireSharedRoomEditLockRpcResponse>>;
+  heartbeatEditLock(roomId: string, lockToken: string): Promise<SharedRoomResult<HeartbeatSharedRoomEditLockRpcResponse>>;
+  releaseEditLock(roomId: string, lockToken?: string): Promise<SharedRoomResult<ReleaseSharedRoomEditLockRpcResponse>>;
+  saveLayout(
+    roomId: string,
+    placements: Placement[],
+    color?: string,
+    lockToken?: string | null,
+    expectedRevision?: number | null,
+  ): Promise<SharedRoomResult<SaveSharedRoomLayoutRpcResponse>>;
   updateRoomState(
     roomId: string,
     state: SharedRoomState,
@@ -58,14 +124,36 @@ export interface SharedRoomClient {
   ): Promise<SharedRoomResult<void>>;
   updateMemberPosition(roomId: string, memberId: string, x: number, z: number): Promise<SharedRoomResult<void>>;
   updateMemberPerms(roomId: string, targetUserId: string, perms: MemberPerms): Promise<SharedRoomResult<void>>;
-  createDiary(diary: SharedDiary): Promise<SharedRoomResult<void>>;
+  createDiary(diary: SharedDiary): Promise<SharedRoomResult<CreateSharedRoomDiaryRpcResponse | void>>;
   updateDiary(diary: SharedDiary): Promise<SharedRoomResult<void>>;
+  deleteDiary(diaryId: string): Promise<SharedRoomResult<DeleteSharedRoomDiaryRpcResponse | void>>;
   createComment(comment: SharedComment): Promise<SharedRoomResult<void>>;
   updateComment(comment: SharedComment): Promise<SharedRoomResult<void>>;
   deleteComment(commentId: string): Promise<SharedRoomResult<void>>;
   listMessages(roomId: string): Promise<SharedRoomResult<ChatMessage[]>>;
   sendMessage(roomId: string, text: string, authorName?: string): Promise<SharedRoomResult<ChatMessage>>;
   subscribeMessages(roomId: string, onMessage: (message: ChatMessage) => void): () => void;
+  listActivityLogs(
+    roomId: string,
+    options?: { beforeCreatedAt?: string; beforeId?: string; limit?: number },
+  ): Promise<SharedRoomResult<{ items: ActivityLogItem[]; hasMore: boolean }>>;
+  subscribeActivityLogs(roomId: string, onLog: (log: ActivityLogItem) => void): () => void;
+  getEditLockStatus(roomId: string): Promise<SharedRoomResult<SharedRoomActiveLock | null>>;
+  subscribeRoomRealtime(
+    roomId: string,
+    callbacks: {
+      onLockChanged?: (lock: SharedRoomActiveLock | null) => void;
+      onRoomDeleted?: () => void;
+    },
+  ): () => void;
+  joinLiveSession(
+    roomId: string,
+    initialMe: { name: string; color: string; x: number; z: number },
+    callbacks: {
+      onOnlineUsersChange: (onlineIds: string[]) => void;
+      onMemberMotion: (motion: SharedRoomLiveMotion) => void;
+    },
+  ): SharedRoomLiveSessionHandle;
 }
 
 export const SHARED_ROOM_NOT_CONNECTED_MESSAGE =
@@ -82,19 +170,39 @@ export const pendingSharedRoomClient: SharedRoomClient = {
   loadMySharedRooms: notConnected,
   listMyRooms: notConnected,
   createRoom: notConnected,
+  previewByCode: notConnected,
   joinByCode: notConnected,
   leaveRoom: notConnected,
+  transferHost: notConnected,
+  renameRoom: notConnected,
+  deleteRoom: notConnected,
+  expandRoomLevel: notConnected,
+  claimAttendance: notConnected,
+  purchaseFurniture: notConnected,
+  acquireEditLock: notConnected,
+  heartbeatEditLock: notConnected,
+  releaseEditLock: notConnected,
+  saveLayout: notConnected,
   updateRoomState: notConnected,
   updateMemberPosition: notConnected,
   updateMemberPerms: notConnected,
   createDiary: notConnected,
   updateDiary: notConnected,
+  deleteDiary: notConnected,
   createComment: notConnected,
   updateComment: notConnected,
   deleteComment: notConnected,
   listMessages: notConnected,
   sendMessage: notConnected,
   subscribeMessages: () => () => {},
+  listActivityLogs: notConnected,
+  subscribeActivityLogs: () => () => {},
+  getEditLockStatus: notConnected,
+  subscribeRoomRealtime: () => () => {},
+  joinLiveSession: () => ({
+    broadcastMotion: () => {},
+    unsubscribe: () => {},
+  }),
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -186,6 +294,7 @@ export function buildSharedRoomsPayload(
       theme: (r.theme || "basic") as ThemeId,
       color: r.color || SHARED_DEFAULT_COLOR,
       level,
+      layoutRevision: typeof r.layout_revision === "number" ? r.layout_revision : 1,
     };
 
     const roomPermMap: Record<string, MemberPerms> = {};
@@ -258,6 +367,19 @@ export function rowToChatMessage(row: SharedRoomMessageRow, currentUserId: strin
   };
 }
 
+export function rowToActivityLog(row: SharedRoomActivityLogRow, currentUserId: string): ActivityLogItem {
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    actorUserId: row.actor_user_id ? toStoreUserId(row.actor_user_id, currentUserId) : null,
+    actorName: row.actor_name || "멤버",
+    eventType: row.event_type,
+    payload: isPlainObject(row.payload) ? row.payload : {},
+    createdAt: row.created_at,
+    at: Date.parse(row.created_at) || Date.now(),
+  };
+}
+
 interface ErrorLike {
   code?: string;
   message?: string;
@@ -286,6 +408,41 @@ export function mapSupabaseSharedRoomError(err: unknown): {
     return {
       reason: "unauthorized",
       message: "로그인이 필요해요. 로그인 후 다시 시도해 주세요.",
+    };
+  }
+
+  if (msg.includes("shared room is full") || msg.includes("max 4 members")) {
+    return {
+      reason: "invalid",
+      message: "공유룸 정원(4명)이 가득 차서 입장할 수 없어요.",
+    };
+  }
+
+  if (msg.includes("transfer host") || msg.includes("위임")) {
+    return {
+      reason: "forbidden",
+      message: "방장을 다른 멤버에게 위임한 뒤에 나갈 수 있어요.",
+    };
+  }
+
+  if (msg.includes("room name confirmation does not match")) {
+    return {
+      reason: "invalid",
+      message: "입력한 공유룸 이름이 일치하지 않아요.",
+    };
+  }
+
+  if (msg.includes("between 1 and 20 characters")) {
+    return {
+      reason: "invalid",
+      message: "공유룸 이름은 1~20자로 입력해 주세요.",
+    };
+  }
+
+  if (msg.includes("insufficient shared room clovers")) {
+    return {
+      reason: "invalid",
+      message: "공유룸 클로버가 부족해요.",
     };
   }
 
@@ -539,6 +696,34 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       });
     },
 
+    async previewByCode(code) {
+      const trimmed = code.trim().toUpperCase();
+      if (!/^[A-Z0-9]{6}$/.test(trimmed)) {
+        return { ok: false, reason: "invalid", message: "영문+숫자 6자리를 입력해주세요" };
+      }
+
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("preview_shared_room_by_code", {
+        invite_code: trimmed,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      if (!data) {
+        return {
+          ok: false,
+          reason: "not_found",
+          message: "해당 코드의 공유룸을 찾을 수 없어요",
+        };
+      }
+
+      return { ok: true, data };
+    },
+
     async joinByCode(code) {
       const trimmed = code.trim().toUpperCase();
       if (!/^[A-Z0-9]{6}$/.test(trimmed)) {
@@ -576,6 +761,25 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       const auth = await requireAuthenticatedUserId(client);
       if (!auth.ok) return auth;
 
+      if (wasHost && remainingMembers > 0) {
+        return {
+          ok: false,
+          reason: "forbidden",
+          message: "방장을 다른 멤버에게 위임한 뒤에 나갈 수 있어요.",
+        };
+      }
+
+      if (typeof client.rpc === "function") {
+        const rpcRes = await client.rpc("leave_shared_room", { p_room_id: roomId });
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object" && "deletedRoom" in rpcRes.data) {
+          return { ok: true, data: undefined };
+        }
+        const msg = `${rpcRes.error?.message ?? ""}`.toLowerCase();
+        if (rpcRes.error && !msg.includes("could not find") && !msg.includes("schema cache")) {
+          return { ok: false, ...mapSupabaseSharedRoomError(rpcRes.error) };
+        }
+      }
+
       const { error } = await client
         .from("shared_room_members")
         .delete()
@@ -591,6 +795,254 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       }
 
       return { ok: true, data: undefined };
+    },
+
+    async transferHost(roomId, newHostId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const dbNewHostId = toDbUserId(newHostId, auth.data);
+      const { data, error } = await client.rpc("transfer_shared_room_host", {
+        p_room_id: roomId,
+        p_new_host_id: dbNewHostId,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? {
+          roomId,
+          previousHostId: auth.data,
+          newHostId: dbNewHostId,
+          newHostName: "새 방장",
+        },
+      };
+    },
+
+    async renameRoom(roomId, name) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const trimmed = name.trim();
+      const { data, error } = await client.rpc("manage_shared_room", {
+        p_room_id: roomId,
+        p_action: "rename",
+        p_name: trimmed,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? { roomId, action: "rename", name: trimmed },
+      };
+    },
+
+    async deleteRoom(roomId, confirmName) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("manage_shared_room", {
+        p_room_id: roomId,
+        p_action: "delete",
+        p_name: confirmName.trim(),
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? { roomId, action: "delete", deleted: true },
+      };
+    },
+
+    async expandRoomLevel(roomId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("expand_shared_room_level", {
+        p_room_id: roomId,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? { roomId, level: 2 },
+      };
+    },
+
+    async claimAttendance(roomId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("claim_shared_room_attendance", {
+        p_room_id: roomId,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      if (data && typeof data.clovers === "number") {
+        const s = useStore.getState();
+        const st = s.sharedRoomStates?.[roomId];
+        if (st && st.clovers !== data.clovers) {
+          useStore.setState({
+            sharedRoomStates: {
+              ...s.sharedRoomStates,
+              [roomId]: { ...st, clovers: data.clovers },
+            },
+          });
+        }
+      }
+
+      return {
+        ok: true,
+        data: data ?? { roomId, date: "", granted: false, amount: 0, clovers: 0 },
+      };
+    },
+
+    async purchaseFurniture(roomId, furnitureId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("purchase_shared_room_furniture", {
+        p_room_id: roomId,
+        p_furniture_id: furnitureId,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      if (data && typeof data.clovers === "number") {
+        const s = useStore.getState();
+        const st = s.sharedRoomStates?.[roomId];
+        if (st) {
+          useStore.setState({
+            sharedRoomStates: {
+              ...s.sharedRoomStates,
+              [roomId]: {
+                ...st,
+                clovers: data.clovers,
+                owned: Array.isArray(data.ownedFurniture) ? data.ownedFurniture : st.owned,
+              },
+            },
+          });
+        }
+      }
+
+      return {
+        ok: true,
+        data: data ?? {
+          roomId,
+          furnitureId,
+          furnitureName: furnitureId,
+          spentClovers: 0,
+          clovers: 0,
+          ownedFurniture: [],
+        },
+      };
+    },
+
+    async acquireEditLock(roomId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("acquire_shared_room_edit_lock", {
+        p_room_id: roomId,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? {
+          acquired: true,
+          roomId,
+          editorUserId: auth.data,
+          editorName: ME.name,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          layoutRevision: 1,
+        },
+      };
+    },
+
+    async heartbeatEditLock(roomId, lockToken) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("heartbeat_shared_room_edit_lock", {
+        p_room_id: roomId,
+        p_lock_token: lockToken,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? { ok: true, roomId },
+      };
+    },
+
+    async releaseEditLock(roomId, lockToken) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("release_shared_room_edit_lock", {
+        p_room_id: roomId,
+        p_lock_token: lockToken ?? null,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? { released: true, roomId },
+      };
+    },
+
+    async saveLayout(roomId, placements, color, lockToken, expectedRevision) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data, error } = await client.rpc("save_shared_room_layout", {
+        p_room_id: roomId,
+        p_lock_token: lockToken ?? null,
+        p_expected_revision: expectedRevision ?? null,
+        p_placements: placements,
+        p_color: color ?? null,
+      });
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return {
+        ok: true,
+        data: data ?? {
+          roomId,
+          layoutRevision: (expectedRevision ?? 1) + 1,
+          color: color ?? SHARED_DEFAULT_COLOR,
+          placements,
+        },
+      };
     },
 
     async updateRoomState(roomId, state, badges, memberDays) {
@@ -674,6 +1126,33 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       const auth = await requireAuthenticatedUserId(client);
       if (!auth.ok) return auth;
 
+      if (typeof client.rpc === "function") {
+        const rpcRes = await client.rpc("create_shared_room_diary", {
+          p_room_id: diary.roomId,
+          p_text: diary.text,
+          p_id: diary.id,
+        });
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object" && "diary" in rpcRes.data) {
+          if (typeof rpcRes.data.clovers === "number") {
+            const s = useStore.getState();
+            const st = s.sharedRoomStates?.[diary.roomId];
+            if (st && st.clovers !== rpcRes.data.clovers) {
+              useStore.setState({
+                sharedRoomStates: {
+                  ...s.sharedRoomStates,
+                  [diary.roomId]: { ...st, clovers: rpcRes.data.clovers },
+                },
+              });
+            }
+          }
+          return { ok: true, data: rpcRes.data };
+        }
+        const msg = `${rpcRes.error?.message ?? ""}`.toLowerCase();
+        if (rpcRes.error && !msg.includes("could not find") && !msg.includes("schema cache")) {
+          return { ok: false, ...mapSupabaseSharedRoomError(rpcRes.error) };
+        }
+      }
+
       const { error } = await client.from("shared_room_diaries").insert({
         id: diary.id,
         room_id: diary.roomId,
@@ -702,6 +1181,36 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
           updated_at: new Date().toISOString(),
         })
         .eq("id", diary.id)
+        .eq("author_id", auth.data);
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      return { ok: true, data: undefined };
+    },
+
+    async deleteDiary(diaryId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      if (typeof client.rpc === "function") {
+        const rpcRes = await client.rpc("delete_shared_room_diary", {
+          p_diary_id: diaryId,
+        });
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object" && "deleted" in rpcRes.data) {
+          return { ok: true, data: rpcRes.data };
+        }
+        const msg = `${rpcRes.error?.message ?? ""}`.toLowerCase();
+        if (rpcRes.error && !msg.includes("could not find") && !msg.includes("schema cache")) {
+          return { ok: false, ...mapSupabaseSharedRoomError(rpcRes.error) };
+        }
+      }
+
+      const { error } = await client
+        .from("shared_room_diaries")
+        .delete()
+        .eq("id", diaryId)
         .eq("author_id", auth.data);
 
       if (error) {
@@ -856,6 +1365,395 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
         void client.removeChannel(channel);
       };
     },
+
+    async listActivityLogs(roomId, options) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const limit = options?.limit ?? 30;
+      const sevenDaysAgoIso = new Date(Date.now() - 7 * 86400_000).toISOString();
+      let cutoffIso = sevenDaysAgoIso;
+
+      const { data: memberRow } = await client
+        .from("shared_room_members")
+        .select("joined_at")
+        .eq("room_id", roomId)
+        .eq("user_id", auth.data)
+        .maybeSingle();
+
+      if (memberRow?.joined_at) {
+        const joinedMs = Date.parse(memberRow.joined_at);
+        const sevenMs = Date.parse(sevenDaysAgoIso);
+        if (Number.isFinite(joinedMs) && joinedMs > sevenMs) {
+          cutoffIso = new Date(joinedMs).toISOString();
+        }
+      }
+
+      let query = client
+        .from("shared_room_activity_logs")
+        .select("*")
+        .eq("room_id", roomId)
+        .gte("created_at", cutoffIso);
+
+      if (options?.beforeCreatedAt) {
+        query = query.lt("created_at", options.beforeCreatedAt);
+      }
+
+      const { data, error } = await query
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(limit + 1);
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      const rows = data ?? [];
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const items = slice
+        .map((r) => rowToActivityLog(r, auth.data))
+        .sort((a, b) => a.at - b.at);
+
+      return {
+        ok: true,
+        data: { items, hasMore },
+      };
+    },
+
+    subscribeActivityLogs(roomId, onLog) {
+      let active = true;
+      let resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+
+      if (!resolvedUserId) {
+        void client.auth.getSession().then(({ data }) => {
+          if (active && data?.session?.user?.id) {
+            resolvedUserId = data.session.user.id;
+          }
+        });
+      }
+
+      const channel = client
+        .channel(`shared_room_activity_logs:${roomId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "shared_room_activity_logs",
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (!active) return;
+            const row = payload.new as SharedRoomActivityLogRow | undefined;
+            if (!row || typeof row.id !== "string" || typeof row.event_type !== "string") return;
+            if (row.room_id && row.room_id !== roomId) return;
+            const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+            onLog(rowToActivityLog(row, currentUid));
+          },
+        )
+        .subscribe();
+
+      return () => {
+        active = false;
+        void client.removeChannel(channel);
+      };
+    },
+
+    async getEditLockStatus(roomId) {
+      const auth = await requireAuthenticatedUserId(client);
+      if (!auth.ok) return auth;
+
+      const { data: lockRow, error } = await client
+        .from("shared_room_layout_locks")
+        .select("*")
+        .eq("room_id", roomId)
+        .maybeSingle();
+
+      if (error) {
+        return { ok: false, ...mapSupabaseSharedRoomError(error) };
+      }
+
+      if (!lockRow || !lockRow.editor_user_id) {
+        return { ok: true, data: null };
+      }
+
+      const expiresMs = Date.parse(lockRow.expires_at);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return { ok: true, data: null };
+      }
+
+      const mappedUserId = toStoreUserId(lockRow.editor_user_id, auth.data);
+      const room = useStore.getState().sharedRooms.find((r) => r.id === roomId);
+      const editorName =
+        room?.members.find((m) => m.id === mappedUserId)?.name ??
+        (mappedUserId === ME.id ? ME.name : "다른 멤버");
+
+      return {
+        ok: true,
+        data: {
+          roomId,
+          editorUserId: mappedUserId,
+          editorName,
+          expiresAt: lockRow.expires_at,
+        },
+      };
+    },
+
+    subscribeRoomRealtime(roomId, callbacks) {
+      let active = true;
+      let resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+
+      if (!resolvedUserId) {
+        void client.auth.getSession().then(({ data }) => {
+          if (active && data?.session?.user?.id) {
+            resolvedUserId = data.session.user.id;
+          }
+        });
+      }
+
+      const refreshLock = async () => {
+        if (!active || !callbacks.onLockChanged) return;
+        const res = await this.getEditLockStatus(roomId);
+        if (active && res.ok) {
+          callbacks.onLockChanged(res.data);
+        }
+      };
+
+      const channel = client
+        .channel(`shared_room_state_sync:${roomId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shared_rooms",
+            filter: `id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (!active) return;
+            if (payload.eventType === "DELETE") {
+              callbacks.onRoomDeleted?.();
+              return;
+            }
+            const row = payload.new as SharedRoomRow | undefined;
+            if (!row || row.id !== roomId) return;
+            const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+            const s = useStore.getState();
+            const curSt = s.sharedRoomStates?.[roomId] ?? defaultSharedState();
+            const level: RoomLevel = row.level === 2 || row.level === 3 ? row.level : 1;
+            const nextSt: SharedRoomState = {
+              ...curSt,
+              clovers: typeof row.clovers === "number" ? row.clovers : curSt.clovers,
+              tickets: typeof row.tickets === "number" ? row.tickets : curSt.tickets,
+              owned: Array.isArray(row.owned_furniture) ? row.owned_furniture : curSt.owned,
+              placements: Array.isArray(row.placements) ? (row.placements as Placement[]) : curSt.placements,
+              color: row.color || curSt.color || SHARED_DEFAULT_COLOR,
+              level,
+              layoutRevision: typeof row.layout_revision === "number" ? row.layout_revision : curSt.layoutRevision ?? 1,
+            };
+            useStore.setState({
+              sharedRooms: s.sharedRooms.map((r) =>
+                r.id === roomId
+                  ? {
+                      ...r,
+                      name: row.name || r.name,
+                      hostId: row.host_id ? toStoreUserId(row.host_id, currentUid) : r.hostId,
+                    }
+                  : r,
+              ),
+              sharedRoomStates: {
+                ...s.sharedRoomStates,
+                [roomId]: nextSt,
+              },
+            });
+          },
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shared_room_members",
+            filter: `room_id=eq.${roomId}`,
+          },
+          () => {
+            if (!active) return;
+            const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+            if (!currentUid) return;
+            void this.loadMySharedRooms().then((res) => {
+              if (active && res.ok) {
+                useStore.getState().applyRemoteSharedRooms(currentUid, res.data);
+              }
+            });
+          },
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shared_room_layout_locks",
+            filter: `room_id=eq.${roomId}`,
+          },
+          (payload) => {
+            if (!active) return;
+            if (payload.eventType === "DELETE") {
+              callbacks.onLockChanged?.(null);
+              return;
+            }
+            const row = payload.new as SharedRoomLayoutLockRow | undefined;
+            if (!row || !row.editor_user_id) {
+              callbacks.onLockChanged?.(null);
+              return;
+            }
+            const expiresMs = Date.parse(row.expires_at);
+            if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+              callbacks.onLockChanged?.(null);
+              return;
+            }
+            const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+            const mappedEditorId = toStoreUserId(row.editor_user_id, currentUid);
+            const room = useStore.getState().sharedRooms.find((r) => r.id === roomId);
+            const editorName =
+              room?.members.find((m) => m.id === mappedEditorId)?.name ??
+              (mappedEditorId === ME.id ? ME.name : "다른 멤버");
+            callbacks.onLockChanged?.({
+              roomId,
+              editorUserId: mappedEditorId,
+              editorName,
+              expiresAt: row.expires_at,
+            });
+          },
+        )
+        .subscribe();
+
+      void refreshLock();
+
+      return () => {
+        active = false;
+        void client.removeChannel(channel);
+      };
+    },
+
+    joinLiveSession(roomId, initialMe, callbacks) {
+      let active = true;
+      let resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+
+      const emitPresenceSync = (channelRef: ReturnType<typeof client.channel>) => {
+        if (!active || typeof channelRef.presenceState !== "function") return;
+        const state = channelRef.presenceState();
+        const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+        const onlineSet = new Set<string>([ME.id]);
+
+        for (const [key, presences] of Object.entries(state)) {
+          const list = Array.isArray(presences) ? presences : [];
+          for (const raw of list) {
+            const p = (raw ?? {}) as Record<string, unknown>;
+            const rawUid = typeof p["userId"] === "string" ? p["userId"] : key;
+            if (!rawUid) continue;
+            const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
+            onlineSet.add(storeUid);
+            if (storeUid !== ME.id && typeof p["x"] === "number" && typeof p["z"] === "number") {
+              callbacks.onMemberMotion({
+                userId: storeUid,
+                name: typeof p["name"] === "string" ? p["name"] : "친구",
+                color: typeof p["color"] === "string" ? p["color"] : "#c6d8fb",
+                x: p["x"],
+                z: p["z"],
+                rot: typeof p["rot"] === "number" ? p["rot"] : 0,
+                pose: (p["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
+                seatUid: typeof p["seatUid"] === "string" ? p["seatUid"] : null,
+                furnitureId: typeof p["furnitureId"] === "string" ? p["furnitureId"] : null,
+              });
+            }
+          }
+        }
+        callbacks.onOnlineUsersChange([...onlineSet]);
+      };
+
+      const channel = client.channel(`shared_room_live:${roomId}`, {
+        config: {
+          broadcast: { self: false },
+        },
+      });
+
+      channel
+        .on("presence", { event: "sync" }, () => {
+          emitPresenceSync(channel);
+        })
+        .on("presence", { event: "join" }, () => {
+          emitPresenceSync(channel);
+        })
+        .on("presence", { event: "leave" }, () => {
+          emitPresenceSync(channel);
+        })
+        .on("broadcast", { event: "motion" }, ({ payload }) => {
+          if (!active || !isPlainObject(payload)) return;
+          const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+          const rawUid = typeof payload["userId"] === "string" ? payload["userId"] : "";
+          if (!rawUid) return;
+          const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
+          if (storeUid === ME.id) return;
+          if (typeof payload["x"] !== "number" || typeof payload["z"] !== "number") return;
+          callbacks.onMemberMotion({
+            userId: storeUid,
+            name: typeof payload["name"] === "string" ? payload["name"] : "친구",
+            color: typeof payload["color"] === "string" ? payload["color"] : "#c6d8fb",
+            x: payload["x"],
+            z: payload["z"],
+            rot: typeof payload["rot"] === "number" ? payload["rot"] : 0,
+            pose: (payload["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
+            seatUid: typeof payload["seatUid"] === "string" ? payload["seatUid"] : null,
+            furnitureId: typeof payload["furnitureId"] === "string" ? payload["furnitureId"] : null,
+          });
+        })
+        .subscribe(async (status) => {
+          if (!active || status !== "SUBSCRIBED") return;
+          if (!resolvedUserId) {
+            const { data } = await client.auth.getSession();
+            resolvedUserId = data?.session?.user?.id ?? "";
+          }
+          if (active && resolvedUserId && typeof channel.track === "function") {
+            void channel.track({
+              userId: resolvedUserId,
+              name: initialMe.name,
+              color: initialMe.color,
+              x: initialMe.x,
+              z: initialMe.z,
+              pose: "idle",
+            });
+          }
+        });
+
+      return {
+        broadcastMotion(motion) {
+          if (!active) return;
+          const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
+          if (!currentUid) return;
+          const payload = {
+            userId: currentUid,
+            name: initialMe.name,
+            color: initialMe.color,
+            ...motion,
+          };
+          if (typeof channel.send === "function") {
+            void channel.send({
+              type: "broadcast",
+              event: "motion",
+              payload,
+            });
+          }
+        },
+        unsubscribe() {
+          active = false;
+          if (typeof channel.untrack === "function") {
+            void channel.untrack();
+          }
+          void client.removeChannel(channel);
+        },
+      };
+    },
   };
 }
 
@@ -871,6 +1769,24 @@ if (sharedRoomClient.connected) {
     onRoomLeft: (roomId, wasHost, remaining) => {
       void sharedRoomClient.leaveRoom(roomId, wasHost, remaining);
     },
+    onRoomRenamed: (roomId, name) => {
+      void sharedRoomClient.renameRoom(roomId, name);
+    },
+    onRoomDeleted: (roomId, confirmName) => {
+      void sharedRoomClient.deleteRoom(roomId, confirmName);
+    },
+    onHostTransferred: (roomId, newHostId) => {
+      void sharedRoomClient.transferHost(roomId, newHostId);
+    },
+    onRoomExpanded: (roomId) => {
+      void sharedRoomClient.expandRoomLevel(roomId);
+    },
+    onSharedAttendanceClaimed: (roomId) => {
+      void sharedRoomClient.claimAttendance(roomId);
+    },
+    onSharedFurniturePurchased: (roomId, furnitureId) => {
+      void sharedRoomClient.purchaseFurniture(roomId, furnitureId);
+    },
     onRoomStateUpdated: (roomId, st, badges, memberDays) => {
       void sharedRoomClient.updateRoomState(roomId, st, badges, memberDays);
     },
@@ -885,6 +1801,9 @@ if (sharedRoomClient.connected) {
     },
     onSharedDiaryUpdated: (diary) => {
       void sharedRoomClient.updateDiary(diary);
+    },
+    onSharedDiaryDeleted: (diaryId) => {
+      void sharedRoomClient.deleteDiary(diaryId);
     },
     onSharedCommentAdded: (comment) => {
       void sharedRoomClient.createComment(comment);

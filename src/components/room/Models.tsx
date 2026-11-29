@@ -2213,6 +2213,216 @@ function BaseFurnitureModel({
           <pointLight position={[0, 0.5, 0.6]} intensity={1.5} distance={3} color="#ffb26b" />
         </group>
       );
+    case "trampoline":
+      return (
+        <group>
+          {[0, 1, 2, 3, 4, 5].map((i) => {
+            const a = (i * Math.PI) / 3;
+            return (
+              <mesh key={i} position={[Math.cos(a) * 0.62, 0.14, Math.sin(a) * 0.62]} castShadow>
+                <cylinderGeometry args={[0.03, 0.03, 0.28, 10]} />
+                <Mat color={FB.metal} />
+              </mesh>
+            );
+          })}
+          <mesh position={[0, 0.28, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <torusGeometry args={[0.64, 0.075, 14, 36]} />
+            <Mat color={STARTER_PALETTE.blue} />
+          </mesh>
+          <mesh position={[0, 0.27, 0]} receiveShadow>
+            <cylinderGeometry args={[0.58, 0.58, 0.04, 32]} />
+            <Mat color="#3f4756" rough={0.9} />
+          </mesh>
+        </group>
+      );
+    case "rockinghorse":
+      return (
+        <group>
+          {[-0.22, 0.22].map((z, i) => (
+            <mesh key={i} position={[0, 0.08, z]} rotation={[0, Math.PI / 2, 0]} castShadow>
+              <boxGeometry args={[0.06, 0.08, 0.95]} />
+              <Mat color={STARTER_PALETTE.woodTrim} />
+            </mesh>
+          ))}
+          <Box p={[0, 0.42, 0]} s={[0.55, 0.26, 0.28]} c={STARTER_PALETTE.ivory} />
+          <Box p={[0.22, 0.68, 0]} s={[0.2, 0.34, 0.22]} c={STARTER_PALETTE.ivory} />
+          <Box p={[0.3, 0.78, 0]} s={[0.24, 0.16, 0.18]} c={STARTER_PALETTE.pink} />
+          <Box p={[-0.04, 0.56, 0]} s={[0.26, 0.06, 0.3]} c={STARTER_PALETTE.pinkDeep} />
+        </group>
+      );
+    case "jukebox":
+      return (
+        <group>
+          <Box p={[0, 0.52, 0]} s={[0.78, 1.04, 0.52]} c={STARTER_PALETTE.wood} />
+          <mesh position={[0, 1.04, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.39, 0.39, 0.52, 24, 1, false, 0, Math.PI]} />
+            <Mat color={STARTER_PALETTE.pinkDeep} />
+          </mesh>
+          <Box p={[0, 0.68, 0.27]} s={[0.54, 0.48, 0.04]} c="#ffe39a" r={0.3} />
+          <Box p={[0, 0.28, 0.27]} s={[0.54, 0.24, 0.04]} c={FB.metal} />
+        </group>
+      );
+    case "clawmachine":
+      return (
+        <group>
+          <Box p={[0, 0.38, 0]} s={[0.88, 0.76, 0.8]} c={STARTER_PALETTE.pink} />
+          <Box p={[0, 1.12, 0]} s={[0.84, 0.72, 0.76]} c="#eef7ff" r={0.2} />
+          <Box p={[0, 1.52, 0]} s={[0.9, 0.14, 0.82]} c={STARTER_PALETTE.pinkDeep} />
+          {[[-0.2, 0.85, -0.1], [0.18, 0.85, 0.12], [0, 0.85, -0.15]].map((pos, i) => (
+            <mesh key={i} position={pos as [number, number, number]}>
+              <sphereGeometry args={[0.11, 14, 14]} />
+              <Mat color={[STARTER_PALETTE.lavender, "#ffe39a", STARTER_PALETTE.blue][i]!} />
+            </mesh>
+          ))}
+        </group>
+      );
+    case "arcademachine":
+      return (
+        <group>
+          <Box p={[0, 0.65, 0]} s={[0.8, 1.3, 0.72]} c={STARTER_PALETTE.lavender} />
+          <Box p={[0, 0.92, 0.34]} s={[0.64, 0.44, 0.06]} c="#2d334a" r={0.25} />
+          <Box p={[0, 0.62, 0.38]} s={[0.72, 0.1, 0.24]} c={STARTER_PALETTE.ivory} />
+          <mesh position={[-0.18, 0.69, 0.4]}><sphereGeometry args={[0.04, 12, 12]} /><Mat color={FB.detail} /></mesh>
+          <mesh position={[0.14, 0.68, 0.4]}><cylinderGeometry args={[0.03, 0.03, 0.03, 12]} /><Mat color="#ffd38a" /></mesh>
+        </group>
+      );
+    case "ballpit":
+      return (
+        <group>
+          <Box p={[0, 0.22, -0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
+          <Box p={[0, 0.22, 0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
+          <Box p={[-0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
+          <Box p={[0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
+          <Box p={[0, 0.04, 0]} s={[1.5, 0.08, 1.5]} c={STARTER_PALETTE.ivory} />
+          {[
+            [-0.45, 0.18, -0.4], [-0.15, 0.18, -0.45], [0.2, 0.18, -0.35], [0.48, 0.18, -0.4],
+            [-0.4, 0.18, 0], [0, 0.18, 0.05], [0.38, 0.18, -0.05],
+            [-0.42, 0.18, 0.42], [-0.05, 0.18, 0.4], [0.35, 0.18, 0.42],
+          ].map((pos, i) => (
+            <mesh key={i} position={pos as [number, number, number]} castShadow>
+              <sphereGeometry args={[0.11, 12, 12]} />
+              <Mat color={["#ffb7c5", "#ffe39a", "#bfe8f5", "#d9cdf3", "#b9e4d0"][i % 5]!} />
+            </mesh>
+          ))}
+        </group>
+      );
+    case "swing":
+      return (
+        <group>
+          <Box p={[-0.62, 0.75, 0]} s={[0.1, 1.5, 0.85]} c={STARTER_PALETTE.wood} />
+          <Box p={[0.62, 0.75, 0]} s={[0.1, 1.5, 0.85]} c={STARTER_PALETTE.wood} />
+          <Box p={[0, 1.46, 0]} s={[1.38, 0.1, 0.12]} c={STARTER_PALETTE.woodTrim} />
+          <Box p={[-0.28, 0.92, 0]} s={[0.025, 1.0, 0.025]} c={STARTER_PALETTE.ivory} />
+          <Box p={[0.28, 0.92, 0]} s={[0.025, 1.0, 0.025]} c={STARTER_PALETTE.ivory} />
+          <Box p={[0, 0.42, 0]} s={[0.66, 0.07, 0.34]} c={STARTER_PALETTE.pink} />
+        </group>
+      );
+    case "sharedtv":
+      return (
+        <group>
+          <Box p={[0, 0.26, 0]} s={[1.68, 0.48, 0.56]} c={STARTER_PALETTE.wood} />
+          <Box p={[0, 0.54, 0]} s={[0.36, 0.1, 0.26]} c={FB.metal} />
+          <Box p={[0, 0.96, 0]} s={[1.36, 0.76, 0.08]} c="#262936" r={0.3} />
+          <Box p={[0, 0.96, 0.045]} s={[1.26, 0.66, 0.01]} c="#445270" r={0.2} />
+        </group>
+      );
+    case "photobooth":
+      return (
+        <group>
+          <Box p={[0, 0.85, 0]} s={[1.18, 1.7, 0.98]} c={STARTER_PALETTE.ivory} />
+          <Box p={[0, 1.62, 0.5]} s={[0.92, 0.18, 0.04]} c={STARTER_PALETTE.pinkDeep} />
+          <Box p={[0.22, 0.78, 0.49]} s={[0.56, 1.32, 0.03]} c={STARTER_PALETTE.pink} />
+        </group>
+      );
+    case "campingtent":
+      return (
+        <group>
+          <mesh position={[0, 0.68, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
+            <coneGeometry args={[1.05, 1.36, 4]} />
+            <Mat color={STARTER_PALETTE.cream} />
+          </mesh>
+          <Box p={[0, 0.03, 0]} s={[1.48, 0.06, 1.4]} c={STARTER_PALETTE.sage} />
+        </group>
+      );
+    case "boardgametable":
+      return (
+        <group>
+          <Box p={[0, 0.64, 0]} s={[1.18, 0.08, 1.18]} c={STARTER_PALETTE.wood} />
+          {[[-0.48, -0.48], [0.48, -0.48], [-0.48, 0.48], [0.48, 0.48]].map(([x, z], i) => (
+            <Box key={i} p={[x!, 0.31, z!]} s={[0.08, 0.62, 0.08]} c={STARTER_PALETTE.woodTrim} />
+          ))}
+          <Box p={[0, 0.69, 0]} s={[0.68, 0.02, 0.68]} c={STARTER_PALETTE.ivory} />
+          <Box p={[-0.12, 0.72, 0.08]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.pinkDeep} />
+          <Box p={[0.14, 0.72, -0.06]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.blue} />
+        </group>
+      );
+    case "cottoncandy":
+      return (
+        <group>
+          <Box p={[0, 0.38, 0]} s={[0.92, 0.76, 0.66]} c={STARTER_PALETTE.pink} />
+          <mesh position={[0, 0.84, 0]} castShadow>
+            <cylinderGeometry args={[0.32, 0.26, 0.16, 24]} />
+            <Mat color={STARTER_PALETTE.ivory} />
+          </mesh>
+          <mesh position={[0, 1.04, 0]} castShadow>
+            <sphereGeometry args={[0.2, 16, 16]} />
+            <Mat color="#ffd6e6" />
+          </mesh>
+        </group>
+      );
+    case "popcorn":
+      return (
+        <group>
+          <Box p={[0, 0.36, 0]} s={[0.72, 0.72, 0.62]} c={STARTER_PALETTE.pinkDeep} />
+          <Box p={[0, 0.96, 0]} s={[0.66, 0.52, 0.56]} c="#fff8e8" r={0.25} />
+          <Box p={[0, 1.26, 0]} s={[0.74, 0.1, 0.64]} c={STARTER_PALETTE.pinkDeep} />
+        </group>
+      );
+    case "neonsign":
+      return (
+        <group>
+          <Box p={[0, 0.24, 0]} s={[0.44, 0.44, 0.1]} c="#2d2638" />
+          <mesh position={[0, 0.24, 0.06]}>
+            <torusGeometry args={[0.14, 0.025, 10, 24]} />
+            <meshStandardMaterial color="#ff8fb8" emissive="#ff6fa5" emissiveIntensity={1.2} />
+          </mesh>
+        </group>
+      );
+    case "minifountain":
+      return (
+        <group>
+          <mesh position={[0, 0.18, 0]} castShadow>
+            <cylinderGeometry args={[0.5, 0.44, 0.36, 24]} />
+            <Mat color={STARTER_PALETTE.ivory} />
+          </mesh>
+          <mesh position={[0, 0.35, 0]}>
+            <cylinderGeometry args={[0.42, 0.42, 0.04, 24]} />
+            <Mat color={STARTER_PALETTE.blue} rough={0.2} />
+          </mesh>
+          <mesh position={[0, 0.52, 0]} castShadow>
+            <cylinderGeometry args={[0.12, 0.16, 0.34, 16]} />
+            <Mat color={STARTER_PALETTE.ivory} />
+          </mesh>
+          <mesh position={[0, 0.74, 0]}>
+            <sphereGeometry args={[0.1, 14, 14]} />
+            <Mat color="#9ad6f5" rough={0.15} />
+          </mesh>
+        </group>
+      );
+    case "balloonarch":
+      return (
+        <group>
+          {[-0.6, -0.45, -0.25, 0, 0.25, 0.45, 0.6].map((x, i) => {
+            const y = 0.35 + Math.cos((x / 0.65) * (Math.PI / 2)) * 0.95;
+            return (
+              <mesh key={i} position={[x, y, 0]} castShadow>
+                <sphereGeometry args={[0.18, 16, 16]} />
+                <Mat color={["#ffb7c5", "#ffe39a", "#bfe8f5", "#d9cdf3", "#b9e4d0"][i % 5]!} />
+              </mesh>
+            );
+          })}
+        </group>
+      );
     default:
       return <Box p={[0, 0.25, 0]} s={[0.5, 0.5, 0.5]} c="#ddd" />;
   }

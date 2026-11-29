@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
-import { ME, kstDateKey, useStore, type SharedComment, type SharedDiary } from "@/lib/store";
+import { SHARED_FIRST_DIARY_CLOVERS } from "@/lib/sharedRoom";
+import { ME, kstDateKey, sharedStateOf, useStore, type SharedComment, type SharedDiary } from "@/lib/store";
 
 export const Route = createFileRoute("/shared-room_/$id/diary")({
   head: () => ({
@@ -22,6 +23,7 @@ const fmtTime = (t: number) => new Date(t).toLocaleString("ko-KR", { timeZone: "
 function SharedDiaryPage() {
   const { id } = Route.useParams();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
+  const st = useStore((s) => sharedStateOf(s, id));
   const all = useStore((s) => s.sharedDiaries);
   const addDiary = useStore((s) => s.addSharedDiary);
   const today = kstDateKey();
@@ -41,7 +43,7 @@ function SharedDiaryPage() {
   if (!room)
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <TopBar />
+        <TopBar hideWallet />
         <p>공유룸을 찾을 수 없어요.</p>
         <Link to="/shared-room" className="underline">목록으로</Link>
       </div>
@@ -60,7 +62,7 @@ function SharedDiaryPage() {
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-24">
-      <TopBar title={`${room.name} 일기`} />
+      <TopBar title={`${room.name} 일기`} wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }} />
       <div className="mx-auto max-w-5xl">
         <Link to="/shared-room/$id" params={{ id }} className="mb-4 inline-block rounded-full bg-card px-4 py-2 text-sm shadow-soft hover:bg-mint">← 공유룸으로</Link>
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
@@ -95,16 +97,22 @@ function SharedDiaryPage() {
             <h2 className="font-display text-xl">{Number(picked.slice(5, 7))}월 {Number(picked.slice(8))}일 {picked === today ? "(오늘)" : "(보기 전용)"}</h2>
             {picked === today && (
               <div className="rounded-3xl bg-card p-4 shadow-soft">
-                <textarea value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} rows={3} placeholder="이 공유룸에 남길 오늘의 짧은 일기" className="w-full resize-none rounded-2xl bg-muted p-3 outline-none" />
-                <div className="mt-2 flex justify-end">
+                <textarea value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} rows={3} placeholder="이 공유룸에 남길 오늘의 짧은 일기 (1~500자)" className="w-full resize-none rounded-2xl bg-muted p-3 outline-none" />
+                <div className="mt-2 flex flex-col items-end gap-2">
                   <Btn disabled={!draft.trim()} onClick={() => {
+                    const cloversBefore = sharedStateOf(useStore.getState(), id).clovers;
                     const d = addDiary(id, draft);
                     if (!d) return;
+                    const cloversAfter = sharedStateOf(useStore.getState(), id).clovers;
                     setDraft("");
-                    setNotice("공유룸에 일기를 남겼어요.");
+                    if (cloversAfter > cloversBefore) {
+                      setNotice(`🍀 공유룸에 오늘 첫 일기를 남겨 공유 클로버 +${SHARED_FIRST_DIARY_CLOVERS}개가 적립되었어요!`);
+                    } else {
+                      setNotice("공유룸에 일기를 남겼어요.");
+                    }
                     setTimeout(() => setNotice(null), 3500);
                   }}>공유룸에 일기 쓰기</Btn>
-                  {notice && <p className="mt-2 rounded-2xl bg-mint px-3 py-2 text-sm">{notice}</p>}
+                  {notice && <p className="w-full rounded-2xl bg-mint px-3 py-2 text-sm">{notice}</p>}
                 </div>
               </div>
             )}
@@ -120,7 +128,6 @@ function SharedDiaryPage() {
             ))}
           </section>
         </div>
-        <p className="mt-6 text-center text-xs text-muted-foreground">지금은 이 브라우저에만 저장돼요. 친구 기기와의 실시간 공유는 아직 준비 중이에요.</p>
       </div>
     </div>
   );
@@ -128,6 +135,7 @@ function SharedDiaryPage() {
 
 function DiaryCard({ d, name, nameOf }: { d: SharedDiary; name: string; nameOf: (c: SharedComment) => string }) {
   const update = useStore((s) => s.updateSharedDiary);
+  const removeDiary = useStore((s) => s.deleteSharedDiary);
   const allComments = useStore((s) => s.sharedComments);
   const addComment = useStore((s) => s.addSharedComment);
   const comments = useMemo(() => allComments.filter((c) => c.diaryId === d.id).sort((a, b) => a.createdAt - b.createdAt), [allComments, d.id]);
@@ -140,7 +148,21 @@ function DiaryCard({ d, name, nameOf }: { d: SharedDiary; name: string; nameOf: 
     <article className="rounded-3xl bg-card p-4 shadow-soft" data-testid="shared-diary">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
         <span>{name} · {fmtTime(d.createdAt)}{d.updatedAt && " · 수정됨"}</span>
-        {canEdit && !editing && <button onClick={() => { setText(d.text); setEditing(true); }} className="rounded-full bg-muted px-3 py-1 hover:bg-butter">수정하기</button>}
+        {canEdit && !editing && (
+          <div className="flex items-center gap-1.5">
+            <button onClick={() => { setText(d.text); setEditing(true); }} className="rounded-full bg-muted px-3 py-1 hover:bg-butter">수정하기</button>
+            <button
+              onClick={() => {
+                if (confirm("오늘 작성한 공유 일기를 삭제할까요? 연결된 댓글도 함께 삭제돼요.")) {
+                  removeDiary(d.id);
+                }
+              }}
+              className="rounded-full bg-muted px-3 py-1 text-destructive hover:bg-pink"
+            >
+              삭제
+            </button>
+          </div>
+        )}
       </div>
       {editing ? (
         <div className="mt-2">
