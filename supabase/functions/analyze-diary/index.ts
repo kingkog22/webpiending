@@ -46,11 +46,11 @@ const FORBIDDEN_EMOTION_KEYWORDS = new Set([
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_GEMINI_MODELS = [
-  "gemini-2.5-flash",
   "gemini-2.0-flash",
   "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
 ];
-const PER_MODEL_TIMEOUT_MS = 3800;
+const PER_MODEL_TIMEOUT_MS = 4500;
 
 interface AnalyzeRequest {
   text?: unknown;
@@ -192,7 +192,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     ...DEFAULT_GEMINI_MODELS.filter((m) => m !== configuredModel),
   ];
 
-  const buildRequestBody = (modelName: string) =>
+  const buildRequestBody = (modelName: string, includeThinkingConfig = true) =>
     JSON.stringify({
       systemInstruction: {
         parts: [{ text: systemPrompt }],
@@ -205,9 +205,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 200,
+        maxOutputTokens: 512,
         responseMimeType: "application/json",
-        ...(modelName.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        ...(includeThinkingConfig && modelName.includes("2.5")
+          ? { thinkingConfig: { thinkingBudget: 0 } }
+          : {}),
         responseSchema: {
           type: "OBJECT",
           properties: {
@@ -229,69 +231,85 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
 
   try {
-    let payload: GeminiResponse | null = null;
+    let parsedResult: {
+      emotion?: unknown;
+      keywords?: unknown;
+      summary?: unknown;
+    } | null = null;
+    let usedModel = "";
     let lastErrorMessage = "Gemini API request failed.";
+    const modelErrors: Array<{ model: string; status?: number; message: string }> = [];
 
-    const tryModelList = async (models: string[]) => {
-      for (const modelName of models) {
-        const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        try {
-          const geminiRes = await fetch(endpoint, {
+    for (const modelName of candidateModels) {
+      const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      try {
+        let geminiRes = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: buildRequestBody(modelName, true),
+          signal: AbortSignal.timeout(PER_MODEL_TIMEOUT_MS),
+        });
+
+        // If a 2.5 model rejects thinkingConfig with 400, retry once without thinkingConfig
+        if (!geminiRes.ok && geminiRes.status === 400 && modelName.includes("2.5")) {
+          geminiRes = await fetch(endpoint, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
             },
-            body: buildRequestBody(modelName),
+            body: buildRequestBody(modelName, false),
             signal: AbortSignal.timeout(PER_MODEL_TIMEOUT_MS),
           });
-
-          const currentPayload = (await geminiRes.json()) as GeminiResponse;
-
-          if (geminiRes.ok) {
-            payload = currentPayload;
-            return true;
-          }
-
-          lastErrorMessage =
-            currentPayload?.error?.message ||
-            `Gemini API (${modelName}) failed with status ${geminiRes.status}`;
-
-          const shouldTryNextModel =
-            geminiRes.status === 404 ||
-            geminiRes.status === 429 ||
-            geminiRes.status === 500 ||
-            geminiRes.status === 502 ||
-            geminiRes.status === 503 ||
-            /no longer available|not found|not supported|high demand|overloaded|unavailable|quota/i.test(
-              lastErrorMessage,
-            );
-          if (!shouldTryNextModel) {
-            return false;
-          }
-        } catch (fetchErr) {
-          lastErrorMessage =
-            fetchErr instanceof Error ? fetchErr.message : `Timeout calling ${modelName}`;
         }
+
+        const currentPayload = (await geminiRes.json()) as GeminiResponse;
+
+        if (geminiRes.ok) {
+          const rawJsonText = currentPayload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (!rawJsonText) {
+            lastErrorMessage = `Gemini API (${modelName}) returned an empty candidate text.`;
+            modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
+            continue;
+          }
+          try {
+            parsedResult = JSON.parse(rawJsonText) as {
+              emotion?: unknown;
+              keywords?: unknown;
+              summary?: unknown;
+            };
+            usedModel = modelName;
+            break;
+          } catch (parseErr) {
+            const parseMsg = parseErr instanceof Error ? parseErr.message : "Invalid JSON output";
+            lastErrorMessage = `Gemini API (${modelName}) JSON parse error: ${parseMsg}`;
+            modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
+            continue;
+          }
+        }
+
+        lastErrorMessage =
+          currentPayload?.error?.message ||
+          `Gemini API (${modelName}) failed with status ${geminiRes.status}`;
+        modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
+
+        // If the API key itself is invalid, fail immediately without trying remaining models
+        if (geminiRes.status === 400 && /API_KEY_INVALID|API key not valid/i.test(lastErrorMessage)) {
+          break;
+        }
+      } catch (fetchErr) {
+        lastErrorMessage =
+          fetchErr instanceof Error ? fetchErr.message : `Timeout calling ${modelName}`;
+        modelErrors.push({ model: modelName, message: lastErrorMessage });
       }
-      return false;
-    };
-
-    await tryModelList(candidateModels);
-
-    if (!payload) {
-      return jsonResponse({ error: lastErrorMessage }, 502);
     }
 
-    const rawJsonText = payload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!rawJsonText) {
-      return jsonResponse({ error: "Empty response from Gemini API." }, 502);
+    if (!parsedResult) {
+      return jsonResponse({ error: lastErrorMessage, modelErrors }, 502);
     }
 
-    const parsed = JSON.parse(rawJsonText) as {
-      emotion?: unknown;
-      keywords?: unknown;
-      summary?: unknown;
-    };
+    const parsed = parsedResult;
 
     const emotion =
       typeof parsed.emotion === "string" && VALID_EMOTIONS.has(parsed.emotion)
@@ -325,6 +343,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       emotion,
       keywords: dedupedKeywords,
       summary,
+      model: usedModel,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unexpected error calling Gemini API.";

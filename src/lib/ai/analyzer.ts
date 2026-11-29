@@ -23,12 +23,12 @@ export interface AnalyzeOptions {
   requireRemoteAi?: boolean | undefined;
   /**
    * Maximum time in milliseconds to wait for remote AI analysis before timing out.
-   * Defaults to 4500ms so the UI never hangs indefinitely.
+   * Defaults to 8000ms to accommodate Edge Function cold starts while preventing infinite hangs.
    */
   timeoutMs?: number | undefined;
 }
 
-const DEFAULT_REMOTE_TIMEOUT_MS = 4500;
+const DEFAULT_REMOTE_TIMEOUT_MS = 8000;
 
 export interface DiaryAnalyzer {
   name: string;
@@ -380,6 +380,8 @@ interface EdgeAnalyzeResponse {
   keywords?: unknown;
   summary?: unknown;
   error?: unknown;
+  modelErrors?: unknown;
+  model?: unknown;
 }
 
 export function createGeminiAnalyzer(
@@ -414,6 +416,24 @@ export function createGeminiAnalyzer(
 
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       try {
+        // Sync active session access_token into FunctionsClient when available
+        const authApi = (client as { auth?: { getSession?: () => Promise<{ data?: { session?: { access_token?: string } | null } }> } }).auth;
+        const fnApi = client.functions as unknown as {
+          invoke: SupabaseClient<Database>["functions"]["invoke"];
+          setAuth?: (token: string) => void;
+        };
+        if (authApi && typeof authApi.getSession === "function" && typeof fnApi.setAuth === "function") {
+          try {
+            const { data: sessionData } = await authApi.getSession();
+            const accessToken = sessionData?.session?.access_token;
+            if (accessToken) {
+              fnApi.setAuth(accessToken);
+            }
+          } catch {
+            // Non-fatal: proceed with default anon/publishable key headers
+          }
+        }
+
         const invokePromise = client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
           body: { text: trimmed, score },
         });
@@ -431,19 +451,69 @@ export function createGeminiAnalyzer(
 
         if (error || !data || data.error) {
           let detail: unknown = data?.error ?? error?.message ?? "Unknown Edge Function error";
+          let modelErrors: unknown = data?.modelErrors;
           const ctx = (error as { context?: Response } | null)?.context;
-          if (ctx && typeof ctx.clone === "function") {
+          const httpStatus = typeof ctx?.status === "number" ? ctx.status : undefined;
+
+          if (ctx) {
             try {
-              const errJson = (await ctx.clone().json()) as { error?: unknown };
-              if (errJson?.error) detail = errJson.error;
+              const rawText =
+                typeof ctx.clone === "function"
+                  ? await ctx.clone().text()
+                  : typeof ctx.text === "function"
+                    ? await ctx.text()
+                    : "";
+              if (rawText) {
+                try {
+                  const errJson = JSON.parse(rawText) as {
+                    error?: unknown;
+                    message?: unknown;
+                    msg?: unknown;
+                    modelErrors?: unknown;
+                  };
+                  if (errJson?.error) detail = errJson.error;
+                  else if (errJson?.message) detail = errJson.message;
+                  else if (errJson?.msg) detail = errJson.msg;
+                  if (errJson?.modelErrors) modelErrors = errJson.modelErrors;
+                } catch {
+                  detail = rawText;
+                }
+              }
             } catch {
-              // ignore non-JSON error body
+              // ignore body read error
             }
           }
+
           if (requireRemoteAi) {
             throw new Error(typeof detail === "string" ? detail : "Edge Function AI analysis failed");
           }
-          console.warn("[analyze-diary] Edge Function returned an error; falling back to sampleAnalyzer:", detail);
+
+          const statusTag = httpStatus !== undefined ? ` (HTTP ${httpStatus})` : "";
+          const hint =
+            httpStatus === 401
+              ? " -> Hint: Edge Function JWT verification rejected the request (common with sb_publishable_ keys or expired/guest tokens). Redeploy with: npx supabase functions deploy analyze-diary --no-verify-jwt"
+              : httpStatus === 404
+                ? " -> Hint: Edge Function 'analyze-diary' is not deployed. Run: npx supabase functions deploy analyze-diary --no-verify-jwt"
+                : "";
+          if (modelErrors !== undefined) {
+            console.warn(
+              `[analyze-diary] Edge Function returned an error${statusTag}; falling back to sampleAnalyzer:`,
+              detail,
+              modelErrors,
+              hint,
+            );
+          } else if (hint) {
+            console.warn(
+              `[analyze-diary] Edge Function returned an error${statusTag}; falling back to sampleAnalyzer:`,
+              detail,
+              hint,
+            );
+          } else {
+            console.warn(
+              `[analyze-diary] Edge Function returned an error${statusTag}; falling back to sampleAnalyzer:`,
+              detail,
+            );
+          }
           return fallback.analyze(text, score);
         }
 
