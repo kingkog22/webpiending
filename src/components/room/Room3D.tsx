@@ -452,11 +452,15 @@ export interface SelectedFurnitureScreenPos {
 
 export interface MemberMotion {
   x: number;
+  y?: number | undefined;
   z: number;
-  rot?: number;
-  pose?: CharacterPose;
-  seatUid?: string | null;
-  furnitureId?: string | null;
+  rot?: number | undefined;
+  rotationY?: number | undefined;
+  pose?: CharacterPose | undefined;
+  activity?: "idle" | "walk" | "sit" | "ride" | "jump" | undefined;
+  seatUid?: string | null | undefined;
+  furnitureId?: string | null | undefined;
+  seatIndex?: number | null | undefined;
 }
 
 export interface Room3DProps {
@@ -494,21 +498,47 @@ const TURN = 12;
 interface SeatDef {
   fronts: [number, number][];
   seat: [number, number];
+  /** Multiple seat slots on the same furniture piece (e.g. left/center/right on sofa). */
+  seats?: [number, number][];
   pose: "sit" | "lie";
   y?: number;
   singleUser?: boolean;
   effect?: "bounce" | "rock" | "play";
+  activity?: "sit" | "ride" | "jump";
 }
-const BED: SeatDef = { fronts: [[1.1, 0.3], [-1.1, 0.3], [0, 1.65]], seat: [0, 0.3], pose: "lie", y: 0.6 };
+const BED: SeatDef = { fronts: [[1.1, 0.3], [-1.1, 0.3], [0, 1.65]], seat: [0, 0.3], pose: "lie", y: 0.6, activity: "sit" };
 const SEATS: Record<string, SeatDef> = {
-  sofa: { fronts: [[0, 0.85]], seat: [0, 0.02], pose: "sit" },
-  chair: { fronts: [[0.62, 0.05], [-0.62, 0.05], [0, -0.62]], seat: [0, -0.04], pose: "sit" },
+  sofa: {
+    fronts: [[0, 0.85], [-0.55, 0.85], [0.55, 0.85]],
+    seat: [0, 0.02],
+    seats: [[0, 0.02], [-0.52, 0.02], [0.52, 0.02]],
+    pose: "sit",
+    y: 0,
+    activity: "sit",
+  },
+  chair: { fronts: [[0.62, 0.05], [-0.62, 0.05], [0, -0.62]], seat: [0, -0.04], pose: "sit", y: 0, activity: "sit" },
   bed: BED,
   canopy: BED,
-  trampoline: { fronts: [[0, 1.0], [1.0, 0], [-1.0, 0]], seat: [0, 0], pose: "sit", y: 0.28, effect: "bounce" },
-  ballpit: { fronts: [[0, 1.15], [1.15, 0], [-1.15, 0]], seat: [0, 0], pose: "sit", y: 0.08, effect: "play" },
-  swing: { fronts: [[0, 0.85], [0, -0.85]], seat: [0, 0], pose: "sit", y: 0.35, singleUser: true, effect: "rock" },
-  rockinghorse: { fronts: [[0, 0.65], [0, -0.65]], seat: [0, 0], pose: "sit", y: 0.38, singleUser: true, effect: "rock" },
+  trampoline: {
+    fronts: [[0, 1.0], [1.0, 0], [-1.0, 0]],
+    seat: [0, 0],
+    seats: [[0, 0], [-0.28, 0.18], [0.28, -0.18], [-0.28, -0.18]],
+    pose: "sit",
+    y: 0.28,
+    effect: "bounce",
+    activity: "jump",
+  },
+  ballpit: {
+    fronts: [[0, 1.15], [1.15, 0], [-1.15, 0]],
+    seat: [0, 0],
+    seats: [[0, 0], [-0.36, -0.25], [0.36, 0.25], [-0.32, 0.28]],
+    pose: "sit",
+    y: 0.08,
+    effect: "play",
+    activity: "sit",
+  },
+  swing: { fronts: [[0, 0.85], [0, -0.85]], seat: [0, 0], pose: "sit", y: 0.35, singleUser: true, effect: "rock", activity: "ride" },
+  rockinghorse: { fronts: [[0, 0.65], [0, -0.65]], seat: [0, 0], pose: "sit", y: 0.38, singleUser: true, effect: "rock", activity: "ride" },
 };
 const CLIMB = 0.7; // s, bed climb up / down
 
@@ -536,7 +566,19 @@ function Avatar({
   const ref = useRef<THREE.Group>(null);
   const path = useRef<[number, number][]>([]);
   const pendingSit = useRef<string | null>(null);
-  const sitting = useRef<{ uid: string; furnitureId: string; x: number; z: number; rot: number; front: [number, number]; pose: "sit" | "lie"; y?: number; effect?: SeatDef["effect"] } | null>(null);
+  const sitting = useRef<{
+    uid: string;
+    furnitureId: string;
+    seatIndex: number;
+    x: number;
+    z: number;
+    rot: number;
+    front: [number, number];
+    pose: "sit" | "lie";
+    y?: number;
+    effect?: SeatDef["effect"];
+    activity?: SeatDef["activity"];
+  } | null>(null);
   /** smooth hop between the floor and a bed; `done` runs when it lands */
   const hop = useRef<{ from: THREE.Vector3; to: THREE.Vector3; t: number; done: () => void } | null>(null);
   const afterHop = useRef<{ x: number; z: number } | null>(null);
@@ -545,8 +587,29 @@ function Avatar({
   placementsRef.current = placements;
   const lastEmitAt = useRef<number>(0);
 
-  const emitMotion = (x: number, z: number, rot: number, p: CharacterPose, seatUid?: string | null, furnitureId?: string | null) => {
-    onArrive?.(x, z, { x, z, rot, pose: p, seatUid: seatUid ?? null, furnitureId: furnitureId ?? null });
+  const emitMotion = (
+    x: number,
+    y: number,
+    z: number,
+    rot: number,
+    p: CharacterPose,
+    activity: MemberMotion["activity"],
+    seatUid?: string | null,
+    furnitureId?: string | null,
+    seatIndex?: number | null,
+  ) => {
+    onArrive?.(x, z, {
+      x,
+      y,
+      z,
+      rot,
+      rotationY: rot,
+      pose: p,
+      activity,
+      seatUid: seatUid ?? null,
+      furnitureId: furnitureId ?? null,
+      seatIndex: seatIndex ?? null,
+    });
   };
 
   const startHop = (to: THREE.Vector3, done: () => void) => {
@@ -563,7 +626,7 @@ function Avatar({
       setPose("idle");
       startHop(new THREE.Vector3(s.front[0], 0, s.front[1]), () => {
         sitting.current = null;
-        emitMotion(s.front[0], s.front[1], g.rotation.y, "idle", null, null);
+        emitMotion(s.front[0], 0, s.front[1], g.rotation.y, "idle", "idle", null, null, null);
       });
       return false;
     }
@@ -571,7 +634,7 @@ function Avatar({
     g.rotation.z = 0;
     sitting.current = null;
     setPose("idle");
-    emitMotion(s.front[0], s.front[1], g.rotation.y, "idle", null, null);
+    emitMotion(s.front[0], 0, s.front[1], g.rotation.y, "idle", "idle", null, null, null);
     return true;
   };
 
@@ -695,34 +758,58 @@ function Avatar({
         const p = uid ? placementsRef.current.find((q) => q.uid === uid) : null;
         const seat = p && SEATS[p.furnitureId];
         if (p && seat) {
-          const [sx, sz] = local(p, seat.seat);
+          const slots = seat.seats ?? [seat.seat];
+          let chosenIdx = 0;
+          let bestDist = Infinity;
+          for (let idx = 0; idx < slots.length; idx++) {
+            const [candX, candZ] = local(p, slots[idx]!);
+            const dSlot = Math.hypot(candX - g.position.x, candZ - g.position.z);
+            if (dSlot < bestDist) {
+              bestDist = dSlot;
+              chosenIdx = idx;
+            }
+          }
+          const [sx, sz] = local(p, slots[chosenIdx]!);
           const front: [number, number] = [g.position.x, g.position.z];
           g.rotation.y = p.rot;
           const seatY = (p.y ?? 0) + (seat.y ?? 0);
-          sitting.current = { uid: p.uid, furnitureId: p.furnitureId, x: p.x, z: p.z, rot: p.rot, front, pose: seat.pose, y: seatY, effect: seat.effect };
+          const act = seat.activity ?? (seat.effect === "bounce" ? "jump" : seat.effect === "rock" ? "ride" : "sit");
+          sitting.current = {
+            uid: p.uid,
+            furnitureId: p.furnitureId,
+            seatIndex: chosenIdx,
+            x: p.x,
+            z: p.z,
+            rot: p.rot,
+            front,
+            pose: seat.pose,
+            y: seatY,
+            effect: seat.effect,
+            activity: act,
+          };
           if (seat.pose === "lie") {
             setPose("idle");
             startHop(new THREE.Vector3(sx, seatY, sz), () => {
               setPose("lie");
-              emitMotion(sx, sz, p.rot, "lie", p.uid, p.furnitureId);
+              emitMotion(sx, seatY, sz, p.rot, "lie", act, p.uid, p.furnitureId, chosenIdx);
             });
           } else {
             g.position.set(sx, seatY, sz);
             setPose("sit");
-            emitMotion(sx, sz, p.rot, "sit", p.uid, p.furnitureId);
+            emitMotion(sx, seatY, sz, p.rot, "sit", act, p.uid, p.furnitureId, chosenIdx);
           }
         } else {
           setPose("idle");
-          emitMotion(g.position.x, g.position.z, g.rotation.y, "idle", null, null);
+          emitMotion(g.position.x, 0, g.position.z, g.rotation.y, "idle", "idle", null, null, null);
         }
       }
     } else {
       g.position.x += (dx / dist) * step;
       g.position.z += (dz / dist) * step;
       const now = performance.now();
-      if (now - lastEmitAt.current >= 90) {
+      if (now - lastEmitAt.current >= 65) {
         lastEmitAt.current = now;
-        emitMotion(g.position.x, g.position.z, g.rotation.y, "walk", null, null);
+        emitMotion(g.position.x, 0, g.position.z, g.rotation.y, "walk", "walk", null, null, null);
       }
     }
   });
@@ -734,54 +821,156 @@ function Avatar({
   );
 }
 
-/** Remote member avatar with smooth position/rotation interpolation and seat animation effects. */
+/** Remote member avatar with smooth delta-based damping and exact furniture seat/height/rotation alignment. */
 function RemoteAvatar({
   member,
+  placements,
   isHost,
 }: {
   member: Member;
+  placements: Placement[];
   isHost: boolean;
 }) {
   const ref = useRef<THREE.Group>(null);
   const tagRef = useRef<THREE.Group>(null);
   const initialized = useRef(false);
 
+  // Resolve exact furniture placement if the remote member is seated/riding/jumping on a piece of furniture
+  const resolvedTarget = useMemo(() => {
+    const fId = member.furnitureId;
+    const seatDef = fId ? SEATS[fId] : undefined;
+    let matchedPlacement: Placement | undefined;
+    if (member.seatUid) {
+      matchedPlacement = placements.find((p) => p.uid === member.seatUid);
+    }
+    if (!matchedPlacement && fId) {
+      const candidates = placements.filter((p) => p.furnitureId === fId);
+      if (candidates.length === 1) {
+        matchedPlacement = candidates[0];
+      } else if (candidates.length > 1) {
+        let best: Placement | undefined;
+        let minD = Infinity;
+        for (const c of candidates) {
+          const d = Math.hypot(c.x - member.x, c.z - member.z);
+          if (d < minD) {
+            minD = d;
+            best = c;
+          }
+        }
+        matchedPlacement = best;
+      }
+    }
+
+    const isSeatedActivity =
+      member.activity === "sit" ||
+      member.activity === "ride" ||
+      member.activity === "jump" ||
+      member.pose === "sit" ||
+      member.pose === "lie" ||
+      Boolean(seatDef);
+
+    if (matchedPlacement && seatDef && isSeatedActivity) {
+      const slots = seatDef.seats ?? [seatDef.seat];
+      const slotIdx =
+        typeof member.seatIndex === "number" && member.seatIndex >= 0 && member.seatIndex < slots.length
+          ? member.seatIndex
+          : 0;
+      const [sx, sz] = local(matchedPlacement, slots[slotIdx]!);
+      const sy = (matchedPlacement.y ?? 0) + (seatDef.y ?? 0);
+      return {
+        x: sx,
+        y: sy,
+        z: sz,
+        rot: matchedPlacement.rot,
+        pose: seatDef.pose,
+        effect: seatDef.effect,
+        seated: true,
+      };
+    }
+
+    const rawRot =
+      typeof member.rotationY === "number"
+        ? member.rotationY
+        : typeof member.rot === "number"
+          ? member.rot
+          : Math.atan2(-member.x, 1 - member.z);
+    const rawY = typeof member.y === "number" ? member.y : seatDef?.y ?? 0;
+    const effectivePose: CharacterPose =
+      member.pose ??
+      (member.activity === "sit" || member.activity === "ride" || member.activity === "jump"
+        ? "sit"
+        : member.activity === "walk"
+          ? "walk"
+          : "idle");
+    const effect =
+      seatDef?.effect ??
+      (member.activity === "jump" ? "bounce" : member.activity === "ride" ? "rock" : undefined);
+
+    return {
+      x: member.x,
+      y: rawY,
+      z: member.z,
+      rot: rawRot,
+      pose: effectivePose,
+      effect,
+      seated: isSeatedActivity,
+    };
+  }, [
+    member.x,
+    member.y,
+    member.z,
+    member.rot,
+    member.rotationY,
+    member.pose,
+    member.activity,
+    member.seatUid,
+    member.furnitureId,
+    member.seatIndex,
+    placements,
+  ]);
+
   useFrame((state, raw) => {
     const g = ref.current;
     if (!g) return;
     if (!initialized.current) {
-      g.position.set(member.x, 0, member.z);
-      g.rotation.y = typeof member.rot === "number" ? member.rot : Math.atan2(-member.x, 1 - member.z);
+      g.position.set(resolvedTarget.x, resolvedTarget.y, resolvedTarget.z);
+      g.rotation.y = resolvedTarget.rot;
       initialized.current = true;
     }
     const dt = Math.min(raw, 0.05);
-    const blend = 1 - Math.exp(-10 * dt);
-    g.position.x += (member.x - g.position.x) * blend;
-    g.position.z += (member.z - g.position.z) * blend;
+    const dist = Math.hypot(resolvedTarget.x - g.position.x, resolvedTarget.z - g.position.z);
+    if (dist > 3.5) {
+      // Snap immediately if far out of sync (e.g. initial room entry)
+      g.position.x = resolvedTarget.x;
+      g.position.z = resolvedTarget.z;
+    } else {
+      const lambda = resolvedTarget.seated ? 18 : 14;
+      g.position.x = THREE.MathUtils.damp(g.position.x, resolvedTarget.x, lambda, dt);
+      g.position.z = THREE.MathUtils.damp(g.position.z, resolvedTarget.z, lambda, dt);
+    }
 
-    const targetRot = typeof member.rot === "number" ? member.rot : Math.atan2(-member.x, 1 - member.z);
-    let dRot = targetRot - g.rotation.y;
+    let dRot = resolvedTarget.rot - g.rotation.y;
     dRot = Math.atan2(Math.sin(dRot), Math.cos(dRot));
-    g.rotation.y += dRot * blend;
+    g.rotation.y = THREE.MathUtils.damp(g.rotation.y, g.rotation.y + dRot, 16, dt);
 
-    const seat = member.furnitureId ? SEATS[member.furnitureId] : undefined;
-    const baseY = seat?.y ?? 0;
-    if (seat?.effect === "bounce") {
+    const baseY = resolvedTarget.y;
+    if (resolvedTarget.effect === "bounce") {
       g.position.y = baseY + Math.abs(Math.sin(state.clock.elapsedTime * 5.2)) * 0.42;
       g.rotation.z = 0;
-    } else if (seat?.effect === "rock") {
-      g.position.y = baseY;
+    } else if (resolvedTarget.effect === "rock") {
+      g.position.y = THREE.MathUtils.damp(g.position.y, baseY, 16, dt);
       g.rotation.z = Math.sin(state.clock.elapsedTime * 3.2) * 0.14;
-    } else if (seat?.effect === "play") {
+    } else if (resolvedTarget.effect === "play") {
       g.position.y = baseY + Math.sin(state.clock.elapsedTime * 3.5) * 0.06;
       g.rotation.z = 0;
     } else {
-      g.position.y += (baseY - g.position.y) * blend;
+      g.position.y = THREE.MathUtils.damp(g.position.y, baseY, 16, dt);
       g.rotation.z = 0;
     }
 
     if (tagRef.current) {
-      tagRef.current.position.set(g.position.x, g.position.y + (member.pose === "sit" ? 0.22 : 0), g.position.z);
+      const tagOffset = resolvedTarget.pose === "lie" ? -0.45 : resolvedTarget.pose === "sit" ? 0.22 : 0;
+      tagRef.current.position.set(g.position.x, g.position.y + tagOffset, g.position.z);
     }
   });
 
@@ -789,10 +978,10 @@ function RemoteAvatar({
 
   return (
     <>
-      <group ref={ref} position={[member.x, 0, member.z]}>
-        <Character color={member.color} pose={member.pose ?? "idle"} />
+      <group ref={ref} position={[resolvedTarget.x, resolvedTarget.y, resolvedTarget.z]}>
+        <Character color={member.color} pose={resolvedTarget.pose} />
       </group>
-      <group ref={tagRef} position={[member.x, 0, member.z]}>
+      <group ref={tagRef} position={[resolvedTarget.x, resolvedTarget.y, resolvedTarget.z]}>
         <NameTag text={label} />
       </group>
     </>
@@ -1211,7 +1400,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
             onArrive={(x, z, motion) => onMemberMove?.(m.id, x, z, motion)}
           />
         ) : (
-          <RemoteAvatar key={m.id} member={m} isHost={props.hostId === m.id} />
+          <RemoteAvatar key={m.id} member={m} placements={placements} isHost={props.hostId === m.id} />
         ),
       )}
 

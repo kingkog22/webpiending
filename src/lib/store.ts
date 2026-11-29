@@ -109,16 +109,22 @@ export interface RoomSnapshot {
   basicRoomColor?: string | undefined;
 }
 
+export type MemberActivity = "idle" | "walk" | "sit" | "ride" | "jump";
+
 export interface Member {
   id: string;
   name: string;
   color: string;
   x: number;
+  y?: number;
   z: number;
   rot?: number;
+  rotationY?: number;
   pose?: "idle" | "walk" | "sit" | "lie";
+  activity?: MemberActivity;
   seatUid?: string | null;
   furnitureId?: string | null;
+  seatIndex?: number | null;
   isDemo: boolean;
 }
 export interface SharedRoom {
@@ -973,15 +979,47 @@ export const useStore = create<State>()(
         if (remote.myDisplayName) {
           ME.name = remote.myDisplayName;
         }
-        set({
-          sharedRoomOwnerId: userId,
-          sharedRooms: remote.sharedRooms,
-          sharedRoomStates: remote.sharedRoomStates,
-          sharedPerms: remote.sharedPerms,
-          sharedDiaries: remote.sharedDiaries,
-          sharedComments: remote.sharedComments,
-          sharedBadges: remote.sharedBadges,
-          sharedMemberDays: remote.sharedMemberDays,
+        set((s) => {
+          const isSameUser = s.sharedRoomOwnerId === userId;
+          const mergedStates: Record<string, SharedRoomState> = { ...remote.sharedRoomStates };
+          if (isSameUser) {
+            for (const [roomId, localSt] of Object.entries(s.sharedRoomStates ?? {})) {
+              const remSt = mergedStates[roomId];
+              if (remSt) {
+                const localRev = localSt.layoutRevision ?? 1;
+                const remRev = remSt.layoutRevision ?? 1;
+                const mergedColor = localSt.color ?? remSt.color;
+                mergedStates[roomId] = {
+                  ...remSt,
+                  clovers: Math.max(remSt.clovers, localSt.clovers),
+                  owned: Array.from(new Set([...remSt.owned, ...localSt.owned])),
+                  ...(localRev > remRev
+                    ? {
+                        placements: localSt.placements,
+                        ...(mergedColor ? { color: mergedColor } : {}),
+                        layoutRevision: localRev,
+                      }
+                    : {}),
+                };
+              } else if (s.sharedRooms.some((r) => r.id === roomId)) {
+                mergedStates[roomId] = localSt;
+              }
+            }
+          }
+          const remoteIds = new Set(remote.sharedRooms.map((r) => r.id));
+          const preservedLocalRooms = isSameUser
+            ? s.sharedRooms.filter((r) => !remoteIds.has(r.id) && mergedStates[r.id])
+            : [];
+          return {
+            sharedRoomOwnerId: userId,
+            sharedRooms: [...remote.sharedRooms, ...preservedLocalRooms],
+            sharedRoomStates: mergedStates,
+            sharedPerms: { ...(isSameUser ? s.sharedPerms : {}), ...remote.sharedPerms },
+            sharedDiaries: remote.sharedDiaries,
+            sharedComments: remote.sharedComments,
+            sharedBadges: { ...(isSameUser ? s.sharedBadges : {}), ...remote.sharedBadges },
+            sharedMemberDays: { ...(isSameUser ? s.sharedMemberDays : {}), ...remote.sharedMemberDays },
+          };
         });
       },
       resetSharedStateForGuest: () => {

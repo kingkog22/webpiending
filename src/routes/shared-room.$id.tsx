@@ -116,14 +116,19 @@ function SharedRoomPage() {
 
   useEffect(() => {
     if (!room) return;
-    if (attendanceCheckedRef.current === room.id) return;
     if (!room.members.some((m) => m.id === ME.id)) return;
-    attendanceCheckedRef.current = room.id;
-    const granted = claimAttendance(room.id);
-    if (granted > 0) {
-      flash(`🍀 오늘 첫 방문 출석 보상으로 공유 클로버 +${SHARED_ATTENDANCE_CLOVERS}개가 적립되었어요!`);
+    if (attendanceCheckedRef.current !== room.id) {
+      attendanceCheckedRef.current = room.id;
+      const granted = claimAttendance(room.id);
+      if (granted > 0) {
+        flash(`🍀 오늘 첫 방문 출석 보상으로 공유 클로버 +${SHARED_ATTENDANCE_CLOVERS}개가 적립되었어요!`);
+      }
+      return;
     }
-  }, [room, claimAttendance]);
+    if (isRemoteRoom) {
+      void sharedRoomClient.claimAttendance(room.id);
+    }
+  }, [room, isRemoteRoom, claimAttendance]);
 
   // Realtime DB sync for room state, members, and layout lock
   useEffect(() => {
@@ -240,11 +245,15 @@ function SharedRoomPage() {
         return {
           ...m,
           x: live.x,
+          ...(live.y !== undefined ? { y: live.y } : {}),
           z: live.z,
           ...(live.rot !== undefined ? { rot: live.rot } : {}),
+          ...(live.rotationY !== undefined ? { rotationY: live.rotationY } : {}),
           ...(live.pose !== undefined ? { pose: live.pose } : {}),
+          ...(live.activity !== undefined ? { activity: live.activity } : {}),
           ...(live.seatUid !== undefined ? { seatUid: live.seatUid } : {}),
           ...(live.furnitureId !== undefined ? { furnitureId: live.furnitureId } : {}),
+          ...(live.seatIndex !== undefined ? { seatIndex: live.seatIndex } : {}),
         };
       });
   }, [room, isRemoteRoom, onlineIds, liveMotions]);
@@ -372,15 +381,21 @@ function SharedRoomPage() {
   };
 
   const handleMemberMove = (mid: string, x: number, z: number, motion?: MemberMotion) => {
-    move(room.id, mid, x, z);
+    if (!motion || motion.activity !== "walk") {
+      move(room.id, mid, x, z);
+    }
     if (mid === ME.id && liveSessionRef.current) {
       liveSessionRef.current.broadcastMotion({
         x,
+        ...(typeof motion?.y === "number" ? { y: motion.y } : { y: 0 }),
         z,
         rot: motion?.rot ?? 0,
+        rotationY: motion?.rotationY ?? motion?.rot ?? 0,
         pose: motion?.pose ?? "idle",
+        activity: motion?.activity ?? (motion?.pose === "walk" ? "walk" : motion?.pose === "sit" || motion?.pose === "lie" ? "sit" : "idle"),
         seatUid: motion?.seatUid ?? null,
         furnitureId: motion?.furnitureId ?? null,
+        seatIndex: motion?.seatIndex ?? null,
       });
     }
   };

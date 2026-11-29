@@ -76,11 +76,15 @@ export interface SharedRoomLiveMotion {
   name: string;
   color: string;
   x: number;
+  y?: number | undefined;
   z: number;
-  rot?: number;
-  pose?: "idle" | "walk" | "sit" | "lie";
-  seatUid?: string | null;
-  furnitureId?: string | null;
+  rot?: number | undefined;
+  rotationY?: number | undefined;
+  pose?: "idle" | "walk" | "sit" | "lie" | undefined;
+  activity?: "idle" | "walk" | "sit" | "ride" | "jump" | undefined;
+  seatUid?: string | null | undefined;
+  furnitureId?: string | null | undefined;
+  seatIndex?: number | null | undefined;
 }
 
 export interface SharedRoomLiveSessionHandle {
@@ -519,6 +523,63 @@ async function requireAuthenticatedUserId(
 
 export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>): SharedRoomClient {
   let mutationQueue: Promise<unknown> = Promise.resolve();
+  let stateEpoch = 0;
+  const authoritativeClovers = new Map<string, { clovers: number; owned?: string[]; at: number }>();
+
+  const applyAuthoritativeRoomPatch = (
+    roomId: string,
+    patch: {
+      clovers?: number;
+      owned?: string[];
+      placements?: Placement[];
+      color?: string;
+      level?: RoomLevel;
+      layoutRevision?: number;
+      name?: string;
+      hostId?: string;
+    },
+  ) => {
+    stateEpoch++;
+    if (typeof patch.clovers === "number") {
+      const prev = authoritativeClovers.get(roomId);
+      authoritativeClovers.set(roomId, {
+        clovers: patch.clovers,
+        ...(patch.owned ? { owned: patch.owned } : prev?.owned ? { owned: prev.owned } : {}),
+        at: Date.now(),
+      });
+    }
+    const s = useStore.getState();
+    const curSt = s.sharedRoomStates?.[roomId] ?? defaultSharedState();
+    const nextSt: SharedRoomState = {
+      ...curSt,
+      ...(typeof patch.clovers === "number" ? { clovers: patch.clovers } : {}),
+      ...(Array.isArray(patch.owned) ? { owned: Array.from(new Set([...curSt.owned, ...patch.owned])) } : {}),
+      ...(Array.isArray(patch.placements) ? { placements: patch.placements } : {}),
+      ...(typeof patch.color === "string" && patch.color ? { color: patch.color } : {}),
+      ...(patch.level !== undefined ? { level: patch.level } : {}),
+      ...(typeof patch.layoutRevision === "number" ? { layoutRevision: patch.layoutRevision } : {}),
+    };
+    useStore.setState({
+      ...(patch.name || patch.hostId
+        ? {
+            sharedRooms: s.sharedRooms.map((r) =>
+              r.id === roomId
+                ? {
+                    ...r,
+                    ...(patch.name ? { name: patch.name } : {}),
+                    ...(patch.hostId ? { hostId: patch.hostId } : {}),
+                  }
+                : r,
+            ),
+          }
+        : {}),
+      sharedRoomStates: {
+        ...s.sharedRoomStates,
+        [roomId]: nextSt,
+      },
+    });
+  };
+
   const enqueueMutation = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = mutationQueue.then(fn, fn);
     mutationQueue = next.then(
@@ -624,14 +685,28 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
 
       return {
         ok: true,
-        data: buildSharedRoomsPayload(
-          userId,
-          myDisplayName,
-          roomList,
-          memberRows,
-          diariesRes.data ?? [],
-          commentsRes.data ?? [],
-        ),
+        data: (() => {
+          const payload = buildSharedRoomsPayload(
+            userId,
+            myDisplayName,
+            roomList,
+            memberRows,
+            diariesRes.data ?? [],
+            commentsRes.data ?? [],
+          );
+          const now = Date.now();
+          for (const [rid, authEntry] of authoritativeClovers.entries()) {
+            const st = payload.sharedRoomStates[rid];
+            if (st && now - authEntry.at < 15_000) {
+              payload.sharedRoomStates[rid] = {
+                ...st,
+                clovers: authEntry.clovers,
+                ...(authEntry.owned ? { owned: Array.from(new Set([...st.owned, ...authEntry.owned])) } : {}),
+              };
+            }
+          }
+          return payload;
+        })(),
       };
     },
 
@@ -690,6 +765,16 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
 
         if (useStore.getState().sharedRoomOwnerId !== userId) {
           useStore.setState({ sharedRoomOwnerId: userId });
+        }
+
+        // Immediately claim the host's first-day attendance (+5 clovers) once the room row exists in DB
+        if (typeof client.rpc === "function") {
+          const attRes = await client.rpc("claim_shared_room_attendance", {
+            p_room_id: room.id,
+          });
+          if (!attRes.error && attRes.data && typeof attRes.data.clovers === "number") {
+            applyAuthoritativeRoomPatch(room.id, { clovers: attRes.data.clovers });
+          }
         }
 
         return { ok: true, data: undefined };
@@ -882,77 +967,62 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
     },
 
     async claimAttendance(roomId) {
-      const auth = await requireAuthenticatedUserId(client);
-      if (!auth.ok) return auth;
+      return enqueueMutation(async () => {
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) return auth;
 
-      const { data, error } = await client.rpc("claim_shared_room_attendance", {
-        p_room_id: roomId,
-      });
+        const { data, error } = await client.rpc("claim_shared_room_attendance", {
+          p_room_id: roomId,
+        });
 
-      if (error) {
-        return { ok: false, ...mapSupabaseSharedRoomError(error) };
-      }
-
-      if (data && typeof data.clovers === "number") {
-        const s = useStore.getState();
-        const st = s.sharedRoomStates?.[roomId];
-        if (st && st.clovers !== data.clovers) {
-          useStore.setState({
-            sharedRoomStates: {
-              ...s.sharedRoomStates,
-              [roomId]: { ...st, clovers: data.clovers },
-            },
-          });
+        if (error) {
+          return { ok: false, ...mapSupabaseSharedRoomError(error) };
         }
-      }
 
-      return {
-        ok: true,
-        data: data ?? { roomId, date: "", granted: false, amount: 0, clovers: 0 },
-      };
+        if (data && typeof data.clovers === "number") {
+          applyAuthoritativeRoomPatch(roomId, { clovers: data.clovers });
+        }
+
+        return {
+          ok: true,
+          data: data ?? { roomId, date: "", granted: false, amount: 0, clovers: 0 },
+        };
+      });
     },
 
     async purchaseFurniture(roomId, furnitureId) {
-      const auth = await requireAuthenticatedUserId(client);
-      if (!auth.ok) return auth;
+      return enqueueMutation(async () => {
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) return auth;
 
-      const { data, error } = await client.rpc("purchase_shared_room_furniture", {
-        p_room_id: roomId,
-        p_furniture_id: furnitureId,
-      });
+        const { data, error } = await client.rpc("purchase_shared_room_furniture", {
+          p_room_id: roomId,
+          p_furniture_id: furnitureId,
+        });
 
-      if (error) {
-        return { ok: false, ...mapSupabaseSharedRoomError(error) };
-      }
+        if (error) {
+          return { ok: false, ...mapSupabaseSharedRoomError(error) };
+        }
 
-      if (data && typeof data.clovers === "number") {
-        const s = useStore.getState();
-        const st = s.sharedRoomStates?.[roomId];
-        if (st) {
-          useStore.setState({
-            sharedRoomStates: {
-              ...s.sharedRoomStates,
-              [roomId]: {
-                ...st,
-                clovers: data.clovers,
-                owned: Array.isArray(data.ownedFurniture) ? data.ownedFurniture : st.owned,
-              },
-            },
+        if (data && typeof data.clovers === "number") {
+          applyAuthoritativeRoomPatch(roomId, {
+            clovers: data.clovers,
+            ...(Array.isArray(data.ownedFurniture) ? { owned: data.ownedFurniture } : {}),
           });
         }
-      }
 
-      return {
-        ok: true,
-        data: data ?? {
-          roomId,
-          furnitureId,
-          furnitureName: furnitureId,
-          spentClovers: 0,
-          clovers: 0,
-          ownedFurniture: [],
-        },
-      };
+        return {
+          ok: true,
+          data: data ?? {
+            roomId,
+            furnitureId,
+            furnitureName: furnitureId,
+            spentClovers: 0,
+            clovers: 0,
+            ownedFurniture: [],
+          },
+        };
+      });
     },
 
     async acquireEditLock(roomId) {
@@ -1056,7 +1126,6 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
         owned_themes: state.ownedThemes,
         owned_furniture: state.owned,
         placements: state.placements,
-        clovers: state.clovers,
         tickets: state.tickets,
       };
 
@@ -1123,51 +1192,44 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
     },
 
     async createDiary(diary) {
-      const auth = await requireAuthenticatedUserId(client);
-      if (!auth.ok) return auth;
+      return enqueueMutation(async () => {
+        const auth = await requireAuthenticatedUserId(client);
+        if (!auth.ok) return auth;
 
-      if (typeof client.rpc === "function") {
-        const rpcRes = await client.rpc("create_shared_room_diary", {
-          p_room_id: diary.roomId,
-          p_text: diary.text,
-          p_id: diary.id,
-        });
-        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object" && "diary" in rpcRes.data) {
-          if (typeof rpcRes.data.clovers === "number") {
-            const s = useStore.getState();
-            const st = s.sharedRoomStates?.[diary.roomId];
-            if (st && st.clovers !== rpcRes.data.clovers) {
-              useStore.setState({
-                sharedRoomStates: {
-                  ...s.sharedRoomStates,
-                  [diary.roomId]: { ...st, clovers: rpcRes.data.clovers },
-                },
-              });
+        if (typeof client.rpc === "function") {
+          const rpcRes = await client.rpc("create_shared_room_diary", {
+            p_room_id: diary.roomId,
+            p_text: diary.text,
+            p_id: diary.id,
+          });
+          if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object" && "diary" in rpcRes.data) {
+            if (typeof rpcRes.data.clovers === "number") {
+              applyAuthoritativeRoomPatch(diary.roomId, { clovers: rpcRes.data.clovers });
             }
+            return { ok: true, data: rpcRes.data };
           }
-          return { ok: true, data: rpcRes.data };
+          const msg = `${rpcRes.error?.message ?? ""}`.toLowerCase();
+          if (rpcRes.error && !msg.includes("could not find") && !msg.includes("schema cache")) {
+            return { ok: false, ...mapSupabaseSharedRoomError(rpcRes.error) };
+          }
         }
-        const msg = `${rpcRes.error?.message ?? ""}`.toLowerCase();
-        if (rpcRes.error && !msg.includes("could not find") && !msg.includes("schema cache")) {
-          return { ok: false, ...mapSupabaseSharedRoomError(rpcRes.error) };
-        }
-      }
 
-      const { error } = await client.from("shared_room_diaries").insert({
-        id: diary.id,
-        room_id: diary.roomId,
-        author_id: auth.data,
-        author_name: diary.authorName || ME.name || "나",
-        date: diary.date,
-        text: diary.text,
-        first_of_day: diary.firstOfDay,
+        const { error } = await client.from("shared_room_diaries").insert({
+          id: diary.id,
+          room_id: diary.roomId,
+          author_id: auth.data,
+          author_name: diary.authorName || ME.name || "나",
+          date: diary.date,
+          text: diary.text,
+          first_of_day: diary.firstOfDay,
+        });
+
+        if (error) {
+          return { ok: false, ...mapSupabaseSharedRoomError(error) };
+        }
+
+        return { ok: true, data: undefined };
       });
-
-      if (error) {
-        return { ok: false, ...mapSupabaseSharedRoomError(error) };
-      }
-
-      return { ok: true, data: undefined };
     },
 
     async updateDiary(diary) {
@@ -1539,33 +1601,16 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
             const row = payload.new as SharedRoomRow | undefined;
             if (!row || row.id !== roomId) return;
             const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
-            const s = useStore.getState();
-            const curSt = s.sharedRoomStates?.[roomId] ?? defaultSharedState();
             const level: RoomLevel = row.level === 2 || row.level === 3 ? row.level : 1;
-            const nextSt: SharedRoomState = {
-              ...curSt,
-              clovers: typeof row.clovers === "number" ? row.clovers : curSt.clovers,
-              tickets: typeof row.tickets === "number" ? row.tickets : curSt.tickets,
-              owned: Array.isArray(row.owned_furniture) ? row.owned_furniture : curSt.owned,
-              placements: Array.isArray(row.placements) ? (row.placements as Placement[]) : curSt.placements,
-              color: row.color || curSt.color || SHARED_DEFAULT_COLOR,
+            applyAuthoritativeRoomPatch(roomId, {
+              ...(typeof row.clovers === "number" ? { clovers: row.clovers } : {}),
+              ...(Array.isArray(row.owned_furniture) ? { owned: row.owned_furniture } : {}),
+              ...(Array.isArray(row.placements) ? { placements: row.placements as Placement[] } : {}),
+              ...(typeof row.color === "string" && row.color ? { color: row.color } : {}),
               level,
-              layoutRevision: typeof row.layout_revision === "number" ? row.layout_revision : curSt.layoutRevision ?? 1,
-            };
-            useStore.setState({
-              sharedRooms: s.sharedRooms.map((r) =>
-                r.id === roomId
-                  ? {
-                      ...r,
-                      name: row.name || r.name,
-                      hostId: row.host_id ? toStoreUserId(row.host_id, currentUid) : r.hostId,
-                    }
-                  : r,
-              ),
-              sharedRoomStates: {
-                ...s.sharedRoomStates,
-                [roomId]: nextSt,
-              },
+              ...(typeof row.layout_revision === "number" ? { layoutRevision: row.layout_revision } : {}),
+              ...(typeof row.name === "string" && row.name ? { name: row.name } : {}),
+              ...(row.host_id ? { hostId: toStoreUserId(row.host_id, currentUid) } : {}),
             });
           },
         )
@@ -1581,10 +1626,25 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
             if (!active) return;
             const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
             if (!currentUid) return;
+            const epochBefore = stateEpoch;
             void this.loadMySharedRooms().then((res) => {
-              if (active && res.ok) {
-                useStore.getState().applyRemoteSharedRooms(currentUid, res.data);
+              if (!active || !res.ok) return;
+              // Never overwrite clovers if an authoritative RPC/Realtime update arrived while this query was in flight
+              if (stateEpoch !== epochBefore) {
+                const latestSt = useStore.getState().sharedRoomStates?.[roomId];
+                const loadedSt = res.data.sharedRoomStates[roomId];
+                if (latestSt && loadedSt) {
+                  res.data.sharedRoomStates[roomId] = {
+                    ...loadedSt,
+                    clovers: latestSt.clovers,
+                    owned: Array.from(new Set([...loadedSt.owned, ...latestSt.owned])),
+                    placements: latestSt.placements,
+                    ...(latestSt.color ?? loadedSt.color ? { color: (latestSt.color ?? loadedSt.color)! } : {}),
+                    ...(latestSt.level ?? loadedSt.level ? { level: (latestSt.level ?? loadedSt.level)! } : {}),
+                  };
+                }
               }
+              useStore.getState().applyRemoteSharedRooms(currentUid, res.data);
             });
           },
         )
@@ -1655,16 +1715,21 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
             const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
             onlineSet.add(storeUid);
             if (storeUid !== ME.id && typeof p["x"] === "number" && typeof p["z"] === "number") {
+              const rotVal = typeof p["rotationY"] === "number" ? p["rotationY"] : typeof p["rot"] === "number" ? p["rot"] : 0;
               callbacks.onMemberMotion({
                 userId: storeUid,
                 name: typeof p["name"] === "string" ? p["name"] : "친구",
                 color: typeof p["color"] === "string" ? p["color"] : "#c6d8fb",
                 x: p["x"],
+                ...(typeof p["y"] === "number" ? { y: p["y"] } : {}),
                 z: p["z"],
-                rot: typeof p["rot"] === "number" ? p["rot"] : 0,
+                rot: rotVal,
+                rotationY: rotVal,
                 pose: (p["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
+                ...(typeof p["activity"] === "string" ? { activity: p["activity"] as SharedRoomLiveMotion["activity"] } : {}),
                 seatUid: typeof p["seatUid"] === "string" ? p["seatUid"] : null,
                 furnitureId: typeof p["furnitureId"] === "string" ? p["furnitureId"] : null,
+                ...(typeof p["seatIndex"] === "number" ? { seatIndex: p["seatIndex"] } : { seatIndex: null }),
               });
             }
           }
@@ -1696,16 +1761,28 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
           const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
           if (storeUid === ME.id) return;
           if (typeof payload["x"] !== "number" || typeof payload["z"] !== "number") return;
+          const rotVal =
+            typeof payload["rotationY"] === "number"
+              ? payload["rotationY"]
+              : typeof payload["rot"] === "number"
+                ? payload["rot"]
+                : 0;
           callbacks.onMemberMotion({
             userId: storeUid,
             name: typeof payload["name"] === "string" ? payload["name"] : "친구",
             color: typeof payload["color"] === "string" ? payload["color"] : "#c6d8fb",
             x: payload["x"],
+            ...(typeof payload["y"] === "number" ? { y: payload["y"] } : {}),
             z: payload["z"],
-            rot: typeof payload["rot"] === "number" ? payload["rot"] : 0,
+            rot: rotVal,
+            rotationY: rotVal,
             pose: (payload["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
+            ...(typeof payload["activity"] === "string"
+              ? { activity: payload["activity"] as SharedRoomLiveMotion["activity"] }
+              : {}),
             seatUid: typeof payload["seatUid"] === "string" ? payload["seatUid"] : null,
             furnitureId: typeof payload["furnitureId"] === "string" ? payload["furnitureId"] : null,
+            ...(typeof payload["seatIndex"] === "number" ? { seatIndex: payload["seatIndex"] } : { seatIndex: null }),
           });
         })
         .subscribe(async (status) => {
@@ -1720,8 +1797,15 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
               name: initialMe.name,
               color: initialMe.color,
               x: initialMe.x,
+              y: 0,
               z: initialMe.z,
+              rot: 0,
+              rotationY: 0,
               pose: "idle",
+              activity: "idle",
+              seatUid: null,
+              furnitureId: null,
+              seatIndex: null,
             });
           }
         });
@@ -1743,6 +1827,10 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
               event: "motion",
               payload,
             });
+          }
+          // When the character stops or sits/rides/jumps, also update Presence so late joiners see their exact seat & height
+          if (motion.activity && motion.activity !== "walk" && typeof channel.track === "function") {
+            void channel.track(payload);
           }
         },
         unsubscribe() {
