@@ -407,7 +407,7 @@ interface State {
   redeemCoupon: (rawCode: string) => RedeemCouponResult;
   /** applies a coupon redemption already committed atomically by the server RPC without double-paying. */
   applyServerCouponRedemption: (payload: RedeemCouponRpcResponse) => RedeemCouponResult;
-  updateDiaryKeywords: (id: string, kws: string[]) => void;
+  updateDiaryKeywords: (id: string, kws: string[], allKeywords?: string[]) => void;
   /** edits a diary written today (KST); returns false if the date is not today or validation fails. Never grants rewards or alters createdAt. */
   updateDiary: (id: string, patch: LocalDiaryUpdatePatch) => boolean;
   /** deletes a diary written today (KST) by id (reward ledger diaryRewardDates is preserved to prevent double rewards). */
@@ -878,16 +878,21 @@ export const useStore = create<State>()(
         });
         return true;
       },
-      updateDiaryKeywords: (id, kws) => {
+      updateDiaryKeywords: (id, kws, allKeywords) => {
         const s = get();
         const d = s.diaries.find((x) => x.id === id);
         if (!d || d.date !== dateKey()) return;
         if (!Array.isArray(kws) || kws.length !== 1 || typeof kws[0] !== "string" || !kws[0].trim()) return;
         const picked = kws[0].trim();
-        if (!Array.isArray(d.keywords) || d.keywords.length === 0 || !d.keywords.includes(picked)) return;
+        const nextKeywords = Array.isArray(allKeywords)
+          ? allKeywords.map((k) => (typeof k === "string" ? k.trim() : "")).filter(Boolean).slice(0, 5)
+          : d.keywords;
+        if (!Array.isArray(nextKeywords) || nextKeywords.length === 0 || !nextKeywords.includes(picked)) return;
         set({
           diaries: s.diaries.map((x) =>
-            x.id === id ? { ...x, selectedKeywords: [picked], createdAt: x.createdAt, updatedAt: Date.now() } : x,
+            x.id === id
+              ? { ...x, keywords: nextKeywords, selectedKeywords: [picked], createdAt: x.createdAt, updatedAt: Date.now() }
+              : x,
           ),
         });
       },

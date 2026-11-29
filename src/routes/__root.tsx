@@ -120,10 +120,25 @@ function RootComponent() {
       // Immediately clear previous account readiness so stale popups/grants can never leak
       setAuthGate({ userId: uid, roomLoaded: false, nicknameReady: false });
 
+      let nickResult: { ok: true; value: string | null } | { ok: false } = {
+        ok: true,
+        value: null,
+      };
+
       await Promise.all([
         syncUserRoomWithSession(uid),
         syncUserDiariesWithSession(uid),
         syncSharedRoomsWithSession(uid),
+        uid
+          ? authClient
+              .currentNickname()
+              .then((v) => {
+                nickResult = { ok: true, value: v };
+              })
+              .catch(() => {
+                nickResult = { ok: false };
+              })
+          : Promise.resolve(),
       ]);
       if (cancelled || syncSeqRef.current !== seq) return;
 
@@ -134,10 +149,8 @@ function RootComponent() {
 
       const roomLoaded = useStore.getState().roomOwnerId === uid;
       let nicknameReady = false;
-      try {
-        const nick = await authClient.currentNickname();
-        if (cancelled || syncSeqRef.current !== seq) return;
-        const trimmed = typeof nick === "string" ? nick.trim() : "";
+      if (nickResult.ok) {
+        const trimmed = typeof nickResult.value === "string" ? nickResult.value.trim() : "";
         if (trimmed) {
           nicknameReady = true;
         } else if (redirectOnboarding && typeof window !== "undefined") {
@@ -146,10 +159,6 @@ function RootComponent() {
             void router.navigate({ to: "/nickname", replace: true });
           }
         }
-      } catch {
-        // Distinguish nickname lookup failure from confirmed unset nickname: do not redirect or grant
-        if (cancelled || syncSeqRef.current !== seq) return;
-        nicknameReady = false;
       }
 
       setAuthGate({ userId: uid, roomLoaded, nicknameReady });
@@ -190,21 +199,24 @@ function RootComponent() {
 
     Promise.resolve(useStore.persist.rehydrate()).then(async () => {
       if (cancelled) return;
+      // Render persisted local cache immediately without blocking initial screen on network round-trips
+      useStore.setState({ hydrated: true });
+
       if (authClient.connected) {
         const sessionUser = await authClient.getSession();
         if (cancelled) return;
-        const userId = sessionUser?.id ?? null;
-        await syncSessionAndGate(userId, true);
-        if (cancelled) return;
+        let lastSyncedUserId = sessionUser?.id ?? null;
+        void syncSessionAndGate(lastSyncedUserId, true);
         unsubAuth = authClient.onAuthStateChange((nextUser, event) => {
           const nextId = nextUser?.id ?? null;
+          if (event === "INITIAL_SESSION" && nextId === lastSyncedUserId) {
+            return;
+          }
+          lastSyncedUserId = nextId;
           const shouldRedirect =
             event === "SIGNED_IN" || event === "INITIAL_SESSION";
           void syncSessionAndGate(nextId, shouldRedirect);
         });
-      }
-      if (!cancelled) {
-        useStore.setState({ hydrated: true });
       }
     });
 

@@ -35,18 +35,23 @@ describe("Gemini AI Diary Analyzer (Supabase Edge Function analyze-diary + sampl
     });
     expect(res).toEqual({
       emotion: "joy",
-      keywords: ["고양이", "산책", "카페"], // capped at 3 (1~3 range)
+      keywords: ["고양이", "산책", "카페", "와플"], // capped at 4 (3~4 recommendation keywords)
       summary: "친구와 카페에서 와플을 먹고 고양이와 산책하며 행복했던 하루",
       source: "gemini",
     });
 
-    // Also verify sampleAnalyzer caps candidate keywords at 3 and extracts concrete context/topic keywords
+    // Also verify sampleAnalyzer caps candidate keywords at 3~4 and extracts concrete context/topic keywords
     const sampleRes = await sampleAnalyzer.analyze(
       "친구랑 카페에서 커피를 마시고 강아지랑 고양이랑 산책하고 영화를 봤다.",
       9,
     );
     expect(sampleRes.keywords.length).toBeGreaterThanOrEqual(1);
-    expect(sampleRes.keywords.length).toBeLessThanOrEqual(3);
+    expect(sampleRes.keywords.length).toBeLessThanOrEqual(4);
+
+    // Everyday emotional/state sentences like "힘들고 배고픈 하루였다" extract 3~4 context/state keywords instead of a lone "#일상 기록"
+    const stateRes = await sampleAnalyzer.analyze("힘들고 배고픈 하루였다", 3);
+    expect(stateRes.emotion).toBe("tired");
+    expect(stateRes.keywords).toEqual(["피곤한 하루", "배고픔", "고된 일상", "휴식 필요"]);
 
     const ex1 = await sampleAnalyzer.analyze(
       "우리 아들과 같이 있다. 말을 잘 안 듣는다. 또 게임을 한다. 정신 차리자.",

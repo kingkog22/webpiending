@@ -581,6 +581,7 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
   };
 
   const enqueueMutation = <T>(fn: () => Promise<T>): Promise<T> => {
+    lastSharedSyncedAt = 0;
     const next = mutationQueue.then(fn, fn);
     mutationQueue = next.then(
       () => undefined,
@@ -600,18 +601,19 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
       if (!auth.ok) return auth;
       const userId = auth.data;
 
-      const { data: profileRow } = await client
-        .from("profiles")
-        .select("nickname")
-        .eq("id", userId)
-        .maybeSingle();
+      const [{ data: profileRow }, { data: rooms, error: roomsErr }] = await Promise.all([
+        client
+          .from("profiles")
+          .select("nickname")
+          .eq("id", userId)
+          .maybeSingle(),
+        client
+          .from("shared_rooms")
+          .select("*")
+          .order("created_at", { ascending: true }),
+      ]);
 
       const myDisplayName = profileRow?.nickname?.trim() || "나";
-
-      const { data: rooms, error: roomsErr } = await client
-        .from("shared_rooms")
-        .select("*")
-        .order("created_at", { ascending: true });
 
       if (roomsErr) {
         console.error("[sharedRoomClient.loadMySharedRooms] Failed to query shared_rooms:", roomsErr);
@@ -1905,6 +1907,11 @@ if (sharedRoomClient.connected) {
   });
 }
 
+const SHARED_SYNC_TTL_MS = 4_000;
+let lastSharedSyncedUserId: string | null = null;
+let lastSharedSyncedAt = 0;
+let inFlightSharedSync: Promise<void> | null = null;
+
 /**
  * Synchronizes the local zustand shared-room cache with the current authenticated user.
  * - On logout (userId === null), resets shared rooms to clean guest state.
@@ -1918,11 +1925,14 @@ export async function syncSharedRoomsWithSession(
 
   const store = useStore.getState();
   if (!userId) {
+    lastSharedSyncedUserId = null;
+    lastSharedSyncedAt = 0;
     store.resetSharedStateForGuest();
     return;
   }
 
   if (store.sharedRoomOwnerId !== userId) {
+    lastSharedSyncedAt = 0;
     store.applyRemoteSharedRooms(userId, {
       sharedRooms: [],
       sharedRoomStates: {},
@@ -1934,11 +1944,43 @@ export async function syncSharedRoomsWithSession(
     });
   }
 
-  const res = await api.loadMySharedRooms();
-  if (res.ok) {
-    useStore.getState().applyRemoteSharedRooms(userId, res.data);
-  } else {
-    console.error("[syncSharedRoomsWithSession] Failed to load shared rooms:", res.message);
+  const isDefaultApi = api === sharedRoomClient;
+  if (
+    isDefaultApi &&
+    lastSharedSyncedUserId === userId &&
+    store.sharedRoomOwnerId === userId &&
+    Date.now() - lastSharedSyncedAt < SHARED_SYNC_TTL_MS
+  ) {
+    return;
   }
+
+  if (isDefaultApi && inFlightSharedSync && lastSharedSyncedUserId === userId) {
+    return inFlightSharedSync;
+  }
+
+  const runSync = (async () => {
+    try {
+      const res = await api.loadMySharedRooms();
+      if (res.ok) {
+        useStore.getState().applyRemoteSharedRooms(userId, res.data);
+        if (isDefaultApi) {
+          lastSharedSyncedUserId = userId;
+          lastSharedSyncedAt = Date.now();
+        }
+      } else {
+        console.error("[syncSharedRoomsWithSession] Failed to load shared rooms:", res.message);
+      }
+    } finally {
+      if (isDefaultApi) {
+        inFlightSharedSync = null;
+      }
+    }
+  })();
+
+  if (isDefaultApi) {
+    lastSharedSyncedUserId = userId;
+    inFlightSharedSync = runSync;
+  }
+  return runSync;
 }
 

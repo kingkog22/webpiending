@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pendingDiaryClient, type DiaryClient } from "@/lib/diary/client";
 import { dateKey, useStore } from "@/lib/store";
 import {
+  addCustomKeywordToCandidates,
   getDiaryCompletionCopy,
   isDefiniteCreateFailure,
   isPendingRequestApplicable,
+  normalizeCustomKeyword,
   pickDefaultRepresentativeKeyword,
   selectSingleRepresentativeKeyword,
   submitPersonalDiary,
@@ -39,6 +41,39 @@ describe("STEP 13-2 diary.new — multi-entry writing, single representative key
     expect(selectSingleRepresentativeKeyword(kws, "친구")).toEqual(["친구"]);
     expect(selectSingleRepresentativeKeyword(kws, "임의키워드")).toEqual([]);
     expect(selectSingleRepresentativeKeyword(kws, "   ")).toEqual([]);
+
+    // Custom keyword normalization & auto-selection
+    expect(normalizeCustomKeyword("  #야식 타임  ")).toEqual({ ok: true, keyword: "야식 타임" });
+    expect(normalizeCustomKeyword("   ###   ").ok).toBe(false);
+    expect(normalizeCustomKeyword("열두글자를초과하는아주긴키워드").ok).toBe(false);
+
+    const added = addCustomKeywordToCandidates(["피곤한 하루", "배고픔", "고된 일상"], " #야식 ");
+    expect(added).toEqual({
+      ok: true,
+      keyword: "야식",
+      keywords: ["피곤한 하루", "배고픔", "고된 일상", "야식"],
+      selectedKeywords: ["야식"],
+      alreadyExisted: false,
+    });
+
+    // Duplicate prevention: does not add a duplicate chip, auto-selects existing
+    const dup = addCustomKeywordToCandidates(["피곤한 하루", "배고픔", "야식"], "#배고픔");
+    expect(dup).toEqual({
+      ok: true,
+      keyword: "배고픔",
+      keywords: ["피곤한 하루", "배고픔", "야식"],
+      selectedKeywords: ["배고픔"],
+      alreadyExisted: true,
+    });
+
+    // Caps candidate list at 5 (DB cardinality limit) while ensuring the custom keyword is included & selected
+    const capped = addCustomKeywordToCandidates(["k1", "k2", "k3", "k4", "k5"], "직접입력");
+    expect(capped.ok).toBe(true);
+    if (capped.ok) {
+      expect(capped.keywords).toHaveLength(5);
+      expect(capped.keywords).toContain("직접입력");
+      expect(capped.selectedKeywords).toEqual(["직접입력"]);
+    }
   });
 
   it("blocks saving when representative keyword is missing or invalid without mutating store", async () => {

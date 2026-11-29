@@ -21,7 +21,14 @@ export interface AnalyzeOptions {
    * disables automatic sampleAnalyzer fallback and throws on any remote AI failure.
    */
   requireRemoteAi?: boolean | undefined;
+  /**
+   * Maximum time in milliseconds to wait for remote AI analysis before timing out.
+   * Defaults to 4500ms so the UI never hangs indefinitely.
+   */
+  timeoutMs?: number | undefined;
 }
+
+const DEFAULT_REMOTE_TIMEOUT_MS = 4500;
 
 export interface DiaryAnalyzer {
   name: string;
@@ -224,11 +231,42 @@ const OBJECT_RE = new RegExp(
 const PARTICLE_NOUN_RE =
   /([가-힣]{2,5})(?:에서|이랑|으로|하고|에게|한테|부터|까지|은|는|이|가|을|를|와|과|랑|에|도)(?=\s|[.,!?]|$)/g;
 
+// Contextual state/condition rules for short or emotional sentences (e.g. "힘들고 배고픈 하루였다")
+// Used to synthesize 3~4 concrete situation/condition/need keywords when fewer than 3 primary nouns are found.
+const STATE_SYNTHESIS_RULES: {
+  re: RegExp;
+  keywords: string[];
+  emotion?: EmotionId;
+}[] = [
+  { re: /힘들|힘든|힘들었|고된|고되|지친|지쳤|기진맥진|녹초/, keywords: ["피곤한 하루", "고된 일상"], emotion: "tired" },
+  { re: /배고프|배고픈|배고팠|허기|공복|굶|끼니/, keywords: ["배고픔", "휴식 필요"], emotion: "tired" },
+  { re: /졸리|졸려|졸린|졸았|수면\s*부족|잠이\s*부족/, keywords: ["수면 부족", "휴식 필요"], emotion: "tired" },
+  { re: /피곤|피로|무기력|방전/, keywords: ["피곤한 하루", "휴식 필요"], emotion: "tired" },
+  { re: /바쁘|바쁜|바빴|정신없|쉴\s*틈/, keywords: ["바쁜 하루", "빡빡한 일정"], emotion: "tired" },
+  { re: /아프|아팠|아픈|감기|몸살|두통|배탈/, keywords: ["컨디션 난조", "건강 챙기기"], emotion: "tired" },
+  { re: /슬프|슬펐|슬픈|우울|눈물|울었|속상/, keywords: ["마음 돌보기", "조용한 위로"], emotion: "sad" },
+  { re: /외로|외로운|쓸쓸|허전/, keywords: ["차분한 밤", "마음 돌보기"], emotion: "sad" },
+  { re: /답답|막막|고민|걱정|불안/, keywords: ["깊은 고민", "마음 정리"], emotion: "sad" },
+  { re: /화나|화났|짜증|열받|싸웠|억울/, keywords: ["스트레스 해소", "기분 전환"], emotion: "angry" },
+  { re: /심심|무료|지루|한가/, keywords: ["한가로운 하루", "여유 시간"], emotion: "calm" },
+  { re: /편안|평온|여유|차분|힐링|조용/, keywords: ["차분한 일상", "소소한 여유"], emotion: "calm" },
+  { re: /설레|기대|신나|신났|두근/, keywords: ["설레는 하루", "기분 좋은 변화"], emotion: "excited" },
+  { re: /행복|즐거|즐겁|좋았|기분\s*좋|뿌듯|최고/, keywords: ["기분 좋은 날", "소소한 행복"], emotion: "joy" },
+];
+
+const EMOTION_FALLBACK_POOLS: Record<EmotionId, string[]> = {
+  tired: ["피곤한 하루", "고된 일상", "휴식 필요", "충전의 시간"],
+  sad: ["마음 돌보기", "조용한 위로", "감정 정리", "차분한 하루"],
+  angry: ["스트레스 해소", "기분 전환", "마음 진정", "휴식 필요"],
+  joy: ["기분 좋은 날", "소소한 행복", "즐거운 일상", "에너지 충전"],
+  excited: ["설레는 하루", "활기찬 일상", "기분 좋은 변화", "기대되는 내일"],
+  calm: ["차분한 일상", "소소한 여유", "평온한 하루", "일상 기록"],
+};
+
 export const sampleAnalyzer: DiaryAnalyzer = {
   name: "샘플 분석기",
   isSample: true,
   async analyze(text, score) {
-    await new Promise((r) => setTimeout(r, 300));
     const scores = new Map<string, number>();
     const add = (kw: string, w: number, pos: number) => {
       const cleaned = kw.trim();
@@ -272,7 +310,7 @@ export const sampleAnalyzer: DiaryAnalyzer = {
       if (
         !STOPWORDS.has(stem) &&
         !FORBIDDEN_EMOTION_KEYWORDS.has(stem) &&
-        !/(었|았|겠|한다|했다|하자|하느라|면서|는데|이라|여서)$/.test(stem)
+        !/(었|았|겠|한다|했다|하자|하느라|면서|는데|이라|여서|였다|이다)$/.test(stem)
       ) {
         add(stem, 2.5, m.index ?? 0);
       }
@@ -290,11 +328,50 @@ export const sampleAnalyzer: DiaryAnalyzer = {
       if (deduped.length >= 3) break;
     }
 
+    // When primary concrete nouns are fewer than 3 (e.g. "힘들고 배고픈 하루였다"),
+    // synthesize 3~4 context/condition/need recommendation keywords so the user never sees a lone "#일상 기록".
+    const stateAdditions: string[] = [];
+    for (const sRule of STATE_SYNTHESIS_RULES) {
+      if (sRule.re.test(text)) {
+        hint(sRule.emotion, 1);
+        for (const candidate of sRule.keywords) {
+          if (!stateAdditions.includes(candidate)) {
+            stateAdditions.push(candidate);
+          }
+        }
+      }
+    }
+
     let emotion: EmotionId = score >= 8 ? "joy" : score >= 6 ? "calm" : score >= 4 ? "tired" : "sad";
     const top = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
     if (top) emotion = top[0] as EmotionId;
+
+    if (deduped.length < 3) {
+      // Interleave first keywords from each matched state rule before secondary ones
+      // so "힘들고 배고픈 하루였다" prioritizes ["피곤한 하루", "배고픔", "고된 일상", "휴식 필요"]
+      const primaryFromState: string[] = [];
+      const secondaryFromState: string[] = [];
+      for (const sRule of STATE_SYNTHESIS_RULES) {
+        if (!sRule.re.test(text)) continue;
+        if (sRule.keywords[0]) primaryFromState.push(sRule.keywords[0]);
+        if (sRule.keywords[1]) secondaryFromState.push(sRule.keywords[1]);
+      }
+      const fallbackPool = [
+        ...primaryFromState,
+        ...secondaryFromState,
+        ...(EMOTION_FALLBACK_POOLS[emotion] ?? EMOTION_FALLBACK_POOLS.calm),
+      ];
+      const targetCount = stateAdditions.length >= 2 && deduped.length === 0 ? 4 : 3;
+      for (const candidate of fallbackPool) {
+        if (deduped.length >= targetCount) break;
+        if (!deduped.includes(candidate)) {
+          deduped.push(candidate);
+        }
+      }
+    }
+
     if (deduped.length === 0) deduped.push("일상 기록");
-    return { emotion, keywords: deduped.slice(0, 3), summary: "", source: "sample" };
+    return { emotion, keywords: deduped.slice(0, 4), summary: "", source: "sample" };
   },
 };
 
@@ -314,6 +391,10 @@ export function createGeminiAnalyzer(
     isSample: false,
     async analyze(text, score, options) {
       const requireRemoteAi = Boolean(options?.requireRemoteAi);
+      const timeoutMs =
+        typeof options?.timeoutMs === "number" && options.timeoutMs > 0
+          ? options.timeoutMs
+          : DEFAULT_REMOTE_TIMEOUT_MS;
       const trimmed = text.trim();
       if (!trimmed) {
         if (requireRemoteAi) {
@@ -331,10 +412,22 @@ export function createGeminiAnalyzer(
         return fallback.analyze(text, score);
       }
 
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       try {
-        const { data, error } = await client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
+        const invokePromise = client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
           body: { text: trimmed, score },
         });
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(new Error(`AI analysis timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        });
+
+        const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
 
         if (error || !data || data.error) {
           let detail: unknown = data?.error ?? error?.message ?? "Unknown Edge Function error";
@@ -379,7 +472,7 @@ export function createGeminiAnalyzer(
 
         // Filter out pure emotion words if concrete keywords exist
         const concreteKeywords = rawKeywords.filter((kw) => !FORBIDDEN_EMOTION_KEYWORDS.has(kw));
-        const keywords = (concreteKeywords.length > 0 ? concreteKeywords : rawKeywords).slice(0, 3);
+        const keywords = (concreteKeywords.length > 0 ? concreteKeywords : rawKeywords).slice(0, 4);
 
         if (keywords.length === 0) {
           if (requireRemoteAi) {
@@ -397,6 +490,10 @@ export function createGeminiAnalyzer(
           source: "gemini",
         };
       } catch (err) {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
         if (requireRemoteAi) {
           throw err instanceof Error ? err : new Error("Remote AI analysis failed");
         }

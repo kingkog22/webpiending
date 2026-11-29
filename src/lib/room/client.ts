@@ -490,9 +490,15 @@ export const roomClient: RoomClient = supabase
 // never overwrite server-managed diary reward ledgers or wallet balances.
 if (roomClient.connected) {
   registerPersonalStateSync((state, scope) => {
+    lastRoomSyncedAt = 0;
     void roomClient.saveUserRoom(extractScopedUserRoomUpdatePayload(state, scope));
   });
 }
+
+const ROOM_SYNC_TTL_MS = 5_000;
+let lastRoomSyncedUserId: string | null = null;
+let lastRoomSyncedAt = 0;
+let inFlightRoomSync: Promise<void> | null = null;
 
 /**
  * Synchronizes the local zustand personal-room, theme, furniture, streak, and reward cache
@@ -508,17 +514,52 @@ export async function syncUserRoomWithSession(
 
   const store = useStore.getState();
   if (!userId) {
+    lastRoomSyncedUserId = null;
+    lastRoomSyncedAt = 0;
     store.resetPersonalStateForGuest();
     return;
   }
 
   if (store.roomOwnerId && store.roomOwnerId !== userId) {
+    lastRoomSyncedAt = 0;
     store.resetPersonalStateForGuest();
   }
 
-  const res = await api.getOrCreateUserRoom();
-  if (res.ok) {
-    useStore.getState().applyRemotePersonalRoom(userId, res.data);
+  const isDefaultApi = api === roomClient;
+  if (
+    isDefaultApi &&
+    lastRoomSyncedUserId === userId &&
+    store.roomOwnerId === userId &&
+    Date.now() - lastRoomSyncedAt < ROOM_SYNC_TTL_MS
+  ) {
+    return;
   }
+
+  if (isDefaultApi && inFlightRoomSync && lastRoomSyncedUserId === userId) {
+    return inFlightRoomSync;
+  }
+
+  const runSync = (async () => {
+    try {
+      const res = await api.getOrCreateUserRoom();
+      if (res.ok) {
+        useStore.getState().applyRemotePersonalRoom(userId, res.data);
+        if (isDefaultApi) {
+          lastRoomSyncedUserId = userId;
+          lastRoomSyncedAt = Date.now();
+        }
+      }
+    } finally {
+      if (isDefaultApi) {
+        inFlightRoomSync = null;
+      }
+    }
+  })();
+
+  if (isDefaultApi) {
+    lastRoomSyncedUserId = userId;
+    inFlightRoomSync = runSync;
+  }
+  return runSync;
 }
 

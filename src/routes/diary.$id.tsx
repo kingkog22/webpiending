@@ -11,7 +11,11 @@ import {
 import { EMOTIONS } from "@/lib/emotions";
 import { dateKey, useStore, type Diary, type LocalDiaryUpdatePatch } from "@/lib/store";
 import { isSupabaseConfigured } from "@/lib/supabase";
-import { selectSingleRepresentativeKeyword } from "@/routes/diary.new";
+import {
+  addCustomKeywordToCandidates,
+  CUSTOM_KEYWORD_MAX_LENGTH,
+  selectSingleRepresentativeKeyword,
+} from "@/routes/diary.new";
 
 export const Route = createFileRoute("/diary/$id")({
   head: () => ({
@@ -314,13 +318,15 @@ export type SaveRepresentativeKeywordResult =
 export async function saveDiaryRepresentativeKeyword(params: {
   diary: Diary;
   candidateKeyword: string;
+  updatedKeywords?: string[] | undefined;
   client: DiaryClient;
-  updateDiaryKeywordsLocal: (id: string, kws: string[]) => void;
+  updateDiaryKeywordsLocal: (id: string, kws: string[], allKeywords?: string[]) => void;
   todayKst?: string;
 }): Promise<SaveRepresentativeKeywordResult> {
   const {
     diary,
     candidateKeyword,
+    updatedKeywords,
     client,
     updateDiaryKeywordsLocal,
     todayKst = dateKey(),
@@ -330,26 +336,45 @@ export async function saveDiaryRepresentativeKeyword(params: {
     return { ok: false, message: "오늘 쓴 일기의 대표 키워드만 변경할 수 있어요." };
   }
 
-  const kwCheck = validateRepresentativeKeyword(diary.keywords, [candidateKeyword]);
+  const effectiveKeywords = Array.isArray(updatedKeywords)
+    ? updatedKeywords.map((k) => k.trim()).filter(Boolean)
+    : diary.keywords;
+
+  const kwCheck = validateRepresentativeKeyword(effectiveKeywords, [candidateKeyword]);
   if (!kwCheck.ok) {
     return { ok: false, message: kwCheck.message };
   }
 
   const currentRep = getRepresentativeKeyword(diary);
-  if (currentRep === kwCheck.keyword && diary.selectedKeywords.length === 1) {
+  const keywordsChanged =
+    Array.isArray(updatedKeywords) &&
+    (effectiveKeywords.length !== diary.keywords.length ||
+      effectiveKeywords.some((k, idx) => k !== diary.keywords[idx]));
+  if (!keywordsChanged && currentRep === kwCheck.keyword && diary.selectedKeywords.length === 1) {
     return { ok: true, keyword: kwCheck.keyword };
   }
 
   if (client.connected) {
-    const res = await client.updateDiary(diary.id, { selectedKeywords: [kwCheck.keyword] });
+    const res = await client.updateDiary(diary.id, {
+      ...(keywordsChanged ? { keywords: effectiveKeywords } : {}),
+      selectedKeywords: [kwCheck.keyword],
+    });
     if (!res.ok) {
       return { ok: false, message: res.message };
     }
-    updateDiaryKeywordsLocal(diary.id, [kwCheck.keyword]);
+    updateDiaryKeywordsLocal(
+      diary.id,
+      [kwCheck.keyword],
+      keywordsChanged ? effectiveKeywords : undefined,
+    );
     return { ok: true, keyword: kwCheck.keyword, diary: res.data };
   }
 
-  updateDiaryKeywordsLocal(diary.id, [kwCheck.keyword]);
+  updateDiaryKeywordsLocal(
+    diary.id,
+    [kwCheck.keyword],
+    keywordsChanged ? effectiveKeywords : undefined,
+  );
   return { ok: true, keyword: kwCheck.keyword };
 }
 
@@ -406,6 +431,7 @@ export function DiaryDetail() {
   const [draft, setDraft] = useState("");
   const [score, setScore] = useState(5);
   const [reanalysis, setReanalysis] = useState<EditReanalysisState | null>(null);
+  const [customKeywordInput, setCustomKeywordInput] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -678,7 +704,7 @@ export function DiaryDetail() {
     leaveBlocker.reset?.();
   };
 
-  const handleSelectKeyword = async (candidate: string) => {
+  const handleSelectKeyword = async (candidate: string, updatedKeywords?: string[]) => {
     if (busyRef.current || busy) return;
     setErr(null);
     busyRef.current = true;
@@ -687,6 +713,7 @@ export function DiaryDetail() {
       const outcome = await saveDiaryRepresentativeKeyword({
         diary,
         candidateKeyword: candidate,
+        updatedKeywords,
         client: diaryClient,
         updateDiaryKeywordsLocal: updateDiaryKeywords,
       });
@@ -701,6 +728,36 @@ export function DiaryDetail() {
       busyRef.current = false;
       setBusy(false);
     }
+  };
+
+  const handleAddReanalysisCustomKeyword = () => {
+    if (!reanalysis || busy) return;
+    const outcome = addCustomKeywordToCandidates(reanalysis.analysis.keywords, customKeywordInput);
+    if (!outcome.ok) {
+      setErr(outcome.message);
+      return;
+    }
+    setErr(null);
+    setReanalysis({
+      ...reanalysis,
+      analysis: {
+        ...reanalysis.analysis,
+        keywords: outcome.keywords,
+      },
+      selectedKeyword: outcome.selectedKeywords[0],
+    });
+    setCustomKeywordInput("");
+  };
+
+  const handleAddViewCustomKeyword = async () => {
+    if (!isToday || busyRef.current || busy) return;
+    const outcome = addCustomKeywordToCandidates(diary.keywords, customKeywordInput);
+    if (!outcome.ok) {
+      setErr(outcome.message);
+      return;
+    }
+    setCustomKeywordInput("");
+    await handleSelectKeyword(outcome.selectedKeywords[0], outcome.keywords);
   };
 
   const handleConfirmDelete = async () => {
@@ -853,6 +910,37 @@ export function DiaryDetail() {
                       );
                     })}
                   </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-display text-sm text-muted-foreground">
+                        #
+                      </span>
+                      <input
+                        type="search"
+                        value={customKeywordInput}
+                        maxLength={CUSTOM_KEYWORD_MAX_LENGTH + 1}
+                        disabled={busy}
+                        onChange={(e) => setCustomKeywordInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            handleAddReanalysisCustomKeyword();
+                          }
+                        }}
+                        placeholder="직접 키워드 입력 (최대 12자)"
+                        aria-label="새 대표 키워드 직접 입력"
+                        className="h-10 w-full rounded-full border-2 border-input bg-background pl-8 pr-4 text-sm outline-none transition focus:border-primary disabled:opacity-60"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || !customKeywordInput.replace(/^#+/, "").trim()}
+                      onClick={handleAddReanalysisCustomKeyword}
+                      className="h-10 shrink-0 rounded-full border-2 border-primary/40 bg-primary/10 px-4 font-display text-sm text-primary transition hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
+                    >
+                      + 추가
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -937,6 +1025,39 @@ export function DiaryDetail() {
                 );
               })}
             </div>
+            {isToday && (
+              <div className="mt-3 flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-display text-sm text-muted-foreground">
+                    #
+                  </span>
+                  <input
+                    type="search"
+                    value={customKeywordInput}
+                    maxLength={CUSTOM_KEYWORD_MAX_LENGTH + 1}
+                    disabled={busy}
+                    onChange={(e) => setCustomKeywordInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleAddViewCustomKeyword();
+                      }
+                    }}
+                    placeholder="직접 키워드 입력 (최대 12자)"
+                    aria-label="직접 키워드 입력"
+                    className="h-10 w-full rounded-full border-2 border-input bg-background pl-8 pr-4 text-sm outline-none transition focus:border-primary disabled:opacity-60"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || !customKeywordInput.replace(/^#+/, "").trim()}
+                  onClick={() => void handleAddViewCustomKeyword()}
+                  className="h-10 shrink-0 rounded-full border-2 border-primary/40 bg-primary/10 px-4 font-display text-sm text-primary transition hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
+                >
+                  + 추가
+                </button>
+              </div>
+            )}
           </>
         )}
 

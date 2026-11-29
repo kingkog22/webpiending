@@ -195,14 +195,14 @@ export function ChatPanel({ myId, myName }: { myId: string; myName: string }) {
     const unsubscribeLogs =
       typeof sharedRoomClient.subscribeActivityLogs === "function"
         ? sharedRoomClient.subscribeActivityLogs(roomId, (incomingLog) => {
-            if (cancelled) return;
-            setLogs((prev) => {
-              if (prev.some((l) => l.id === incomingLog.id)) return prev;
-              return mergeUniqueLogs(prev, [incomingLog]);
-            });
-            handleIncomingItem();
-          })
-        : () => {};
+          if (cancelled) return;
+          setLogs((prev) => {
+            if (prev.some((l) => l.id === incomingLog.id)) return prev;
+            return mergeUniqueLogs(prev, [incomingLog]);
+          });
+          handleIncomingItem();
+        })
+        : () => { };
 
     return () => {
       cancelled = true;
