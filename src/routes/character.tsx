@@ -3,7 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { Btn, PinGate } from "@/components/ui-kit";
 import { DEFAULT_LOOK, type CharacterLook } from "@/components/room/Character";
 import {
-  visibleFashion, EXPRESSIONS, EYE_COLORS, EYE_SHAPES, FASHION, HAIRS, HAIR_COLORS, OUTFIT_COLORS, SKINS, SLOT_NAMES,
+  visibleFashion, BANGS_STYLES, BLUSH_COLORS, DEFAULT_BLUSH, DEFAULT_HAIR_TIE, EXPRESSIONS, EYE_COLORS, EYE_SHAPES, FASHION, HAIRS, HAIR_COLORS, HAIR_TIE_COLORS, OUTFIT_COLORS, PIGTAIL_POSITIONS, SKINS, SLOT_NAMES, TIE_HAIRS,
   canWear, lockedInLook, sanitizeLook, HAIR_COLOR_NAMES, RAINBOW_CSS, FASHION_SLOTS,
 } from "@/lib/character";
 import { useMyLook, useStore } from "@/lib/store";
@@ -26,10 +26,10 @@ export const Route = createFileRoute("/character")({
 
 type Tab = "look" | "hair" | "face" | "fashion";
 const TABS: { id: Tab; name: string }[] = [
-  { id: "look", name: "🙂 외형" },
+  { id: "look", name: "🙂 얼굴" },
   { id: "hair", name: "💇 헤어" },
-  { id: "face", name: "😊 표정" },
-  { id: "fashion", name: "🎀 패션" },
+  { id: "face", name: "😊 기분·표정" },
+  { id: "fashion", name: "🎀 코디" },
 ];
 
 function CharacterPage() {
@@ -65,13 +65,13 @@ function CharacterPage() {
           </p>
         </section>
 
-        <section className="rounded-3xl bg-card p-5 shadow-soft">
-          <div className="mb-4 flex flex-wrap gap-2">
+        <section className="rounded-3xl bg-card p-6 shadow-soft sm:px-7">
+          <div className="mb-5 flex flex-wrap gap-2 px-1">
             {TABS.map((t) => (
               <button key={t.id} onClick={() => setTab(t.id)} className={`rounded-full px-4 py-2 text-sm ${tab === t.id ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-pink"}`}>{t.name}</button>
             ))}
           </div>
-          <div className="max-h-[60vh] space-y-5 overflow-y-auto pr-1">
+          <div className="max-h-[65vh] space-y-5 overflow-y-auto px-1 py-1.5">
             {tab === "look" && (
               <>
                 <Group title="피부색">
@@ -80,10 +80,83 @@ function CharacterPage() {
                 <Group title="눈 모양">
                   {EYE_SHAPES.map((o) => <Chip key={o.id} on={look.eyeShape === o.id} onClick={() => set({ eyeShape: o.id, expression: "default" })}>{o.name}</Chip>)}
                 </Group>
-                <p className="-mt-3 text-xs text-muted-foreground">눈 모양은 '기본 표정'에서 보여요. 고르면 표정이 기본 표정으로 바뀌어요.</p>
                 <Group title="눈 색상">
                   {EYE_COLORS.map((o) => <Swatch key={o.id} color={o.id} label={o.name} on={look.eyeColor === o.id} onClick={() => set({ eyeColor: o.id })} />)}
                 </Group>
+                <Group title="블러셔">
+                  <Chip on={look.blush === false || look.blush === "none"} onClick={() => set({ blush: "none" })}>없음</Chip>
+                  {BLUSH_COLORS.map((o) => {
+                    const active = look.blush === o.id || ((look.blush === undefined || look.blush === true) && o.id === DEFAULT_BLUSH);
+                    return <Swatch key={o.id} color={o.id} label={o.name} on={active} onClick={() => set({ blush: o.id })} />;
+                  })}
+                </Group>
+              </>
+            )}
+            {tab === "hair" && (
+              <>
+                <Group title="헤어스타일">
+                  {HAIRS.map((o) => <Chip key={o.id} on={look.hair === o.id} onClick={() => set({ hair: o.id })}>{o.name}</Chip>)}
+                </Group>
+                <Group title="앞머리">
+                  {BANGS_STYLES.map((o) => (
+                    <Chip
+                      key={o.id}
+                      on={(look.bangs ?? "v") === o.id}
+                      onClick={() => set({ bangs: o.id })}
+                    >
+                      {o.name}
+                    </Chip>
+                  ))}
+                </Group>
+                <Group title="헤어 색상">
+                  {HAIR_COLORS.map((c) => <Swatch key={c} color={c === "rainbow" ? RAINBOW_CSS : c} label={HAIR_COLOR_NAMES[c] ?? "헤어"} on={look.hairColor === c} onClick={() => set({ hairColor: c })} />)}
+                </Group>
+                {look.hair === "pigtails" && (
+                  <Group title="양갈래 위치">
+                    {PIGTAIL_POSITIONS.map((o) => (
+                      <Chip
+                        key={o.id}
+                        on={(look.pigtailPos ?? "high") === o.id}
+                        onClick={() => set({ pigtailPos: o.id })}
+                      >
+                        {o.name}
+                      </Chip>
+                    ))}
+                  </Group>
+                )}
+                {TIE_HAIRS.includes(look.hair) && (
+                  <Group title="머리끈 색">
+                    <button
+                      type="button"
+                      aria-label="머리끈 없음"
+                      aria-pressed={look.hairTieColor === "none"}
+                      title="머리끈 없음"
+                      onClick={() => set({ hairTieColor: "none" })}
+                      className={`flex h-10 w-10 items-center justify-center rounded-full border-2 bg-muted text-sm font-bold text-muted-foreground transition ${look.hairTieColor === "none" ? "scale-110 border-primary bg-primary/10 text-primary" : "border-border hover:bg-pink"}`}
+                    >
+                      ✕
+                    </button>
+                    {HAIR_TIE_COLORS.map((o) => (
+                      <Swatch
+                        key={o.id}
+                        color={o.id}
+                        label={o.name}
+                        on={(look.hairTieColor ?? DEFAULT_HAIR_TIE) === o.id}
+                        onClick={() => set({ hairTieColor: o.id })}
+                      />
+                    ))}
+                  </Group>
+                )}
+              </>
+            )}
+            {tab === "face" && (
+              <Group title="기분·표정">
+                {EXPRESSIONS.map((o) => <Chip key={o.id} on={look.expression === o.id} onClick={() => set({ expression: o.id })}>{o.name}</Chip>)}
+              </Group>
+            )}
+            {tab === "fashion" && (
+              <>
+                <Btn onClick={() => nav({ to: "/gacha" })} className="w-full">🎁 패션 뽑기</Btn>
                 <Group title="상의 색상">
                   {OUTFIT_COLORS.map((c) => <Swatch key={c} color={c} label="상의" on={look.top === c} onClick={() => set({ top: c })} />)}
                 </Group>
@@ -93,26 +166,6 @@ function CharacterPage() {
                 <Group title="신발 색상">
                   {OUTFIT_COLORS.map((c) => <Swatch key={c} color={c} label="신발" on={look.shoes === c} onClick={() => set({ shoes: c })} />)}
                 </Group>
-              </>
-            )}
-            {tab === "hair" && (
-              <>
-                <Group title="헤어스타일">
-                  {HAIRS.map((o) => <Chip key={o.id} on={look.hair === o.id} onClick={() => set({ hair: o.id })}>{o.name}</Chip>)}
-                </Group>
-                <Group title="헤어 색상">
-                  {HAIR_COLORS.map((c) => <Swatch key={c} color={c === "rainbow" ? RAINBOW_CSS : c} label={HAIR_COLOR_NAMES[c] ?? "헤어"} on={look.hairColor === c} onClick={() => set({ hairColor: c })} />)}
-                </Group>
-              </>
-            )}
-            {tab === "face" && (
-              <Group title="표정">
-                {EXPRESSIONS.map((o) => <Chip key={o.id} on={look.expression === o.id} onClick={() => set({ expression: o.id })}>{o.name}</Chip>)}
-              </Group>
-            )}
-            {tab === "fashion" && (
-              <>
-                <Btn onClick={() => nav({ to: "/gacha" })} className="w-full">🎁 패션 뽑기</Btn>
                 {FASHION_SLOTS.map((slot) => (
                   <Group key={slot} title={SLOT_NAMES[slot]}>
                     <Chip on={look[slot] === "none"} onClick={() => set({ [slot]: "none" })}>없음</Chip>
