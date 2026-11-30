@@ -1,6 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ChatMessage } from "@/components/chat/ChatPanel";
 import type { ThemeId } from "@/lib/catalog";
+import {
+  BASE_DEFAULT_LOOK,
+  parseCharacterLook,
+  sanitizeLook,
+  type CharacterLook,
+} from "@/lib/character";
 import type {
   AcquireSharedRoomEditLockRpcResponse,
   ClaimSharedRoomAttendanceRpcResponse,
@@ -41,6 +47,7 @@ import {
   type SharedComment,
   type SharedDiary,
   type SharedRoom,
+  type SharedRoomSubPage,
   type SharedRoomsRemotePayload,
 } from "@/lib/store";
 import { supabase } from "@/lib/supabase";
@@ -85,10 +92,13 @@ export interface SharedRoomLiveMotion {
   seatUid?: string | null | undefined;
   furnitureId?: string | null | undefined;
   seatIndex?: number | null | undefined;
+  look?: CharacterLook | undefined;
+  subPage?: SharedRoomSubPage | undefined;
 }
 
 export interface SharedRoomLiveSessionHandle {
   broadcastMotion: (motion: Omit<SharedRoomLiveMotion, "userId" | "name" | "color">) => void;
+  updateMyLook?: (look: CharacterLook) => void;
   unsubscribe: () => void;
 }
 
@@ -152,12 +162,21 @@ export interface SharedRoomClient {
   ): () => void;
   joinLiveSession(
     roomId: string,
-    initialMe: { name: string; color: string; x: number; z: number },
+    initialMe: {
+      name: string;
+      color: string;
+      x: number;
+      z: number;
+      look?: CharacterLook | undefined;
+      subPage?: SharedRoomSubPage | undefined;
+    },
     callbacks: {
       onOnlineUsersChange: (onlineIds: string[]) => void;
       onMemberMotion: (motion: SharedRoomLiveMotion) => void;
     },
   ): SharedRoomLiveSessionHandle;
+  setLiveSubPage?: (roomId: string, subPage: SharedRoomSubPage) => void;
+  leaveLiveSession?: (roomId?: string) => void;
 }
 
 export const SHARED_ROOM_NOT_CONNECTED_MESSAGE =
@@ -205,8 +224,11 @@ export const pendingSharedRoomClient: SharedRoomClient = {
   subscribeRoomRealtime: () => () => {},
   joinLiveSession: () => ({
     broadcastMotion: () => {},
+    updateMyLook: () => {},
     unsubscribe: () => {},
   }),
+  setLiveSubPage: () => {},
+  leaveLiveSession: () => {},
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -233,12 +255,14 @@ export function buildSharedRoomsPayload(
   members: SharedRoomMemberRow[],
   diaries: SharedRoomDiaryRow[],
   comments: SharedRoomCommentRow[],
+  memberLooks?: Map<string, CharacterLook>,
 ): SharedRoomsRemotePayload {
   const sharedRooms: SharedRoom[] = [];
   const sharedRoomStates: Record<string, SharedRoomState> = {};
   const sharedPerms: Record<string, Record<string, MemberPerms>> = {};
   const sharedBadges: Record<string, Partial<Record<BadgeId, BadgeRecord>>> = {};
   const sharedMemberDays: Record<string, MemberDays> = {};
+  const cachedLooks = useStore.getState().characterLooks ?? {};
 
   const membersByRoom = new Map<string, SharedRoomMemberRow[]>();
   for (const m of members) {
@@ -252,24 +276,28 @@ export function buildSharedRoomsPayload(
     const mappedMembers: Member[] = roomMembersRows.map((m) => {
       const id = toStoreUserId(m.user_id, currentUserId);
       const name = id === ME.id ? (myDisplayName || m.display_name || "나") : (m.display_name || "친구");
+      const resolvedLook = memberLooks?.get(id) ?? cachedLooks[id];
       return {
         id,
         name,
         color: m.color || "#ffb7c5",
-        x: typeof m.x === "number" ? m.x : 0,
-        z: typeof m.z === "number" ? m.z : 1,
+        x: typeof m.x === "number" && Number.isFinite(m.x) ? m.x : 0,
+        z: typeof m.z === "number" && Number.isFinite(m.z) ? m.z : 1,
+        ...(resolvedLook ? { look: resolvedLook } : {}),
         isDemo: false,
       };
     });
 
     // Ensure current user is present in the member list if they are host
     if (r.host_id === currentUserId && !mappedMembers.some((m) => m.id === ME.id)) {
+      const myResolvedLook = memberLooks?.get(ME.id) ?? cachedLooks[ME.id];
       mappedMembers.unshift({
         id: ME.id,
         name: myDisplayName || "나",
         color: ME.color,
         x: 0,
         z: 0.8,
+        ...(myResolvedLook ? { look: myResolvedLook } : {}),
         isDemo: false,
       });
     }
@@ -590,6 +618,636 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
     return next;
   };
 
+  interface LiveSessionListener {
+    onOnlineUsersChange: (onlineIds: string[]) => void;
+    onMemberMotion: (motion: SharedRoomLiveMotion) => void;
+  }
+
+  interface ManagedRoomLiveSession {
+    roomId: string;
+    channel: ReturnType<typeof client.channel>;
+    active: boolean;
+    subscribed: boolean;
+    resolvedUserId: string;
+    myState: SharedRoomLiveMotion;
+    onlineSet: Set<string>;
+    motionsByUser: Map<string, { motion: SharedRoomLiveMotion; at: number }>;
+    leaveGraceTimers: Map<string, ReturnType<typeof setTimeout>>;
+    listeners: Set<LiveSessionListener>;
+    trackTimer: ReturnType<typeof setTimeout> | null;
+    lastTrackAt: number;
+    scheduleTrack: () => void;
+    broadcastCurrentState: (alsoTrack: boolean) => void;
+    teardown: () => void;
+  }
+
+  const PRESENCE_LEAVE_GRACE_MS = 2600;
+  const TRACK_THROTTLE_MS = 320;
+  let activeLiveSession: ManagedRoomLiveSession | null = null;
+
+  const getMyCurrentLook = (override?: CharacterLook): CharacterLook => {
+    const raw = override ?? useStore.getState().characterLooks?.[ME.id] ?? BASE_DEFAULT_LOOK;
+    return sanitizeLook({ ...BASE_DEFAULT_LOOK, ...raw });
+  };
+
+  const cacheRemoteMemberLook = (storeUid: string, look: CharacterLook | undefined) => {
+    if (!look || !storeUid || storeUid === ME.id) return;
+    const s = useStore.getState();
+    const prev = s.characterLooks?.[storeUid];
+    if (!prev || JSON.stringify(prev) !== JSON.stringify(look)) {
+      useStore.setState({
+        characterLooks: {
+          ...s.characterLooks,
+          [storeUid]: look,
+        },
+      });
+    }
+  };
+
+  const normalizeSubPage = (raw: unknown): SharedRoomSubPage => {
+    if (raw === "diary" || raw === "shop" || raw === "memories" || raw === "room") {
+      return raw;
+    }
+    return "room";
+  };
+
+  const parseIncomingLiveMotion = (
+    p: Record<string, unknown>,
+    storeUid: string,
+    fallbackPrev?: SharedRoomLiveMotion,
+  ): SharedRoomLiveMotion | null => {
+    const rawX = typeof p["x"] === "number" && Number.isFinite(p["x"]) ? p["x"] : fallbackPrev?.x;
+    const rawZ = typeof p["z"] === "number" && Number.isFinite(p["z"]) ? p["z"] : fallbackPrev?.z;
+    if (typeof rawX !== "number" || typeof rawZ !== "number") return null;
+
+    const rawRot =
+      typeof p["rotationY"] === "number" && Number.isFinite(p["rotationY"])
+        ? p["rotationY"]
+        : typeof p["rot"] === "number" && Number.isFinite(p["rot"])
+          ? p["rot"]
+          : (fallbackPrev?.rotationY ?? fallbackPrev?.rot ?? 0);
+
+    const rawPoseStr = typeof p["pose"] === "string" ? p["pose"] : "";
+    const normalizedPose: "idle" | "walk" | "sit" | "lie" =
+      rawPoseStr === "stand" || rawPoseStr === "idle"
+        ? "idle"
+        : rawPoseStr === "walk" || rawPoseStr === "sit" || rawPoseStr === "lie"
+          ? rawPoseStr
+          : (fallbackPrev?.pose ?? "idle");
+
+    const rawActStr = typeof p["activity"] === "string" ? p["activity"] : "";
+    const normalizedActivity: "idle" | "walk" | "sit" | "ride" | "jump" =
+      rawActStr === "idle" ||
+      rawActStr === "walk" ||
+      rawActStr === "sit" ||
+      rawActStr === "ride" ||
+      rawActStr === "jump"
+        ? rawActStr
+        : normalizedPose === "walk"
+          ? "walk"
+          : normalizedPose === "sit" || normalizedPose === "lie"
+            ? "sit"
+            : "idle";
+
+    const isStandingOrWalking =
+      normalizedActivity === "idle" ||
+      normalizedActivity === "walk" ||
+      normalizedPose === "idle" ||
+      normalizedPose === "walk";
+
+    const safePose: "idle" | "walk" | "sit" | "lie" = isStandingOrWalking
+      ? normalizedActivity === "walk"
+        ? "walk"
+        : "idle"
+      : normalizedPose;
+
+    const safeY = isStandingOrWalking
+      ? 0
+      : typeof p["y"] === "number" && Number.isFinite(p["y"]) && p["y"] >= 0
+        ? p["y"]
+        : (fallbackPrev?.y ?? 0);
+
+    const safeSeatUid = isStandingOrWalking
+      ? null
+      : typeof p["seatUid"] === "string" && p["seatUid"]
+        ? p["seatUid"]
+        : null;
+    const safeFurnitureId = isStandingOrWalking
+      ? null
+      : typeof p["furnitureId"] === "string" && p["furnitureId"]
+        ? p["furnitureId"]
+        : null;
+    const safeSeatIndex = isStandingOrWalking
+      ? null
+      : typeof p["seatIndex"] === "number" && Number.isFinite(p["seatIndex"])
+        ? p["seatIndex"]
+        : null;
+
+    const colorStr =
+      typeof p["color"] === "string" && p["color"]
+        ? p["color"]
+        : (fallbackPrev?.color ?? "#c6d8fb");
+    const parsedLook =
+      parseCharacterLook(p["look"], colorStr) ??
+      fallbackPrev?.look ??
+      useStore.getState().characterLooks?.[storeUid];
+
+    if (parsedLook) {
+      cacheRemoteMemberLook(storeUid, parsedLook);
+    }
+
+    const subPage = p["subPage"] !== undefined ? normalizeSubPage(p["subPage"]) : (fallbackPrev?.subPage ?? "room");
+
+    return {
+      userId: storeUid,
+      name: typeof p["name"] === "string" && p["name"] ? p["name"] : (fallbackPrev?.name ?? "친구"),
+      color: colorStr,
+      x: rawX,
+      y: safeY,
+      z: rawZ,
+      rot: rawRot,
+      rotationY: rawRot,
+      pose: safePose,
+      activity: normalizedActivity,
+      seatUid: safeSeatUid,
+      furnitureId: safeFurnitureId,
+      seatIndex: safeSeatIndex,
+      ...(parsedLook ? { look: parsedLook } : {}),
+      subPage,
+    };
+  };
+
+  const closeRoomLiveSession = (targetRoomId?: string) => {
+    if (!activeLiveSession) return;
+    if (targetRoomId && activeLiveSession.roomId !== targetRoomId) return;
+    const session = activeLiveSession;
+    activeLiveSession = null;
+    session.teardown();
+  };
+
+  const updateRoomLiveSubPage = (roomId: string, subPage: SharedRoomSubPage) => {
+    if (!activeLiveSession || activeLiveSession.roomId !== roomId || !activeLiveSession.active) {
+      return;
+    }
+    const prev = activeLiveSession.myState;
+    const nextIsWalking = prev.activity === "walk" && subPage !== "room";
+    activeLiveSession.myState = {
+      ...prev,
+      ...(nextIsWalking ? { activity: "idle", pose: "idle", y: 0 } : {}),
+      look: getMyCurrentLook(prev.look),
+      subPage,
+    };
+    activeLiveSession.broadcastCurrentState(true);
+  };
+
+  const ensureRoomLiveSession = (
+    roomId: string,
+    initialMe: {
+      name: string;
+      color: string;
+      x: number;
+      z: number;
+      look?: CharacterLook | undefined;
+      subPage?: SharedRoomSubPage | undefined;
+    },
+    callbacks: LiveSessionListener,
+  ): SharedRoomLiveSessionHandle => {
+    if (activeLiveSession && activeLiveSession.roomId !== roomId) {
+      closeRoomLiveSession();
+    }
+
+    if (activeLiveSession && activeLiveSession.roomId === roomId && activeLiveSession.active) {
+      const existing = activeLiveSession;
+      existing.listeners.add(callbacks);
+      existing.myState = {
+        ...existing.myState,
+        name: initialMe.name || existing.myState.name,
+        color: initialMe.color || existing.myState.color,
+        look: getMyCurrentLook(initialMe.look ?? existing.myState.look),
+        subPage: initialMe.subPage ?? "room",
+      };
+      // Replay current online users and motions immediately to the newly mounted view
+      callbacks.onOnlineUsersChange([...existing.onlineSet]);
+      for (const entry of existing.motionsByUser.values()) {
+        callbacks.onMemberMotion(entry.motion);
+      }
+      existing.broadcastCurrentState(true);
+
+      return {
+        broadcastMotion(motion) {
+          if (!existing.active) return;
+          const safeX = typeof motion.x === "number" && Number.isFinite(motion.x) ? motion.x : existing.myState.x;
+          const safeZ = typeof motion.z === "number" && Number.isFinite(motion.z) ? motion.z : existing.myState.z;
+          const rawPoseStr = (motion.pose as string) ?? "idle";
+          const safePose: "idle" | "walk" | "sit" | "lie" =
+            rawPoseStr === "stand" || rawPoseStr === "idle"
+              ? "idle"
+              : rawPoseStr === "walk" || rawPoseStr === "sit" || rawPoseStr === "lie"
+                ? rawPoseStr
+                : "idle";
+          const safeAct: "idle" | "walk" | "sit" | "ride" | "jump" =
+            motion.activity ??
+            (safePose === "walk" ? "walk" : safePose === "sit" || safePose === "lie" ? "sit" : "idle");
+          const isStandingOrWalking =
+            safeAct === "idle" || safeAct === "walk" || safePose === "idle" || safePose === "walk";
+          const safeY =
+            !isStandingOrWalking && typeof motion.y === "number" && Number.isFinite(motion.y) && motion.y >= 0
+              ? motion.y
+              : 0;
+          const safeRot =
+            typeof motion.rotationY === "number" && Number.isFinite(motion.rotationY)
+              ? motion.rotationY
+              : typeof motion.rot === "number" && Number.isFinite(motion.rot)
+                ? motion.rot
+                : (existing.myState.rotationY ?? 0);
+
+          existing.myState = {
+            ...existing.myState,
+            x: safeX,
+            y: safeY,
+            z: safeZ,
+            rot: safeRot,
+            rotationY: safeRot,
+            pose: isStandingOrWalking ? (safeAct === "walk" ? "walk" : "idle") : safePose,
+            activity: safeAct,
+            seatUid: isStandingOrWalking ? null : (motion.seatUid ?? null),
+            furnitureId: isStandingOrWalking ? null : (motion.furnitureId ?? null),
+            seatIndex: isStandingOrWalking ? null : (motion.seatIndex ?? null),
+            look: getMyCurrentLook(motion.look ?? existing.myState.look),
+            ...(motion.subPage ? { subPage: motion.subPage } : {}),
+          };
+          existing.broadcastCurrentState(safeAct !== "walk");
+        },
+        updateMyLook(look) {
+          if (!existing.active) return;
+          existing.myState = {
+            ...existing.myState,
+            look: getMyCurrentLook(look),
+          };
+          existing.broadcastCurrentState(true);
+        },
+        unsubscribe() {
+          existing.listeners.delete(callbacks);
+          const stillInSameSharedRoom =
+            typeof window !== "undefined" &&
+            typeof window.location?.pathname === "string" &&
+            window.location.pathname.startsWith(`/shared-room/${roomId}`);
+          if (!stillInSameSharedRoom && existing.listeners.size === 0) {
+            closeRoomLiveSession(roomId);
+          }
+        },
+      };
+    }
+
+    const resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+    const safeStartX = typeof initialMe.x === "number" && Number.isFinite(initialMe.x) ? initialMe.x : 0;
+    const safeStartZ = typeof initialMe.z === "number" && Number.isFinite(initialMe.z) ? initialMe.z : 0.8;
+
+    const channel = client.channel(`shared_room_live:${roomId}`, {
+      config: {
+        broadcast: { self: false },
+      },
+    });
+
+    const session: ManagedRoomLiveSession = {
+      roomId,
+      channel,
+      active: true,
+      subscribed: false,
+      resolvedUserId,
+      myState: {
+        userId: resolvedUserId || ME.id,
+        name: initialMe.name || ME.name,
+        color: initialMe.color || ME.color,
+        x: safeStartX,
+        y: 0,
+        z: safeStartZ,
+        rot: 0,
+        rotationY: 0,
+        pose: "idle",
+        activity: "idle",
+        seatUid: null,
+        furnitureId: null,
+        seatIndex: null,
+        look: getMyCurrentLook(initialMe.look),
+        subPage: initialMe.subPage ?? "room",
+      },
+      onlineSet: new Set<string>([ME.id]),
+      motionsByUser: new Map(),
+      leaveGraceTimers: new Map(),
+      listeners: new Set([callbacks]),
+      trackTimer: null,
+      lastTrackAt: 0,
+      scheduleTrack() {
+        if (!session.active || !session.subscribed || typeof session.channel.track !== "function") return;
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        if (!currentUid) return;
+        const runTrack = () => {
+          session.trackTimer = null;
+          if (!session.active || !session.subscribed || typeof session.channel.track !== "function") return;
+          const uidNow = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+          if (!uidNow) return;
+          session.lastTrackAt = Date.now();
+          void session.channel.track({
+            ...session.myState,
+            userId: uidNow,
+            look: getMyCurrentLook(session.myState.look),
+          });
+        };
+        const elapsed = Date.now() - session.lastTrackAt;
+        if (elapsed >= TRACK_THROTTLE_MS && !session.trackTimer) {
+          runTrack();
+        } else if (!session.trackTimer) {
+          session.trackTimer = setTimeout(runTrack, Math.max(50, TRACK_THROTTLE_MS - elapsed));
+        }
+      },
+      broadcastCurrentState(alsoTrack) {
+        if (!session.active) return;
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        if (!currentUid) return;
+        const payload = {
+          ...session.myState,
+          userId: currentUid,
+          look: getMyCurrentLook(session.myState.look),
+        };
+        if (session.subscribed && typeof session.channel.send === "function") {
+          void session.channel.send({
+            type: "broadcast",
+            event: "motion",
+            payload,
+          });
+        }
+        if (alsoTrack) {
+          session.scheduleTrack();
+        }
+      },
+      teardown() {
+        session.active = false;
+        session.subscribed = false;
+        if (session.trackTimer) {
+          clearTimeout(session.trackTimer);
+          session.trackTimer = null;
+        }
+        for (const t of session.leaveGraceTimers.values()) {
+          clearTimeout(t);
+        }
+        session.leaveGraceTimers.clear();
+        session.listeners.clear();
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        if (currentUid && typeof session.channel.send === "function") {
+          try {
+            void session.channel.send({
+              type: "broadcast",
+              event: "leave_room",
+              payload: { userId: currentUid },
+            });
+          } catch {
+            // ignore send error on teardown
+          }
+        }
+        if (typeof session.channel.untrack === "function") {
+          void session.channel.untrack();
+        }
+        void client.removeChannel(session.channel);
+      },
+    };
+
+    const notifyOnlineUsers = () => {
+      if (!session.active) return;
+      const list = [...session.onlineSet];
+      for (const l of session.listeners) {
+        l.onOnlineUsersChange(list);
+      }
+    };
+
+    const notifyMotion = (motion: SharedRoomLiveMotion) => {
+      if (!session.active) return;
+      for (const l of session.listeners) {
+        l.onMemberMotion(motion);
+      }
+    };
+
+    const cancelLeaveGrace = (storeUid: string) => {
+      const timer = session.leaveGraceTimers.get(storeUid);
+      if (timer) {
+        clearTimeout(timer);
+        session.leaveGraceTimers.delete(storeUid);
+      }
+    };
+
+    const emitPresenceSync = () => {
+      if (!session.active || typeof session.channel.presenceState !== "function") return;
+      const state = session.channel.presenceState();
+      const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+      const presentNow = new Set<string>([ME.id]);
+      const now = Date.now();
+
+      for (const [key, presences] of Object.entries(state)) {
+        const list = Array.isArray(presences) ? presences : [];
+        for (const raw of list) {
+          const p = (raw ?? {}) as Record<string, unknown>;
+          const rawUid = typeof p["userId"] === "string" ? p["userId"] : key;
+          if (!rawUid) continue;
+          const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
+          presentNow.add(storeUid);
+          cancelLeaveGrace(storeUid);
+          session.onlineSet.add(storeUid);
+
+          if (storeUid !== ME.id) {
+            const existingEntry = session.motionsByUser.get(storeUid);
+            const parsed = parseIncomingLiveMotion(p, storeUid, existingEntry?.motion);
+            if (parsed) {
+              // If a live broadcast arrived within the last 500ms, keep its fresh coordinates while merging look & subPage
+              const mergedMotion: SharedRoomLiveMotion =
+                existingEntry && now - existingEntry.at < 500
+                  ? {
+                      ...existingEntry.motion,
+                      name: parsed.name,
+                      color: parsed.color,
+                      ...(parsed.look ? { look: parsed.look } : {}),
+                      ...(parsed.subPage ? { subPage: parsed.subPage } : {}),
+                    }
+                  : parsed;
+              session.motionsByUser.set(storeUid, {
+                motion: mergedMotion,
+                at: existingEntry ? existingEntry.at : now,
+              });
+              notifyMotion(mergedMotion);
+            }
+          }
+        }
+      }
+
+      // Apply a 2.6s grace timer before removing a user missing from presenceState()
+      // so transient channel.track() re-track leave/join diffs never cause a character to disappear
+      for (const existingUid of [...session.onlineSet]) {
+        if (existingUid === ME.id) continue;
+        if (!presentNow.has(existingUid) && !session.leaveGraceTimers.has(existingUid)) {
+          const timer = setTimeout(() => {
+            session.leaveGraceTimers.delete(existingUid);
+            if (!session.active) return;
+            // Re-check presenceState before actually removing
+            let stillPresent = false;
+            if (typeof session.channel.presenceState === "function") {
+              const latestState = session.channel.presenceState();
+              const uidNow = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+              for (const [k, presList] of Object.entries(latestState)) {
+                const arr = Array.isArray(presList) ? presList : [];
+                for (const item of arr) {
+                  const rec = (item ?? {}) as Record<string, unknown>;
+                  const rUid = typeof rec["userId"] === "string" ? rec["userId"] : k;
+                  const sUid = uidNow ? toStoreUserId(rUid, uidNow) : rUid;
+                  if (sUid === existingUid) {
+                    stillPresent = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!stillPresent) {
+              session.onlineSet.delete(existingUid);
+              session.motionsByUser.delete(existingUid);
+              notifyOnlineUsers();
+            }
+          }, PRESENCE_LEAVE_GRACE_MS);
+          session.leaveGraceTimers.set(existingUid, timer);
+        }
+      }
+
+      notifyOnlineUsers();
+    };
+
+    channel
+      .on("presence", { event: "sync" }, () => {
+        emitPresenceSync();
+      })
+      .on("presence", { event: "join" }, () => {
+        emitPresenceSync();
+      })
+      .on("presence", { event: "leave" }, () => {
+        emitPresenceSync();
+      })
+      .on("broadcast", { event: "motion" }, ({ payload }) => {
+        if (!session.active || !isPlainObject(payload)) return;
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        const rawUid = typeof payload["userId"] === "string" ? payload["userId"] : "";
+        if (!rawUid) return;
+        const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
+        if (storeUid === ME.id) return;
+
+        cancelLeaveGrace(storeUid);
+        const wasOnline = session.onlineSet.has(storeUid);
+        session.onlineSet.add(storeUid);
+        if (!wasOnline) {
+          notifyOnlineUsers();
+        }
+
+        const prevMotion = session.motionsByUser.get(storeUid)?.motion;
+        const parsed = parseIncomingLiveMotion(payload, storeUid, prevMotion);
+        if (!parsed) return;
+        session.motionsByUser.set(storeUid, { motion: parsed, at: Date.now() });
+        notifyMotion(parsed);
+      })
+      .on("broadcast", { event: "leave_room" }, ({ payload }) => {
+        if (!session.active || !isPlainObject(payload)) return;
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        const rawUid = typeof payload["userId"] === "string" ? payload["userId"] : "";
+        if (!rawUid) return;
+        const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
+        if (storeUid === ME.id) return;
+        cancelLeaveGrace(storeUid);
+        if (session.onlineSet.delete(storeUid)) {
+          session.motionsByUser.delete(storeUid);
+          notifyOnlineUsers();
+        }
+      })
+      .subscribe(async (status) => {
+        if (!session.active || status !== "SUBSCRIBED") return;
+        session.subscribed = true;
+        if (!session.resolvedUserId) {
+          const { data } = await client.auth.getSession();
+          session.resolvedUserId = data?.session?.user?.id ?? "";
+        }
+        const currentUid = useStore.getState().sharedRoomOwnerId || session.resolvedUserId;
+        if (session.active && currentUid && typeof channel.track === "function") {
+          session.myState = {
+            ...session.myState,
+            userId: currentUid,
+            look: getMyCurrentLook(session.myState.look),
+          };
+          session.lastTrackAt = Date.now();
+          void channel.track(session.myState);
+        }
+      });
+
+    activeLiveSession = session;
+
+    return {
+      broadcastMotion(motion) {
+        if (!session.active) return;
+        const safeX = typeof motion.x === "number" && Number.isFinite(motion.x) ? motion.x : session.myState.x;
+        const safeZ = typeof motion.z === "number" && Number.isFinite(motion.z) ? motion.z : session.myState.z;
+        const rawPoseStr = (motion.pose as string) ?? "idle";
+        const safePose: "idle" | "walk" | "sit" | "lie" =
+          rawPoseStr === "stand" || rawPoseStr === "idle"
+            ? "idle"
+            : rawPoseStr === "walk" || rawPoseStr === "sit" || rawPoseStr === "lie"
+              ? rawPoseStr
+              : "idle";
+        const safeAct: "idle" | "walk" | "sit" | "ride" | "jump" =
+          motion.activity ??
+          (safePose === "walk" ? "walk" : safePose === "sit" || safePose === "lie" ? "sit" : "idle");
+        const isStandingOrWalking =
+          safeAct === "idle" || safeAct === "walk" || safePose === "idle" || safePose === "walk";
+        const safeY =
+          !isStandingOrWalking && typeof motion.y === "number" && Number.isFinite(motion.y) && motion.y >= 0
+            ? motion.y
+            : 0;
+        const safeRot =
+          typeof motion.rotationY === "number" && Number.isFinite(motion.rotationY)
+            ? motion.rotationY
+            : typeof motion.rot === "number" && Number.isFinite(motion.rot)
+              ? motion.rot
+              : (session.myState.rotationY ?? 0);
+
+        session.myState = {
+          ...session.myState,
+          x: safeX,
+          y: safeY,
+          z: safeZ,
+          rot: safeRot,
+          rotationY: safeRot,
+          pose: isStandingOrWalking ? (safeAct === "walk" ? "walk" : "idle") : safePose,
+          activity: safeAct,
+          seatUid: isStandingOrWalking ? null : (motion.seatUid ?? null),
+          furnitureId: isStandingOrWalking ? null : (motion.furnitureId ?? null),
+          seatIndex: isStandingOrWalking ? null : (motion.seatIndex ?? null),
+          look: getMyCurrentLook(motion.look ?? session.myState.look),
+          ...(motion.subPage ? { subPage: motion.subPage } : {}),
+        };
+        session.broadcastCurrentState(safeAct !== "walk");
+      },
+      updateMyLook(look) {
+        if (!session.active) return;
+        session.myState = {
+          ...session.myState,
+          look: getMyCurrentLook(look),
+        };
+        session.broadcastCurrentState(true);
+      },
+      unsubscribe() {
+        session.listeners.delete(callbacks);
+        const stillInSameSharedRoom =
+          typeof window !== "undefined" &&
+          typeof window.location?.pathname === "string" &&
+          window.location.pathname.startsWith(`/shared-room/${roomId}`);
+        if (!stillInSameSharedRoom && session.listeners.size === 0) {
+          closeRoomLiveSession(roomId);
+        }
+      },
+    };
+  };
+
   return {
     connected: true,
 
@@ -685,6 +1343,31 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
         }
       }
 
+      // Best-effort lookup of members' character_look from user_rooms (when permitted by RLS)
+      const memberLooks = new Map<string, CharacterLook>();
+      const uniqueMemberUserIds = Array.from(new Set(memberRows.map((m) => m.user_id).filter(Boolean)));
+      if (uniqueMemberUserIds.length > 0) {
+        try {
+          const { data: lookRows } = await client
+            .from("user_rooms")
+            .select("user_id, character_look")
+            .in("user_id", uniqueMemberUserIds);
+          if (Array.isArray(lookRows)) {
+            for (const row of lookRows) {
+              const r = (row ?? {}) as { user_id?: unknown; character_look?: unknown };
+              if (typeof r.user_id === "string") {
+                const parsedLook = parseCharacterLook(r.character_look);
+                if (parsedLook) {
+                  memberLooks.set(toStoreUserId(r.user_id, userId), parsedLook);
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: online members also broadcast their full CharacterLook via Presence & Broadcast
+        }
+      }
+
       return {
         ok: true,
         data: (() => {
@@ -695,6 +1378,7 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
             memberRows,
             diariesRes.data ?? [],
             commentsRes.data ?? [],
+            memberLooks,
           );
           const now = Date.now();
           for (const [rid, authEntry] of authoritativeClovers.entries()) {
@@ -845,6 +1529,7 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
     },
 
     async leaveRoom(roomId, wasHost, remainingMembers) {
+      closeRoomLiveSession(roomId);
       const auth = await requireAuthenticatedUserId(client);
       if (!auth.ok) return auth;
 
@@ -1699,150 +2384,15 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
     },
 
     joinLiveSession(roomId, initialMe, callbacks) {
-      let active = true;
-      let resolvedUserId = useStore.getState().sharedRoomOwnerId ?? "";
+      return ensureRoomLiveSession(roomId, initialMe, callbacks);
+    },
 
-      const emitPresenceSync = (channelRef: ReturnType<typeof client.channel>) => {
-        if (!active || typeof channelRef.presenceState !== "function") return;
-        const state = channelRef.presenceState();
-        const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
-        const onlineSet = new Set<string>([ME.id]);
+    setLiveSubPage(roomId, subPage) {
+      updateRoomLiveSubPage(roomId, subPage);
+    },
 
-        for (const [key, presences] of Object.entries(state)) {
-          const list = Array.isArray(presences) ? presences : [];
-          for (const raw of list) {
-            const p = (raw ?? {}) as Record<string, unknown>;
-            const rawUid = typeof p["userId"] === "string" ? p["userId"] : key;
-            if (!rawUid) continue;
-            const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
-            onlineSet.add(storeUid);
-            if (storeUid !== ME.id && typeof p["x"] === "number" && typeof p["z"] === "number") {
-              const rotVal = typeof p["rotationY"] === "number" ? p["rotationY"] : typeof p["rot"] === "number" ? p["rot"] : 0;
-              callbacks.onMemberMotion({
-                userId: storeUid,
-                name: typeof p["name"] === "string" ? p["name"] : "친구",
-                color: typeof p["color"] === "string" ? p["color"] : "#c6d8fb",
-                x: p["x"],
-                ...(typeof p["y"] === "number" ? { y: p["y"] } : {}),
-                z: p["z"],
-                rot: rotVal,
-                rotationY: rotVal,
-                pose: (p["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
-                ...(typeof p["activity"] === "string" ? { activity: p["activity"] as SharedRoomLiveMotion["activity"] } : {}),
-                seatUid: typeof p["seatUid"] === "string" ? p["seatUid"] : null,
-                furnitureId: typeof p["furnitureId"] === "string" ? p["furnitureId"] : null,
-                ...(typeof p["seatIndex"] === "number" ? { seatIndex: p["seatIndex"] } : { seatIndex: null }),
-              });
-            }
-          }
-        }
-        callbacks.onOnlineUsersChange([...onlineSet]);
-      };
-
-      const channel = client.channel(`shared_room_live:${roomId}`, {
-        config: {
-          broadcast: { self: false },
-        },
-      });
-
-      channel
-        .on("presence", { event: "sync" }, () => {
-          emitPresenceSync(channel);
-        })
-        .on("presence", { event: "join" }, () => {
-          emitPresenceSync(channel);
-        })
-        .on("presence", { event: "leave" }, () => {
-          emitPresenceSync(channel);
-        })
-        .on("broadcast", { event: "motion" }, ({ payload }) => {
-          if (!active || !isPlainObject(payload)) return;
-          const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
-          const rawUid = typeof payload["userId"] === "string" ? payload["userId"] : "";
-          if (!rawUid) return;
-          const storeUid = currentUid ? toStoreUserId(rawUid, currentUid) : rawUid;
-          if (storeUid === ME.id) return;
-          if (typeof payload["x"] !== "number" || typeof payload["z"] !== "number") return;
-          const rotVal =
-            typeof payload["rotationY"] === "number"
-              ? payload["rotationY"]
-              : typeof payload["rot"] === "number"
-                ? payload["rot"]
-                : 0;
-          callbacks.onMemberMotion({
-            userId: storeUid,
-            name: typeof payload["name"] === "string" ? payload["name"] : "친구",
-            color: typeof payload["color"] === "string" ? payload["color"] : "#c6d8fb",
-            x: payload["x"],
-            ...(typeof payload["y"] === "number" ? { y: payload["y"] } : {}),
-            z: payload["z"],
-            rot: rotVal,
-            rotationY: rotVal,
-            pose: (payload["pose"] as SharedRoomLiveMotion["pose"]) ?? "idle",
-            ...(typeof payload["activity"] === "string"
-              ? { activity: payload["activity"] as SharedRoomLiveMotion["activity"] }
-              : {}),
-            seatUid: typeof payload["seatUid"] === "string" ? payload["seatUid"] : null,
-            furnitureId: typeof payload["furnitureId"] === "string" ? payload["furnitureId"] : null,
-            ...(typeof payload["seatIndex"] === "number" ? { seatIndex: payload["seatIndex"] } : { seatIndex: null }),
-          });
-        })
-        .subscribe(async (status) => {
-          if (!active || status !== "SUBSCRIBED") return;
-          if (!resolvedUserId) {
-            const { data } = await client.auth.getSession();
-            resolvedUserId = data?.session?.user?.id ?? "";
-          }
-          if (active && resolvedUserId && typeof channel.track === "function") {
-            void channel.track({
-              userId: resolvedUserId,
-              name: initialMe.name,
-              color: initialMe.color,
-              x: initialMe.x,
-              y: 0,
-              z: initialMe.z,
-              rot: 0,
-              rotationY: 0,
-              pose: "idle",
-              activity: "idle",
-              seatUid: null,
-              furnitureId: null,
-              seatIndex: null,
-            });
-          }
-        });
-
-      return {
-        broadcastMotion(motion) {
-          if (!active) return;
-          const currentUid = useStore.getState().sharedRoomOwnerId || resolvedUserId;
-          if (!currentUid) return;
-          const payload = {
-            userId: currentUid,
-            name: initialMe.name,
-            color: initialMe.color,
-            ...motion,
-          };
-          if (typeof channel.send === "function") {
-            void channel.send({
-              type: "broadcast",
-              event: "motion",
-              payload,
-            });
-          }
-          // When the character stops or sits/rides/jumps, also update Presence so late joiners see their exact seat & height
-          if (motion.activity && motion.activity !== "walk" && typeof channel.track === "function") {
-            void channel.track(payload);
-          }
-        },
-        unsubscribe() {
-          active = false;
-          if (typeof channel.untrack === "function") {
-            void channel.untrack();
-          }
-          void client.removeChannel(channel);
-        },
-      };
+    leaveLiveSession(roomId) {
+      closeRoomLiveSession(roomId);
     },
   };
 }

@@ -19,7 +19,8 @@ import {
 import type { Member, Placement } from "@/lib/store";
 import { Character, Clock, Door, FurnitureModel } from "./Models";
 import type { CharacterLook, CharacterPose } from "./Character";
-import { useMyLook } from "@/lib/store";
+import { BASE_DEFAULT_LOOK, sanitizeLook } from "@/lib/character";
+import { useMyLook, useStore } from "@/lib/store";
 
 export interface RoomColors {
   /** theme id (basic/witch/princess/christmas) or a room-color id; picks the visual style */
@@ -598,17 +599,22 @@ function Avatar({
     furnitureId?: string | null,
     seatIndex?: number | null,
   ) => {
-    onArrive?.(x, z, {
-      x,
-      y,
-      z,
-      rot,
-      rotationY: rot,
+    const safeX = Number.isFinite(x) ? x : 0;
+    const isGround = activity === "idle" || activity === "walk" || p === "idle" || p === "walk";
+    const safeY = !isGround && Number.isFinite(y) && y >= 0 ? y : 0;
+    const safeZ = Number.isFinite(z) ? z : 0.8;
+    const safeRot = Number.isFinite(rot) ? rot : 0;
+    onArrive?.(safeX, safeZ, {
+      x: safeX,
+      y: safeY,
+      z: safeZ,
+      rot: safeRot,
+      rotationY: safeRot,
       pose: p,
       activity,
-      seatUid: seatUid ?? null,
-      furnitureId: furnitureId ?? null,
-      seatIndex: seatIndex ?? null,
+      seatUid: isGround ? null : (seatUid ?? null),
+      furnitureId: isGround ? null : (furnitureId ?? null),
+      seatIndex: isGround ? null : (seatIndex ?? null),
     });
   };
 
@@ -622,19 +628,24 @@ function Avatar({
     const s = sitting.current;
     const g = ref.current;
     if (!s || !g) return true;
+    const fx = Number.isFinite(s.front[0]) ? s.front[0] : (Number.isFinite(g.position.x) ? g.position.x : 0);
+    const fz = Number.isFinite(s.front[1]) ? s.front[1] : (Number.isFinite(g.position.z) ? g.position.z : 0.8);
+    const safeRot = Number.isFinite(g.rotation.y) ? g.rotation.y : 0;
     if (s.pose === "lie") {
       setPose("idle");
-      startHop(new THREE.Vector3(s.front[0], 0, s.front[1]), () => {
+      startHop(new THREE.Vector3(fx, 0, fz), () => {
         sitting.current = null;
-        emitMotion(s.front[0], 0, s.front[1], g.rotation.y, "idle", "idle", null, null, null);
+        g.position.set(fx, 0, fz);
+        g.rotation.z = 0;
+        emitMotion(fx, 0, fz, safeRot, "idle", "idle", null, null, null);
       });
       return false;
     }
-    g.position.set(s.front[0], 0, s.front[1]);
+    g.position.set(fx, 0, fz);
     g.rotation.z = 0;
     sitting.current = null;
     setPose("idle");
-    emitMotion(s.front[0], 0, s.front[1], g.rotation.y, "idle", "idle", null, null, null);
+    emitMotion(fx, 0, fz, safeRot, "idle", "idle", null, null, null);
     return true;
   };
 
@@ -696,10 +707,15 @@ function Avatar({
     if (!p || p.x !== s.x || p.z !== s.z || p.rot !== s.rot) {
       const seat = p && SEATS[p.furnitureId];
       const f = p && seat ? local(p, seat.fronts[0]!) : s.front;
-      g.position.set(f[0], 0, f[1]);
+      const fx = Number.isFinite(f[0]) ? f[0] : 0;
+      const fz = Number.isFinite(f[1]) ? f[1] : 0.8;
+      g.position.set(fx, 0, fz);
+      g.rotation.z = 0;
       sitting.current = null;
       setPose("idle");
+      emitMotion(fx, 0, fz, Number.isFinite(g.rotation.y) ? g.rotation.y : 0, "idle", "idle", null, null, null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placements]);
 
   useFrame((state, raw) => {
@@ -834,16 +850,50 @@ function RemoteAvatar({
   const ref = useRef<THREE.Group>(null);
   const tagRef = useRef<THREE.Group>(null);
   const initialized = useRef(false);
+  const wasSeatedRef = useRef(false);
+  const lastValidPosRef = useRef<{ x: number; z: number; rot: number }>({
+    x: Number.isFinite(member.x) ? member.x : 0,
+    z: Number.isFinite(member.z) ? member.z : 0.8,
+    rot: 0,
+  });
+
+  // Resolve this remote member's own CharacterLook (never falling back to local user's look)
+  const storedLook = useStore((s) => s.characterLooks?.[member.id]);
+  const remoteLook = useMemo<CharacterLook | undefined>(() => {
+    const raw = member.look ?? storedLook;
+    return raw ? sanitizeLook({ ...BASE_DEFAULT_LOOK, ...raw }) : undefined;
+  }, [member.look, storedLook]);
 
   // Resolve exact furniture placement if the remote member is seated/riding/jumping on a piece of furniture
   const resolvedTarget = useMemo(() => {
-    const fId = member.furnitureId;
+    const safeInX = Number.isFinite(member.x)
+      ? THREE.MathUtils.clamp(member.x, -12, 12)
+      : lastValidPosRef.current.x;
+    const safeInZ = Number.isFinite(member.z)
+      ? THREE.MathUtils.clamp(member.z, -12, 12)
+      : lastValidPosRef.current.z;
+
+    const rawPoseStr: string = typeof member.pose === "string" ? member.pose : "";
+    const normalizedPose: CharacterPose | undefined =
+      rawPoseStr === "stand" || rawPoseStr === "idle"
+        ? "idle"
+        : rawPoseStr === "walk" || rawPoseStr === "sit" || rawPoseStr === "lie"
+          ? (rawPoseStr as CharacterPose)
+          : undefined;
+
+    const explicitlyStandingOrWalking =
+      member.activity === "idle" ||
+      member.activity === "walk" ||
+      normalizedPose === "idle" ||
+      normalizedPose === "walk";
+
+    const fId = explicitlyStandingOrWalking ? null : member.furnitureId;
     const seatDef = fId ? SEATS[fId] : undefined;
     let matchedPlacement: Placement | undefined;
-    if (member.seatUid) {
+    if (!explicitlyStandingOrWalking && member.seatUid) {
       matchedPlacement = placements.find((p) => p.uid === member.seatUid);
     }
-    if (!matchedPlacement && fId) {
+    if (!explicitlyStandingOrWalking && !matchedPlacement && fId) {
       const candidates = placements.filter((p) => p.furnitureId === fId);
       if (candidates.length === 1) {
         matchedPlacement = candidates[0];
@@ -851,7 +901,7 @@ function RemoteAvatar({
         let best: Placement | undefined;
         let minD = Infinity;
         for (const c of candidates) {
-          const d = Math.hypot(c.x - member.x, c.z - member.z);
+          const d = Math.hypot(c.x - safeInX, c.z - safeInZ);
           if (d < minD) {
             minD = d;
             best = c;
@@ -862,12 +912,13 @@ function RemoteAvatar({
     }
 
     const isSeatedActivity =
-      member.activity === "sit" ||
-      member.activity === "ride" ||
-      member.activity === "jump" ||
-      member.pose === "sit" ||
-      member.pose === "lie" ||
-      Boolean(seatDef);
+      !explicitlyStandingOrWalking &&
+      (member.activity === "sit" ||
+        member.activity === "ride" ||
+        member.activity === "jump" ||
+        normalizedPose === "sit" ||
+        normalizedPose === "lie" ||
+        Boolean(member.seatUid && seatDef));
 
     if (matchedPlacement && seatDef && isSeatedActivity) {
       const slots = seatDef.seats ?? [seatDef.seat];
@@ -876,12 +927,16 @@ function RemoteAvatar({
           ? member.seatIndex
           : 0;
       const [sx, sz] = local(matchedPlacement, slots[slotIdx]!);
-      const sy = (matchedPlacement.y ?? 0) + (seatDef.y ?? 0);
+      const sy = Math.max(0, (matchedPlacement.y ?? 0) + (seatDef.y ?? 0));
+      const safeSeatX = Number.isFinite(sx) ? sx : safeInX;
+      const safeSeatZ = Number.isFinite(sz) ? sz : safeInZ;
+      const safeSeatRot = Number.isFinite(matchedPlacement.rot) ? matchedPlacement.rot : 0;
+      lastValidPosRef.current = { x: safeSeatX, z: safeSeatZ, rot: safeSeatRot };
       return {
-        x: sx,
-        y: sy,
-        z: sz,
-        rot: matchedPlacement.rot,
+        x: safeSeatX,
+        y: Number.isFinite(sy) ? sy : 0,
+        z: safeSeatZ,
+        rot: safeSeatRot,
         pose: seatDef.pose,
         effect: seatDef.effect,
         seated: true,
@@ -889,28 +944,37 @@ function RemoteAvatar({
     }
 
     const rawRot =
-      typeof member.rotationY === "number"
+      typeof member.rotationY === "number" && Number.isFinite(member.rotationY)
         ? member.rotationY
-        : typeof member.rot === "number"
+        : typeof member.rot === "number" && Number.isFinite(member.rot)
           ? member.rot
-          : Math.atan2(-member.x, 1 - member.z);
-    const rawY = typeof member.y === "number" ? member.y : seatDef?.y ?? 0;
+          : Math.atan2(-safeInX, 1 - safeInZ);
+    const safeRot = Number.isFinite(rawRot) ? rawRot : lastValidPosRef.current.rot;
+    const rawY =
+      isSeatedActivity && typeof member.y === "number" && Number.isFinite(member.y) && member.y >= 0
+        ? member.y
+        : isSeatedActivity && typeof seatDef?.y === "number" && seatDef.y >= 0
+          ? seatDef.y
+          : 0;
     const effectivePose: CharacterPose =
-      member.pose ??
-      (member.activity === "sit" || member.activity === "ride" || member.activity === "jump"
+      normalizedPose ??
+      (isSeatedActivity
         ? "sit"
         : member.activity === "walk"
           ? "walk"
           : "idle");
-    const effect =
-      seatDef?.effect ??
-      (member.activity === "jump" ? "bounce" : member.activity === "ride" ? "rock" : undefined);
+    const effect = isSeatedActivity
+      ? (seatDef?.effect ??
+        (member.activity === "jump" ? "bounce" : member.activity === "ride" ? "rock" : undefined))
+      : undefined;
+
+    lastValidPosRef.current = { x: safeInX, z: safeInZ, rot: safeRot };
 
     return {
-      x: member.x,
+      x: safeInX,
       y: rawY,
-      z: member.z,
-      rot: rawRot,
+      z: safeInZ,
+      rot: safeRot,
       pose: effectivePose,
       effect,
       seated: isSeatedActivity,
@@ -929,17 +993,41 @@ function RemoteAvatar({
     placements,
   ]);
 
+  const initialMountPos = useRef<[number, number, number]>([
+    resolvedTarget.x,
+    resolvedTarget.y,
+    resolvedTarget.z,
+  ]);
+
   useFrame((state, raw) => {
     const g = ref.current;
     if (!g) return;
+    g.visible = true;
     if (!initialized.current) {
       g.position.set(resolvedTarget.x, resolvedTarget.y, resolvedTarget.z);
       g.rotation.y = resolvedTarget.rot;
+      wasSeatedRef.current = resolvedTarget.seated;
       initialized.current = true;
     }
+
+    // Recover immediately if any coordinate was ever corrupted to NaN
+    if (!Number.isFinite(g.position.x) || !Number.isFinite(g.position.y) || !Number.isFinite(g.position.z)) {
+      g.position.set(resolvedTarget.x, Math.max(0, resolvedTarget.y), resolvedTarget.z);
+    }
+    if (!Number.isFinite(g.rotation.y)) {
+      g.rotation.y = resolvedTarget.rot;
+    }
+
+    // On stand-up transition (seated -> standing/walking), snap y to ground (0) and clear roll
+    if (wasSeatedRef.current && !resolvedTarget.seated) {
+      g.position.y = 0;
+      g.rotation.z = 0;
+    }
+    wasSeatedRef.current = resolvedTarget.seated;
+
     const dt = Math.min(raw, 0.05);
     const dist = Math.hypot(resolvedTarget.x - g.position.x, resolvedTarget.z - g.position.z);
-    if (dist > 3.5) {
+    if (!Number.isFinite(dist) || dist > 3.5) {
       // Snap immediately if far out of sync (e.g. initial room entry)
       g.position.x = resolvedTarget.x;
       g.position.z = resolvedTarget.z;
@@ -951,9 +1039,11 @@ function RemoteAvatar({
 
     let dRot = resolvedTarget.rot - g.rotation.y;
     dRot = Math.atan2(Math.sin(dRot), Math.cos(dRot));
-    g.rotation.y = THREE.MathUtils.damp(g.rotation.y, g.rotation.y + dRot, 16, dt);
+    if (Number.isFinite(dRot)) {
+      g.rotation.y = THREE.MathUtils.damp(g.rotation.y, g.rotation.y + dRot, 16, dt);
+    }
 
-    const baseY = resolvedTarget.y;
+    const baseY = Math.max(0, Number.isFinite(resolvedTarget.y) ? resolvedTarget.y : 0);
     if (resolvedTarget.effect === "bounce") {
       g.position.y = baseY + Math.abs(Math.sin(state.clock.elapsedTime * 5.2)) * 0.42;
       g.rotation.z = 0;
@@ -964,24 +1054,26 @@ function RemoteAvatar({
       g.position.y = baseY + Math.sin(state.clock.elapsedTime * 3.5) * 0.06;
       g.rotation.z = 0;
     } else {
-      g.position.y = THREE.MathUtils.damp(g.position.y, baseY, 16, dt);
+      g.position.y = Math.max(0, THREE.MathUtils.damp(g.position.y, baseY, 18, dt));
       g.rotation.z = 0;
     }
 
     if (tagRef.current) {
+      tagRef.current.visible = true;
       const tagOffset = resolvedTarget.pose === "lie" ? -0.45 : resolvedTarget.pose === "sit" ? 0.22 : 0;
       tagRef.current.position.set(g.position.x, g.position.y + tagOffset, g.position.z);
     }
   });
 
-  const label = isHost ? `👑 ${member.name}` : member.name;
+  const subPageBadge = member.subPage === "diary" ? " 📝" : "";
+  const label = `${isHost ? "👑 " : ""}${member.name}${subPageBadge}`;
 
   return (
     <>
-      <group ref={ref} position={[resolvedTarget.x, resolvedTarget.y, resolvedTarget.z]}>
-        <Character color={member.color} pose={resolvedTarget.pose} />
+      <group ref={ref} position={initialMountPos.current}>
+        <Character color={remoteLook ? undefined : member.color} look={remoteLook} pose={resolvedTarget.pose} />
       </group>
-      <group ref={tagRef} position={[resolvedTarget.x, resolvedTarget.y, resolvedTarget.z]}>
+      <group ref={tagRef} position={initialMountPos.current}>
         <NameTag text={label} />
       </group>
     </>

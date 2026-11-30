@@ -1,8 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
+import { authClient } from "@/lib/auth/client";
 import { SHARED_FIRST_DIARY_CLOVERS } from "@/lib/sharedRoom";
-import { ME, kstDateKey, sharedStateOf, useStore, type SharedComment, type SharedDiary } from "@/lib/store";
+import { sharedRoomClient, syncSharedRoomsWithSession } from "@/lib/sharedRoom/client";
+import { ME, kstDateKey, sharedStateOf, useMyLook, useStore, type SharedComment, type SharedDiary } from "@/lib/store";
 
 export const Route = createFileRoute("/shared-room_/$id/diary")({
   head: () => ({
@@ -20,10 +22,14 @@ export const Route = createFileRoute("/shared-room_/$id/diary")({
 
 const fmtTime = (t: number) => new Date(t).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function SharedDiaryPage() {
   const { id } = Route.useParams();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
   const st = useStore((s) => sharedStateOf(s, id));
+  const sharedRoomOwnerId = useStore((s) => s.sharedRoomOwnerId);
+  const myLook = useMyLook();
   const all = useStore((s) => s.sharedDiaries);
   const addDiary = useStore((s) => s.addSharedDiary);
   const today = kstDateKey();
@@ -31,6 +37,40 @@ function SharedDiaryPage() {
   const [picked, setPicked] = useState<string>(today);
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+
+  const isRemoteRoom = Boolean(sharedRoomClient.connected && sharedRoomOwnerId && UUID_RE.test(id));
+  const myMember = room?.members.find((m) => m.id === ME.id);
+  const myName = myMember?.name ?? ME.name;
+  const myColor = myMember?.color ?? ME.color;
+  const myStartX = typeof myMember?.x === "number" && Number.isFinite(myMember.x) ? myMember.x : 0;
+  const myStartZ = typeof myMember?.z === "number" && Number.isFinite(myMember.z) ? myMember.z : 0.8;
+
+  useEffect(() => {
+    if (room || !sharedRoomClient.connected || !authClient.connected) return;
+    void authClient.getSession().then((u) => {
+      if (u?.id) {
+        void syncSharedRoomsWithSession(u.id);
+      }
+    });
+  }, [room]);
+
+  // Keep shared-room Presence alive while on the diary sub-page so the character stays in the 3D room with 📝 badge
+  useEffect(() => {
+    if (!isRemoteRoom || !room) return;
+    const handle = sharedRoomClient.joinLiveSession(
+      id,
+      { name: myName, color: myColor, x: myStartX, z: myStartZ, look: myLook, subPage: "diary" },
+      {
+        onOnlineUsersChange: () => {},
+        onMemberMotion: () => {},
+      },
+    );
+    sharedRoomClient.setLiveSubPage?.(id, "diary");
+    return () => {
+      handle.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRemoteRoom, id, myName, myColor]);
 
   const diaries = useMemo(() => all.filter((d) => d.roomId === id), [all, id]);
   const byDate = useMemo(() => {

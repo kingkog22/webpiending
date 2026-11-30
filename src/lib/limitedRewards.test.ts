@@ -30,7 +30,7 @@ describe("monthly limited rewards", () => {
     // never for unattended dates
     expect(settlePending({}, {}, ready)).toEqual([]);
   });
-  it("gacha pool unchanged (19)", () => { expect(GACHA_POOL.length).toBe(19); });
+  it("gacha pool size matches active non-limited gacha catalog (39)", () => { expect(GACHA_POOL.length).toBe(39); });
 });
 
 describe("flexible categories", () => {

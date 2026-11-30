@@ -111,6 +111,8 @@ export interface RoomSnapshot {
 
 export type MemberActivity = "idle" | "walk" | "sit" | "ride" | "jump";
 
+export type SharedRoomSubPage = "room" | "diary" | "shop" | "memories";
+
 export interface Member {
   id: string;
   name: string;
@@ -125,6 +127,8 @@ export interface Member {
   seatUid?: string | null;
   furnitureId?: string | null;
   seatIndex?: number | null;
+  look?: CharacterLook | undefined;
+  subPage?: SharedRoomSubPage | undefined;
   isDemo: boolean;
 }
 export interface SharedRoom {
@@ -1015,6 +1019,14 @@ export const useStore = create<State>()(
           const preservedLocalRooms = isSameUser
             ? s.sharedRooms.filter((r) => !remoteIds.has(r.id) && mergedStates[r.id])
             : [];
+          const nextCharacterLooks: Record<string, CharacterLook> = { ...s.characterLooks };
+          for (const room of remote.sharedRooms) {
+            for (const m of room.members) {
+              if (m.id !== ME.id && m.look) {
+                nextCharacterLooks[m.id] = m.look;
+              }
+            }
+          }
           return {
             sharedRoomOwnerId: userId,
             sharedRooms: [...remote.sharedRooms, ...preservedLocalRooms],
@@ -1024,6 +1036,7 @@ export const useStore = create<State>()(
             sharedComments: remote.sharedComments,
             sharedBadges: { ...(isSameUser ? s.sharedBadges : {}), ...remote.sharedBadges },
             sharedMemberDays: { ...(isSameUser ? s.sharedMemberDays : {}), ...remote.sharedMemberDays },
+            characterLooks: nextCharacterLooks,
           };
         });
       },
@@ -1757,6 +1770,5 @@ export function snapshotFor(date: string, snapshots: Record<string, RoomSnapshot
   return snapshots[date] ?? null;
 }
 
-const EMPTY_LOOK = {} as Partial<CharacterLook>;
 /** the signed-in user's look (stable reference; merge with DEFAULT_LOOK at render) */
-export const useMyLook = () => useStore((s) => s.characterLooks?.[ME.id] ?? EMPTY_LOOK);
+export const useMyLook = (): CharacterLook => useStore((s) => s.characterLooks?.[ME.id] ?? DEFAULT_LOOK);

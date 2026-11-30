@@ -31,7 +31,7 @@ import {
   type SharedRoomLiveMotion,
   type SharedRoomLiveSessionHandle,
 } from "@/lib/sharedRoom/client";
-import { ME, sharedStateOf, useStore, type Member, type Placement } from "@/lib/store";
+import { ME, sharedStateOf, useMyLook, useStore, type Member, type Placement } from "@/lib/store";
 
 export const Route = createFileRoute("/shared-room/$id")({
   head: () => ({
@@ -201,22 +201,25 @@ function SharedRoomPage() {
   }, [decorating, my.decorate, isRemoteRoom, id]);
 
   // 3D Presence & Broadcast live session
+  const myLook = useMyLook();
+  const characterLooks = useStore((s) => s.characterLooks);
   const myMember = room?.members.find((m) => m.id === ME.id);
   const myName = myMember?.name ?? ME.name;
   const myColor = myMember?.color ?? ME.color;
-  const myStartX = myMember?.x ?? 0;
-  const myStartZ = myMember?.z ?? 0.8;
+  const myStartX = typeof myMember?.x === "number" && Number.isFinite(myMember.x) ? myMember.x : 0;
+  const myStartZ = typeof myMember?.z === "number" && Number.isFinite(myMember.z) ? myMember.z : 0.8;
 
   useEffect(() => {
     if (!isRemoteRoom || !room) return;
     const handle = sharedRoomClient.joinLiveSession(
       id,
-      { name: myName, color: myColor, x: myStartX, z: myStartZ },
+      { name: myName, color: myColor, x: myStartX, z: myStartZ, look: myLook, subPage: "room" },
       {
         onOnlineUsersChange: (ids) => {
           setOnlineIds(ids);
         },
         onMemberMotion: (motion) => {
+          setOnlineIds((prev) => (prev.includes(motion.userId) ? prev : [...prev, motion.userId]));
           setLiveMotions((prev) => ({
             ...prev,
             [motion.userId]: motion,
@@ -232,6 +235,10 @@ function SharedRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRemoteRoom, id, myName, myColor]);
 
+  useEffect(() => {
+    liveSessionRef.current?.updateMyLook?.(myLook);
+  }, [myLook]);
+
   const visibleMembers = useMemo<Member[]>(() => {
     if (!room) return [];
     if (!isRemoteRoom) return room.members;
@@ -239,24 +246,34 @@ function SharedRoomPage() {
     return room.members
       .filter((m) => m.id === ME.id || onlineSet.has(m.id))
       .map((m) => {
-        if (m.id === ME.id) return m;
+        if (m.id === ME.id) return { ...m, look: myLook };
         const live = liveMotions[m.id];
-        if (!live) return m;
+        const resolvedLook = live?.look ?? m.look ?? characterLooks?.[m.id];
+        if (!live) {
+          return {
+            ...m,
+            ...(resolvedLook ? { look: resolvedLook } : {}),
+          };
+        }
         return {
           ...m,
-          x: live.x,
-          ...(live.y !== undefined ? { y: live.y } : {}),
-          z: live.z,
-          ...(live.rot !== undefined ? { rot: live.rot } : {}),
-          ...(live.rotationY !== undefined ? { rotationY: live.rotationY } : {}),
+          x: Number.isFinite(live.x) ? live.x : m.x,
+          ...(typeof live.y === "number" && Number.isFinite(live.y) ? { y: live.y } : { y: 0 }),
+          z: Number.isFinite(live.z) ? live.z : m.z,
+          ...(typeof live.rot === "number" && Number.isFinite(live.rot) ? { rot: live.rot } : {}),
+          ...(typeof live.rotationY === "number" && Number.isFinite(live.rotationY)
+            ? { rotationY: live.rotationY }
+            : {}),
           ...(live.pose !== undefined ? { pose: live.pose } : {}),
           ...(live.activity !== undefined ? { activity: live.activity } : {}),
-          ...(live.seatUid !== undefined ? { seatUid: live.seatUid } : {}),
-          ...(live.furnitureId !== undefined ? { furnitureId: live.furnitureId } : {}),
-          ...(live.seatIndex !== undefined ? { seatIndex: live.seatIndex } : {}),
+          seatUid: live.seatUid ?? null,
+          furnitureId: live.furnitureId ?? null,
+          seatIndex: live.seatIndex ?? null,
+          ...(resolvedLook ? { look: resolvedLook } : {}),
+          ...(live.subPage !== undefined ? { subPage: live.subPage } : {}),
         };
       });
-  }, [room, isRemoteRoom, onlineIds, liveMotions]);
+  }, [room, isRemoteRoom, onlineIds, liveMotions, myLook, characterLooks]);
 
   if (!room)
     return (
@@ -381,21 +398,40 @@ function SharedRoomPage() {
   };
 
   const handleMemberMove = (mid: string, x: number, z: number, motion?: MemberMotion) => {
+    const safeX = Number.isFinite(x) ? x : myStartX;
+    const safeZ = Number.isFinite(z) ? z : myStartZ;
     if (!motion || motion.activity !== "walk") {
-      move(room.id, mid, x, z);
+      move(room.id, mid, safeX, safeZ);
     }
     if (mid === ME.id && liveSessionRef.current) {
+      const act =
+        motion?.activity ??
+        (motion?.pose === "walk"
+          ? "walk"
+          : motion?.pose === "sit" || motion?.pose === "lie"
+            ? "sit"
+            : "idle");
+      const isGround = act === "idle" || act === "walk" || !motion?.pose || motion.pose === "idle" || motion.pose === "walk";
+      const safeY = !isGround && typeof motion?.y === "number" && Number.isFinite(motion.y) && motion.y >= 0 ? motion.y : 0;
+      const safeRot =
+        typeof motion?.rotationY === "number" && Number.isFinite(motion.rotationY)
+          ? motion.rotationY
+          : typeof motion?.rot === "number" && Number.isFinite(motion.rot)
+            ? motion.rot
+            : 0;
       liveSessionRef.current.broadcastMotion({
-        x,
-        ...(typeof motion?.y === "number" ? { y: motion.y } : { y: 0 }),
-        z,
-        rot: motion?.rot ?? 0,
-        rotationY: motion?.rotationY ?? motion?.rot ?? 0,
-        pose: motion?.pose ?? "idle",
-        activity: motion?.activity ?? (motion?.pose === "walk" ? "walk" : motion?.pose === "sit" || motion?.pose === "lie" ? "sit" : "idle"),
-        seatUid: motion?.seatUid ?? null,
-        furnitureId: motion?.furnitureId ?? null,
-        seatIndex: motion?.seatIndex ?? null,
+        x: safeX,
+        y: safeY,
+        z: safeZ,
+        rot: safeRot,
+        rotationY: safeRot,
+        pose: isGround ? (act === "walk" ? "walk" : "idle") : (motion?.pose ?? "idle"),
+        activity: act,
+        seatUid: isGround ? null : (motion?.seatUid ?? null),
+        furnitureId: isGround ? null : (motion?.furnitureId ?? null),
+        seatIndex: isGround ? null : (motion?.seatIndex ?? null),
+        look: myLook,
+        subPage: "room",
       });
     }
   };

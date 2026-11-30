@@ -200,9 +200,28 @@ export const lockedInLook = (look: CharacterLook, owned: string[]) =>
     .map((s) => FASHION.find((f) => f.id === `${s}:${look[s]}`))
     .filter((f): f is FashionItem => !!f);
 
+export const BASE_DEFAULT_LOOK: CharacterLook = {
+  skin: "#ffe6d5",
+  hair: "bob",
+  hairColor: "#7a5644",
+  eyeShape: "dot",
+  eyeColor: "#3d2c24",
+  expression: "default",
+  top: "#ffb7c5",
+  bottom: "#c6d8fb",
+  shoes: "#fff6e0",
+  hat: "none",
+  glasses: "none",
+  headband: "none",
+  neck: "none",
+  back: "none",
+  bag: "none",
+  hand: "none",
+};
+
 /** drop retired/unknown fashion values (e.g. old 하늘 머리띠) so saved looks never break */
 export const sanitizeLook = (look: CharacterLook): CharacterLook => {
-  const out = { ...look };
+  const out = { ...BASE_DEFAULT_LOOK, ...look };
   if (!EXPRESSIONS.some((e) => e.id === out.expression)) out.expression = "default";
   if ((out.eyeShape as string) === "wink" || (out.eyeShape as string) === "ddiyong") out.eyeShape = "dot";
   // retired hairstyles (e.g. 원뿔형 솟은 머리) fall back to 기본 짧은 머리
@@ -215,4 +234,15 @@ export const sanitizeLook = (look: CharacterLook): CharacterLook => {
     if (out[s] !== "none" && !FASHION.some((f) => f.id === `${s}:${out[s]}`)) (out as Record<string, string>)[s] = "none";
   });
   return out;
+};
+
+/** Safely parses an untrusted JSON object (from DB, Presence, or Broadcast) into a sanitized CharacterLook. */
+export const parseCharacterLook = (raw: unknown, fallbackTopColor?: string): CharacterLook | undefined => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Partial<CharacterLook>;
+  return sanitizeLook({
+    ...BASE_DEFAULT_LOOK,
+    ...(typeof fallbackTopColor === "string" && fallbackTopColor ? { top: fallbackTopColor } : {}),
+    ...r,
+  });
 };

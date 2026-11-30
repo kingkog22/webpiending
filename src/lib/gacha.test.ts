@@ -7,9 +7,9 @@ const w = (o: Partial<{ clovers: number; fashionTickets: number; ownedFashion: s
   ({ clovers: 100, fashionTickets: 3, ownedFashion: [] as string[], ...o });
 
 describe("fashion gacha", () => {
-  it("pool is 9/7/3 and excludes defaults + eyepatch", () => {
-    expect([ids("common").length, ids("rare").length, ids("very_rare").length]).toEqual([9, 7, 3]);
-    for (const x of ["glasses:round", "glasses:square", "headband:ribbon", "glasses:eyepatch"]) expect(GACHA_POOL.some((f) => f.id === x)).toBe(false);
+  it("pool is 13/19/7 and excludes defaults + eyepatch", () => {
+    expect([ids("common").length, ids("rare").length, ids("very_rare").length]).toEqual([13, 19, 7]);
+    for (const x of ["glasses:round", "glasses:square", "neck:scarf", "glasses:eyepatch"]) expect(GACHA_POOL.some((f) => f.id === x)).toBe(false);
   });
   it("never returns owned items", () => {
     const owned = [...ids("common"), ...ids("rare").slice(0, 6), "back:angelwings"];
@@ -38,10 +38,11 @@ describe("fashion gacha", () => {
     expect(performDraw(w({ clovers: 29 }), "clover")).toEqual({ ok: false, reason: "funds" });
     expect(performDraw(w({ fashionTickets: 0 }), "ticket")).toEqual({ ok: false, reason: "funds" });
   });
-  it("collects all 19 without duplicates", () => {
-    let s = w({ clovers: 30 * 19 });
-    for (let i = 0; i < 19; i++) { const r = performDraw(s, "clover"); expect(r.ok).toBe(true); if (r.ok) s = r.next; }
-    expect(new Set(s.ownedFashion).size).toBe(19);
+  it("collects all 39 without duplicates", () => {
+    const total = GACHA_POOL.length;
+    let s = w({ clovers: 30 * total });
+    for (let i = 0; i < total; i++) { const r = performDraw(s, "clover"); expect(r.ok).toBe(true); if (r.ok) s = r.next; }
+    expect(new Set(s.ownedFashion).size).toBe(total);
     expect(s.clovers).toBe(0);
   });
 });

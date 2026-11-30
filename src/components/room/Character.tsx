@@ -387,8 +387,8 @@ const mirrorStrand = (spec: StrandSpec): StrandSpec => ({
 const lathe = (pts: [number, number][], segs = 24, hairUvYOffset?: number) => {
   const g = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), segs);
   if (hairUvYOffset !== undefined) {
-    const pos = g.attributes.position!;
-    const uv = g.attributes.uv!;
+    const pos = g.attributes["position"]!;
+    const uv = g.attributes["uv"]!;
     for (let i = 0; i < pos.count; i++) uv.setY(i, hairV(pos.getY(i) + hairUvYOffset));
     uv.needsUpdate = true;
   }
@@ -531,22 +531,24 @@ const PONYTAIL_STRANDS: THREE.BufferGeometry[] = [
 
 // Pigtails (high / 위): slim tucked root inside DOME_UPDO (never pokes through the crown above the tie),
 // filling the hair tie inner hole (0.045) solidly (r ≈ 0.054) while leaving the colored tie (0.079) crisp
-const PIGTAIL_HIGH_STRANDS: THREE.BufferGeometry[] = [
-  {
-    pts: [[0.19, 0.18, -0.076], [0.296, 0.236, -0.085], [0.378, 0.184, -0.09], [0.422, 0.065, -0.09], [0.42, -0.065, -0.082], [0.388, -0.165, -0.07]],
-    w: 0.108,
-    d: 0.1,
-    rootScale: 0.58,
-    cinchAt: 0.22,
-    cinchScale: 0.72,
-    roundCross: true,
-    center: [0, -0.45, -0.08],
-    taperStart: 0.72,
-    tipRound: 0.54,
-    segs: 26,
-    radial: 20,
-  },
-].flatMap((s) => [strandGeo(s), strandGeo(mirrorStrand(s))]);
+const PIGTAIL_HIGH_STRANDS: THREE.BufferGeometry[] = (
+  [
+    {
+      pts: [[0.19, 0.18, -0.076], [0.296, 0.236, -0.085], [0.378, 0.184, -0.09], [0.422, 0.065, -0.09], [0.42, -0.065, -0.082], [0.388, -0.165, -0.07]],
+      w: 0.108,
+      d: 0.1,
+      rootScale: 0.58,
+      cinchAt: 0.22,
+      cinchScale: 0.72,
+      roundCross: true,
+      center: [0, -0.45, -0.08],
+      taperStart: 0.72,
+      tipRound: 0.54,
+      segs: 26,
+      radial: 20,
+    },
+  ] satisfies StrandSpec[]
+).flatMap((s) => [strandGeo(s), strandGeo(mirrorStrand(s))]);
 
 const HIGH_TIES = [-1, 1].map((s) => ({
   s,
@@ -554,22 +556,24 @@ const HIGH_TIES = [-1, 1].map((s) => ({
 }));
 
 // Pigtails (low / 아래): slim tucked root inside DOME_PIGTAILS_LOW, solid inside low tie (0.043) with clear colored ring (0.077)
-const PIGTAIL_LOW_STRANDS: THREE.BufferGeometry[] = [
-  {
-    pts: [[0.205, -0.032, -0.14], [0.308, -0.118, -0.154], [0.362, -0.225, -0.15], [0.364, -0.335, -0.136], [0.33, -0.43, -0.114]],
-    w: 0.104,
-    d: 0.096,
-    rootScale: 0.58,
-    cinchAt: 0.24,
-    cinchScale: 0.72,
-    roundCross: true,
-    center: [0, -0.15, 0.35],
-    taperStart: 0.72,
-    tipRound: 0.54,
-    segs: 26,
-    radial: 20,
-  },
-].flatMap((s) => [strandGeo(s), strandGeo(mirrorStrand(s))]);
+const PIGTAIL_LOW_STRANDS: THREE.BufferGeometry[] = (
+  [
+    {
+      pts: [[0.205, -0.032, -0.14], [0.308, -0.118, -0.154], [0.362, -0.225, -0.15], [0.364, -0.335, -0.136], [0.33, -0.43, -0.114]],
+      w: 0.104,
+      d: 0.096,
+      rootScale: 0.58,
+      cinchAt: 0.24,
+      cinchScale: 0.72,
+      roundCross: true,
+      center: [0, -0.15, 0.35],
+      taperStart: 0.72,
+      tipRound: 0.54,
+      segs: 26,
+      radial: 20,
+    },
+  ] satisfies StrandSpec[]
+).flatMap((s) => [strandGeo(s), strandGeo(mirrorStrand(s))]);
 
 const LOW_TIES = [-1, 1].map((s) => ({
   s,
