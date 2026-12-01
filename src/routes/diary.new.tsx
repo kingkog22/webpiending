@@ -67,6 +67,90 @@ export function selectSingleRepresentativeKeyword(
   return valid.includes(picked) ? [picked] : [];
 }
 
+export const CUSTOM_KEYWORD_MAX_LENGTH = 12;
+export const DIARY_MAX_KEYWORDS = 5;
+
+export type NormalizeCustomKeywordResult =
+  | { ok: true; keyword: string }
+  | { ok: false; message: string };
+
+/**
+ * Normalizes a user-typed custom keyword:
+ * - Strips leading '#' characters and collapses internal whitespace
+ * - Rejects empty strings or keywords exceeding 12 characters
+ */
+export function normalizeCustomKeyword(rawInput: string): NormalizeCustomKeywordResult {
+  const raw = typeof rawInput === "string" ? rawInput : "";
+  const cleaned = raw.trim().replace(/^#+/, "").replace(/\s+/g, " ").trim();
+  if (!cleaned) {
+    return { ok: false, message: "추가할 키워드를 입력해 주세요." };
+  }
+  if (Array.from(cleaned).length > CUSTOM_KEYWORD_MAX_LENGTH) {
+    return { ok: false, message: `키워드는 최대 ${CUSTOM_KEYWORD_MAX_LENGTH}자까지 입력할 수 있어요.` };
+  }
+  return { ok: true, keyword: cleaned };
+}
+
+export type AddCustomKeywordResult =
+  | {
+      ok: true;
+      keyword: string;
+      keywords: string[];
+      selectedKeywords: [string];
+      alreadyExisted: boolean;
+    }
+  | { ok: false; message: string };
+
+/**
+ * Adds a user-typed custom keyword to the candidate keywords list (respecting the DB max of 5 keywords)
+ * and automatically selects it as the single representative keyword (`selectedKeywords: [keyword]`).
+ * If the normalized keyword already exists in the candidate list, prevents duplicate chips and selects it.
+ */
+export function addCustomKeywordToCandidates(
+  existingKeywords: readonly string[],
+  rawInput: string,
+  maxKeywords: number = DIARY_MAX_KEYWORDS,
+): AddCustomKeywordResult {
+  const norm = normalizeCustomKeyword(rawInput);
+  if (!norm.ok) return norm;
+
+  const normalizedExisting: string[] = [];
+  if (Array.isArray(existingKeywords)) {
+    for (const item of existingKeywords) {
+      if (typeof item === "string") {
+        const trimmed = item.replace(/^#+/, "").replace(/\s+/g, " ").trim();
+        if (trimmed && !normalizedExisting.includes(trimmed)) {
+          normalizedExisting.push(trimmed);
+        }
+      }
+    }
+  }
+
+  const safeMax = Math.max(1, Math.min(DIARY_MAX_KEYWORDS, Math.floor(maxKeywords)));
+  if (normalizedExisting.includes(norm.keyword)) {
+    return {
+      ok: true,
+      keyword: norm.keyword,
+      keywords: normalizedExisting.slice(0, safeMax),
+      selectedKeywords: [norm.keyword],
+      alreadyExisted: true,
+    };
+  }
+
+  const nextKeywords =
+    normalizedExisting.length >= safeMax
+      ? [...normalizedExisting.slice(0, safeMax - 1), norm.keyword]
+      : [...normalizedExisting, norm.keyword];
+
+  return {
+    ok: true,
+    keyword: norm.keyword,
+    keywords: nextKeywords,
+    selectedKeywords: [norm.keyword],
+    alreadyExisted: false,
+  };
+}
+
 export interface DiaryDraftPayload {
   date: string;
   score: number;
@@ -357,6 +441,7 @@ function NewDiary() {
   const [text, setText] = useState("");
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [customKeywordInput, setCustomKeywordInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -392,6 +477,7 @@ function NewDiary() {
   const analyze = async () => {
     if (loading || saving || isUncertain || !text.trim()) return;
     setErrorMsg(null);
+    setCustomKeywordInput("");
     setLoading(true);
     try {
       const r = await activeAnalyzer.analyze(text, score);
@@ -413,6 +499,19 @@ function NewDiary() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleAddCustomKeyword = () => {
+    if (!analysis || saving || isUncertain) return;
+    const outcome = addCustomKeywordToCandidates(validKeywords, customKeywordInput);
+    if (!outcome.ok) {
+      setErrorMsg(outcome.message);
+      return;
+    }
+    setErrorMsg(null);
+    setAnalysis({ ...analysis, keywords: outcome.keywords });
+    setSelected(outcome.selectedKeywords);
+    setCustomKeywordInput("");
   };
 
   const save = async () => {
@@ -495,6 +594,7 @@ function NewDiary() {
             setText(e.target.value);
             setAnalysis(null);
             setSelected([]);
+            setCustomKeywordInput("");
             setErrorMsg(null);
           }}
           placeholder="오늘 있었던 일, 솔직한 마음을 적어보세요…"
@@ -568,6 +668,37 @@ function NewDiary() {
                   </button>
                 );
               })}
+            </div>
+            <div className="mt-3 flex items-center gap-2">
+              <div className="relative flex-1">
+                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-display text-sm text-muted-foreground">
+                  #
+                </span>
+                <input
+                  type="text"
+                  value={customKeywordInput}
+                  maxLength={CUSTOM_KEYWORD_MAX_LENGTH + 1}
+                  disabled={saving || isUncertain}
+                  onChange={(e) => setCustomKeywordInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleAddCustomKeyword();
+                    }
+                  }}
+                  placeholder="직접 키워드 입력 (최대 12자)"
+                  aria-label="직접 키워드 입력"
+                  className="h-10 w-full rounded-full border-2 border-input bg-background pl-8 pr-4 text-sm outline-none transition focus:border-primary disabled:opacity-60"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={saving || isUncertain || !customKeywordInput.replace(/^#+/, "").trim()}
+                onClick={handleAddCustomKeyword}
+                className="h-10 shrink-0 rounded-full border-2 border-primary/40 bg-primary/10 px-4 font-display text-sm text-primary transition hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
+              >
+                + 추가
+              </button>
             </div>
             <Btn className="mt-6 h-12 w-full text-lg" disabled={!canSave} onClick={save}>
               {saving

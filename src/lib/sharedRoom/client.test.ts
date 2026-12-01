@@ -13,8 +13,10 @@ import {
   buildSharedRoomsPayload,
   createSupabaseSharedRoomClient,
   mapSupabaseSharedRoomError,
+  rowToActivityLog,
   syncSharedRoomsWithSession,
 } from "./client";
+import { formatActivityLogText } from "@/components/chat/ChatPanel";
 
 const sampleRoomRow: SharedRoomRow = {
   id: "22222222-2222-4222-8222-222222222222",
@@ -567,6 +569,289 @@ describe("Step 7: Supabase Shared Rooms · Invite Code RPC · Diaries · Comment
       decorate: true,
       purchase: true,
     });
+  });
+
+  it("formats all required system activity log event types into centered Korean system notifications", () => {
+    const base = {
+      id: "log-1",
+      roomId: sampleRoomRow.id,
+      actor_user_id: "u-host",
+      actor_name: "우재",
+      idempotency_key: null,
+      created_at: "2026-11-30T10:00:00.000Z",
+    };
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog({ ...base, room_id: sampleRoomRow.id, event_type: "attendance", payload: { amount: 5 } }, "u-host"),
+      ),
+    ).toContain("출석으로 공유 클로버 +5개");
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog({ ...base, room_id: sampleRoomRow.id, event_type: "first_diary", payload: { amount: 10 } }, "u-host"),
+      ),
+    ).toContain("첫 공유 일기로 공유 클로버 +10개");
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog(
+          { ...base, room_id: sampleRoomRow.id, event_type: "purchase", payload: { furnitureName: "트램펄린", price: 130 } },
+          "u-host",
+        ),
+      ),
+    ).toContain("'트램펄린' 가구를 구매했어요 (-130 클로버)");
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog({ ...base, room_id: sampleRoomRow.id, event_type: "transfer_host", payload: { newHostName: "민지" } }, "u-host"),
+      ),
+    ).toContain("민지님에게 방장을 위임했어요");
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog(
+          { ...base, room_id: sampleRoomRow.id, event_type: "permission", payload: { targetName: "민지", canDecorate: true } },
+          "u-host",
+        ),
+      ),
+    ).toContain("민지님에게 가구 꾸미기 권한을 부여했어요");
+
+    expect(
+      formatActivityLogText(
+        rowToActivityLog({ ...base, room_id: sampleRoomRow.id, event_type: "save_layout", payload: {} }, "u-host"),
+      ),
+    ).toContain("방 가구 배치를 새로 저장했어요");
+  });
+
+  it("handles edit lock RPC lifecycle (acquire, heartbeat, release, saveLayout) and live 3D Presence/Broadcast session", async () => {
+    const rpcMock = vi.fn().mockImplementation(async (fnName: string) => {
+      if (fnName === "acquire_shared_room_edit_lock") {
+        return {
+          data: {
+            acquired: true,
+            roomId: sampleRoomRow.id,
+            editorUserId: "u-host",
+            editorName: "우재",
+            lockToken: "tok-123",
+            expiresAt: "2026-11-30T10:01:00.000Z",
+            layoutRevision: 3,
+          },
+          error: null,
+        };
+      }
+      if (fnName === "heartbeat_shared_room_edit_lock") {
+        return { data: { ok: true, roomId: sampleRoomRow.id, expiresAt: "2026-11-30T10:02:00.000Z" }, error: null };
+      }
+      if (fnName === "save_shared_room_layout") {
+        return {
+          data: {
+            roomId: sampleRoomRow.id,
+            layoutRevision: 4,
+            color: "pink",
+            placements: SHARED_DEFAULT_PLACEMENTS,
+          },
+          error: null,
+        };
+      }
+      if (fnName === "release_shared_room_edit_lock") {
+        return { data: { released: true, roomId: sampleRoomRow.id }, error: null };
+      }
+      return { data: null, error: null };
+    });
+
+    let broadcastCb: ((msg: { payload: unknown }) => void) | null = null;
+    const sendMock = vi.fn().mockResolvedValue("ok");
+    const trackMock = vi.fn().mockResolvedValue("ok");
+    const untrackMock = vi.fn().mockResolvedValue("ok");
+    const removeChannelMock = vi.fn().mockResolvedValue("ok");
+
+    const channelObj = {
+      on: vi.fn().mockImplementation((type: string, filter: { event?: string }, cb: (arg: { payload: unknown }) => void) => {
+        if (type === "broadcast" && filter?.event === "motion") {
+          broadcastCb = cb;
+        }
+        return channelObj;
+      }),
+      subscribe: vi.fn().mockImplementation((cb?: (status: string) => void) => {
+        if (cb) cb("SUBSCRIBED");
+        return channelObj;
+      }),
+      presenceState: vi.fn().mockReturnValue({
+        "u-friend": [{ userId: "u-friend", name: "민지", color: "#d9cdf3", x: 1.2, z: -0.5, pose: "sit", seatUid: "s-sofa", furnitureId: "sofa" }],
+      }),
+      track: trackMock,
+      untrack: untrackMock,
+      send: sendMock,
+    };
+
+    const mockClient = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({
+          data: { session: { user: { id: "u-host" } } },
+          error: null,
+        }),
+      },
+      rpc: rpcMock,
+      channel: vi.fn().mockReturnValue(channelObj),
+      removeChannel: removeChannelMock,
+    } as unknown as SupabaseClient<Database>;
+
+    const api = createSupabaseSharedRoomClient(mockClient);
+
+    const acq = await api.acquireEditLock(sampleRoomRow.id);
+    expect(acq.ok).toBe(true);
+    if (acq.ok) {
+      expect(acq.data.acquired).toBe(true);
+      expect(acq.data.lockToken).toBe("tok-123");
+    }
+
+    const hb = await api.heartbeatEditLock(sampleRoomRow.id, "tok-123");
+    expect(hb.ok).toBe(true);
+
+    const sv = await api.saveLayout(sampleRoomRow.id, SHARED_DEFAULT_PLACEMENTS, "pink", "tok-123", 3);
+    expect(sv.ok).toBe(true);
+    if (sv.ok) {
+      expect(sv.data.layoutRevision).toBe(4);
+    }
+
+    const rel = await api.releaseEditLock(sampleRoomRow.id, "tok-123");
+    expect(rel.ok).toBe(true);
+
+    useStore.setState({ sharedRoomOwnerId: "u-host" });
+    const motions: unknown[] = [];
+    const live = api.joinLiveSession(
+      sampleRoomRow.id,
+      { name: "우재", color: "#ffb7c5", x: 0, z: 0.8 },
+      {
+        onOnlineUsersChange: () => {},
+        onMemberMotion: (m) => motions.push(m),
+      },
+    );
+
+    live.broadcastMotion({
+      x: 0.5,
+      y: 0,
+      z: 1.1,
+      rot: 1.5,
+      rotationY: 1.5,
+      pose: "walk",
+      activity: "walk",
+      seatUid: null,
+      furnitureId: null,
+      seatIndex: null,
+    });
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "broadcast",
+        event: "motion",
+      }),
+    );
+
+    expect(broadcastCb).not.toBeNull();
+    broadcastCb!({
+      payload: {
+        userId: "u-friend",
+        name: "민지",
+        color: "#d9cdf3",
+        x: -1,
+        y: 0.35,
+        z: 0.5,
+        rot: 0.5,
+        rotationY: 0.5,
+        pose: "sit",
+        activity: "ride",
+        seatUid: "s-swing",
+        furnitureId: "swing",
+        seatIndex: 0,
+      },
+    });
+    expect(motions).toHaveLength(1);
+    expect(motions[0]).toMatchObject({
+      userId: "u-friend",
+      name: "민지",
+      y: 0.35,
+      rotationY: 0.5,
+      pose: "sit",
+      activity: "ride",
+      furnitureId: "swing",
+      seatIndex: 0,
+    });
+
+    live.unsubscribe();
+    expect(untrackMock).toHaveBeenCalled();
+    expect(removeChannelMock).toHaveBeenCalledWith(channelObj);
+  });
+
+  it("prevents stale loadMySharedRooms responses from overwriting newer RPC/Realtime clover balances", async () => {
+    const { client } = createMockSharedRoomSupabase({
+      sessionUserId: "u-host",
+      rooms: [{ ...sampleRoomRow, clovers: 5 }],
+    });
+    (client as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc = vi.fn().mockImplementation(async (fnName: string) => {
+      if (fnName === "claim_shared_room_attendance") {
+        return {
+          data: {
+            roomId: sampleRoomRow.id,
+            date: "2026-11-30",
+            granted: true,
+            amount: 5,
+            clovers: 10,
+          },
+          error: null,
+        };
+      }
+      if (fnName === "create_shared_room_diary") {
+        return {
+          data: {
+            diary: {
+              id: "d-1",
+              room_id: sampleRoomRow.id,
+              author_id: "u-host",
+              author_name: "우재",
+              date: "2026-11-30",
+              text: "일기",
+              first_of_day: true,
+              created_at: "2026-11-30T10:00:00.000Z",
+              updated_at: null,
+            },
+            firstOfDay: true,
+            earned: 10,
+            clovers: 20,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const api = createSupabaseSharedRoomClient(client);
+    await syncSharedRoomsWithSession("u-host", api);
+    expect(useStore.getState().sharedRoomStates[sampleRoomRow.id]?.clovers).toBe(5);
+
+    // 1. Attendance RPC returns clovers = 10 -> immediately applied
+    const attRes = await api.claimAttendance(sampleRoomRow.id);
+    expect(attRes.ok).toBe(true);
+    expect(useStore.getState().sharedRoomStates[sampleRoomRow.id]?.clovers).toBe(10);
+
+    // 2. Diary RPC returns clovers = 20 -> immediately applied
+    const diaryRes = await api.createDiary({
+      id: "d-1",
+      roomId: sampleRoomRow.id,
+      authorId: ME.id,
+      authorName: "우재",
+      date: "2026-11-30",
+      createdAt: Date.now(),
+      updatedAt: null,
+      text: "일기",
+      firstOfDay: true,
+    });
+    expect(diaryRes.ok).toBe(true);
+    expect(useStore.getState().sharedRoomStates[sampleRoomRow.id]?.clovers).toBe(20);
+
+    // 3. Even if a stale loadMySharedRooms response returns old DB row (clovers: 5), authoritative balance (20) is preserved
+    await syncSharedRoomsWithSession("u-host", api);
+    expect(useStore.getState().sharedRoomStates[sampleRoomRow.id]?.clovers).toBe(20);
   });
 });
 

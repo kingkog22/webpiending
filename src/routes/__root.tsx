@@ -20,7 +20,7 @@ import { authClient } from "../lib/auth/client";
 import { syncUserDiariesWithSession } from "../lib/diary/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { syncUserRoomWithSession } from "../lib/room/client";
-import { syncSharedRoomsWithSession } from "../lib/sharedRoom/client";
+import { sharedRoomClient, syncSharedRoomsWithSession } from "../lib/sharedRoom/client";
 import { kstDateKey, useStore } from "../lib/store";
 import { AttendancePopup, type AttendanceAuthGate } from "../components/AttendancePopup";
 
@@ -120,10 +120,25 @@ function RootComponent() {
       // Immediately clear previous account readiness so stale popups/grants can never leak
       setAuthGate({ userId: uid, roomLoaded: false, nicknameReady: false });
 
+      let nickResult: { ok: true; value: string | null } | { ok: false } = {
+        ok: true,
+        value: null,
+      };
+
       await Promise.all([
         syncUserRoomWithSession(uid),
         syncUserDiariesWithSession(uid),
         syncSharedRoomsWithSession(uid),
+        uid
+          ? authClient
+              .currentNickname()
+              .then((v) => {
+                nickResult = { ok: true, value: v };
+              })
+              .catch(() => {
+                nickResult = { ok: false };
+              })
+          : Promise.resolve(),
       ]);
       if (cancelled || syncSeqRef.current !== seq) return;
 
@@ -134,10 +149,8 @@ function RootComponent() {
 
       const roomLoaded = useStore.getState().roomOwnerId === uid;
       let nicknameReady = false;
-      try {
-        const nick = await authClient.currentNickname();
-        if (cancelled || syncSeqRef.current !== seq) return;
-        const trimmed = typeof nick === "string" ? nick.trim() : "";
+      if (nickResult.ok) {
+        const trimmed = typeof nickResult.value === "string" ? nickResult.value.trim() : "";
         if (trimmed) {
           nicknameReady = true;
         } else if (redirectOnboarding && typeof window !== "undefined") {
@@ -146,10 +159,6 @@ function RootComponent() {
             void router.navigate({ to: "/nickname", replace: true });
           }
         }
-      } catch {
-        // Distinguish nickname lookup failure from confirmed unset nickname: do not redirect or grant
-        if (cancelled || syncSeqRef.current !== seq) return;
-        nicknameReady = false;
       }
 
       setAuthGate({ userId: uid, roomLoaded, nicknameReady });
@@ -188,23 +197,33 @@ function RootComponent() {
       window.addEventListener(NICKNAME_UPDATED_EVENT, onNicknameUpdated);
     }
 
+    const onBeforeUnload = () => {
+      sharedRoomClient.leaveLiveSession?.();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeunload", onBeforeUnload);
+    }
+
     Promise.resolve(useStore.persist.rehydrate()).then(async () => {
       if (cancelled) return;
+      // Render persisted local cache immediately without blocking initial screen on network round-trips
+      useStore.setState({ hydrated: true });
+
       if (authClient.connected) {
         const sessionUser = await authClient.getSession();
         if (cancelled) return;
-        const userId = sessionUser?.id ?? null;
-        await syncSessionAndGate(userId, true);
-        if (cancelled) return;
+        let lastSyncedUserId = sessionUser?.id ?? null;
+        void syncSessionAndGate(lastSyncedUserId, true);
         unsubAuth = authClient.onAuthStateChange((nextUser, event) => {
           const nextId = nextUser?.id ?? null;
+          if (event === "INITIAL_SESSION" && nextId === lastSyncedUserId) {
+            return;
+          }
+          lastSyncedUserId = nextId;
           const shouldRedirect =
             event === "SIGNED_IN" || event === "INITIAL_SESSION";
           void syncSessionAndGate(nextId, shouldRedirect);
         });
-      }
-      if (!cancelled) {
-        useStore.setState({ hydrated: true });
       }
     });
 
@@ -214,9 +233,32 @@ function RootComponent() {
       unsubAuth?.();
       if (typeof window !== "undefined") {
         window.removeEventListener(NICKNAME_UPDATED_EVENT, onNicknameUpdated);
+        window.removeEventListener("beforeunload", onBeforeUnload);
       }
+      sharedRoomClient.leaveLiveSession?.();
     };
   }, [router]);
+
+  // Keep shared-room Presence alive across sub-routes (/shared-room/$id, /shared-room/$id/diary, /shop, /memories)
+  // and untrack/close the channel only when navigating outside that shared room.
+  useEffect(() => {
+    const match = pathname.match(/^\/shared-room\/([^/]+)(?:\/([^/]+))?$/);
+    if (!match || !match[1]) {
+      sharedRoomClient.leaveLiveSession?.();
+      return;
+    }
+    const activeRoomId = match[1];
+    const subSegment = match[2];
+    const subPage =
+      subSegment === "diary"
+        ? "diary"
+        : subSegment === "shop"
+          ? "shop"
+          : subSegment === "memories"
+            ? "memories"
+            : "room";
+    sharedRoomClient.setLiveSubPage?.(activeRoomId, subPage);
+  }, [pathname]);
 
   // Single common attendance grant evaluation path on route/readiness transitions
   useEffect(() => {

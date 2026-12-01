@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Btn } from "@/components/ui-kit";
 import { AuthCard, Field, Notice } from "@/components/auth/AuthCard";
 import { authClient, useAuthSession } from "@/lib/auth/client";
@@ -30,6 +30,28 @@ function Login() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    setBusy(false);
+    const resetBusyOnRestore = () => setBusy(false);
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setBusy(false);
+      else setBusy(false);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") setBusy(false);
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("popstate", resetBusyOnRestore);
+    window.addEventListener("focus", resetBusyOnRestore);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+      window.removeEventListener("popstate", resetBusyOnRestore);
+      window.removeEventListener("focus", resetBusyOnRestore);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const next = { email: validateEmail(email), pw: pw ? null : "비밀번호를 입력해 주세요." };
@@ -51,8 +73,10 @@ function Login() {
   const google = async () => {
     setBusy(true);
     setNotice(null);
+    const unlockTimer = window.setTimeout(() => setBusy(false), 3000);
     const r = await authClient.signInWithGoogle();
     if (!r.ok) {
+      window.clearTimeout(unlockTimer);
       setBusy(false);
       setNotice(r.message);
     }

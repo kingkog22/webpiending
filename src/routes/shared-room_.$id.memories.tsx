@@ -22,10 +22,11 @@ export const Route = createFileRoute("/shared-room_/$id/memories")({
 function MemoriesPage() {
   const { id } = Route.useParams();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
+  const st = useStore((s) => sharedStateOf(s, id));
   const diaries = useStore((s) => s.sharedDiaries);
   const comments = useStore((s) => s.sharedComments);
   const memberDays = useStore((s) => s.sharedMemberDays?.[id]);
-  const level = useStore((s) => sharedStateOf(s, id).level ?? 1);
+  const level = st.level ?? 1;
   const badges = useStore((s) => s.sharedBadges?.[id]) ?? {};
   const [tab, setTab] = useState<"quest" | "badge">("quest");
   const [open, setOpen] = useState<BadgeId | null>(null);
@@ -33,7 +34,7 @@ function MemoriesPage() {
   if (!room)
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <TopBar />
+        <TopBar hideWallet />
         <p>공유룸을 찾을 수 없어요.</p>
         <Link to="/shared-room" className="underline">목록으로</Link>
       </div>
@@ -52,7 +53,7 @@ function MemoriesPage() {
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-24">
-      <TopBar title={`${room.name} 추억`} />
+      <TopBar title={`${room.name} 추억`} wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }} />
       <BadgeSync roomId={id} />
       <div className="mx-auto max-w-4xl">
         <Link to="/shared-room/$id" params={{ id }} className="mb-4 inline-block rounded-full bg-card px-4 py-2 text-sm shadow-soft hover:bg-mint">← 공유룸으로</Link>

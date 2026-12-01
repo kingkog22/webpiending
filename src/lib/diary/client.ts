@@ -370,6 +370,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
   // Per-client serialization queue so concurrent createDiary calls never race on first-of-day reward calculation
   let createQueue: Promise<unknown> = Promise.resolve();
   const enqueueCreate = <T>(fn: () => Promise<T>): Promise<T> => {
+    lastDiarySyncedAt = 0;
     const next = createQueue.then(fn, fn);
     createQueue = next.then(
       () => undefined,
@@ -604,6 +605,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         ...updated,
         createdAt: cached ? cached.createdAt : updated.createdAt,
       };
+      lastDiarySyncedAt = 0;
       return { ok: true, data: preserved };
     },
 
@@ -634,6 +636,7 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
         return { ok: false, ...mapSupabaseDiaryError(error) };
       }
 
+      lastDiarySyncedAt = 0;
       return { ok: true, data: undefined };
     },
   };
@@ -642,6 +645,11 @@ export function createSupabaseDiaryClient(client: SupabaseClient<Database>): Dia
 export const diaryClient: DiaryClient = supabase
   ? createSupabaseDiaryClient(supabase)
   : pendingDiaryClient;
+
+const DIARY_SYNC_TTL_MS = 5_000;
+let lastDiarySyncedUserId: string | null = null;
+let lastDiarySyncedAt = 0;
+let inFlightDiarySync: Promise<void> | null = null;
 
 /**
  * Synchronizes the local zustand diary cache with the current authenticated user.
@@ -657,16 +665,51 @@ export async function syncUserDiariesWithSession(
 
   const store = useStore.getState();
   if (!userId) {
+    lastDiarySyncedUserId = null;
+    lastDiarySyncedAt = 0;
     store.clearUserDiaries();
     return;
   }
 
   if (store.diaryOwnerId !== userId) {
+    lastDiarySyncedAt = 0;
     store.setDiariesForUser(userId, []);
   }
 
-  const res = await api.listDiaries();
-  if (res.ok) {
-    useStore.getState().setDiariesForUser(userId, res.data);
+  const isDefaultApi = api === diaryClient;
+  if (
+    isDefaultApi &&
+    lastDiarySyncedUserId === userId &&
+    store.diaryOwnerId === userId &&
+    Date.now() - lastDiarySyncedAt < DIARY_SYNC_TTL_MS
+  ) {
+    return;
   }
+
+  if (isDefaultApi && inFlightDiarySync && lastDiarySyncedUserId === userId) {
+    return inFlightDiarySync;
+  }
+
+  const runSync = (async () => {
+    try {
+      const res = await api.listDiaries();
+      if (res.ok) {
+        useStore.getState().setDiariesForUser(userId, res.data);
+        if (isDefaultApi) {
+          lastDiarySyncedUserId = userId;
+          lastDiarySyncedAt = Date.now();
+        }
+      }
+    } finally {
+      if (isDefaultApi) {
+        inFlightDiarySync = null;
+      }
+    }
+  })();
+
+  if (isDefaultApi) {
+    lastDiarySyncedUserId = userId;
+    inFlightDiarySync = runSync;
+  }
+  return runSync;
 }

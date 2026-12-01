@@ -1,10 +1,25 @@
 // Shared-room economy & permission rules as pure functions.
 // Store actions call these; a future server function can reuse them 1:1 to validate on the server.
-import { FURNITURE, furnitureById, themeById, type ThemeId } from "./catalog";
+import { FURNITURE, SHARED_SHOP_FURNITURE, furnitureById, themeById, type ThemeId } from "./catalog";
 import type { Placement, SharedRoom } from "./store";
 
-/** Clovers granted for the first shared diary of (roomId, authorId, KST date). Confirmed rule. */
-export const SHARED_FIRST_DIARY_CLOVERS = 3;
+/** Clovers granted for the first shared-room visit of (roomId, userId, KST date). Confirmed v2.1 rule (+5). */
+export const SHARED_ATTENDANCE_CLOVERS = 5;
+
+/** Clovers granted for the first shared diary of (roomId, authorId, KST date). Confirmed v2.1 rule (+10). */
+export const SHARED_FIRST_DIARY_CLOVERS = 10;
+
+/** Maximum members allowed in a single shared room (including host). Confirmed v2.1 rule (4). */
+export const SHARED_MAX_MEMBERS = 4;
+
+/** Room name length limits (trimmed). Confirmed v2.1 rule (1..20 chars). */
+export const SHARED_ROOM_NAME_MIN = 1;
+export const SHARED_ROOM_NAME_MAX = 20;
+
+export function isValidSharedRoomName(rawName: string): boolean {
+  const len = rawName.trim().length;
+  return len >= SHARED_ROOM_NAME_MIN && len <= SHARED_ROOM_NAME_MAX;
+}
 
 /** One room's own wallet + furniture + themes. Belongs to the room, never to a member. */
 export interface SharedRoomState {
@@ -18,12 +33,14 @@ export interface SharedRoomState {
   color?: string;
   /** Room expansion level 1..3 (missing = 1). Only ever increases. */
   level?: RoomLevel;
+  /** Optimistic concurrency revision for shared layout saves. */
+  layoutRevision?: number;
 }
 export interface MemberPerms {
   decorate: boolean;
   purchase: boolean;
 }
-/** Reward ledger row — unique key: roomId + userId + date. */
+/** Reward ledger row — unique key: roomId + userId + date (+ type). */
 export interface SharedRewardRecord {
   roomId: string;
   userId: string;
@@ -31,6 +48,7 @@ export interface SharedRewardRecord {
   diaryId: string;
   amount: number;
   at: number;
+  type?: "attendance" | "first_diary";
 }
 
 /** Decor every shared room already showed before stage 4 (kept so existing rooms look the same). */
@@ -59,7 +77,26 @@ export function permsOf(room: SharedRoom | undefined, perms: Record<string, Memb
   return { decorate: !!p?.decorate, purchase: !!p?.purchase };
 }
 
-export const rewardKey = (roomId: string, userId: string, date: string) => `${roomId}|${userId}|${date}`;
+export const rewardKey = (
+  roomId: string,
+  userId: string,
+  date: string,
+  type: "attendance" | "first_diary" = "first_diary",
+) => (type === "first_diary" ? `${roomId}|${userId}|${date}` : `${roomId}|${userId}|${date}|${type}`);
+
+export function shouldGrantAttendanceReward(
+  ledger: SharedRewardRecord[],
+  roomId: string,
+  userId: string,
+  date: string,
+): boolean {
+  const k = rewardKey(roomId, userId, date, "attendance");
+  return !ledger.some(
+    (r) =>
+      r.type === "attendance" &&
+      rewardKey(r.roomId, r.userId, r.date, "attendance") === k,
+  );
+}
 
 export function shouldGrantDiaryReward(
   ledger: SharedRewardRecord[],
@@ -68,8 +105,16 @@ export function shouldGrantDiaryReward(
   userId: string,
   date: string,
 ): boolean {
-  const k = rewardKey(roomId, userId, date);
-  if (ledger.some((r) => rewardKey(r.roomId, r.userId, r.date) === k)) return false;
+  const k = rewardKey(roomId, userId, date, "first_diary");
+  if (
+    ledger.some(
+      (r) =>
+        (r.type ?? "first_diary") === "first_diary" &&
+        rewardKey(r.roomId, r.userId, r.date, "first_diary") === k,
+    )
+  ) {
+    return false;
+  }
   // a diary written that day before the ledger existed also counts as "already first" — no retroactive grant
   return !priorDiaries.some((d) => d.roomId === roomId && d.authorId === userId && d.date === date);
 }
@@ -93,13 +138,20 @@ export function buyThemeFor(st: SharedRoomState, p: MemberPerms, theme: ThemeId)
   return { ok: true, state: { ...st, tickets: st.tickets - cost, ownedThemes: [...st.ownedThemes, theme] } };
 }
 
-// ---- Stage-1 shared-room revamp: free basic furniture, per-kind caps, free room color ----
+// ---- Shared-room economy & furniture rules ----
 
-/** Shared-room economy is off: no new clovers, no purchases. Old wallet/ledger data stays stored untouched. */
-export const SHARED_ECONOMY_ENABLED = false;
+/** Shared-room clover economy is active (attendance +5, first diary +10, 16-item shared furniture shop). */
+export const SHARED_ECONOMY_ENABLED = true;
 
-/** Free in every shared room: regular basic-theme furniture. Limited / reward / special-theme items are NOT included. */
-export const SHARED_FREE_FURNITURE: string[] = FURNITURE.filter((f) => f.theme === "basic" && !f.limited).map((f) => f.id);
+/** Core starter free furniture in every shared room (sofa, desk, chair). */
+export const SHARED_STARTER_FREE_FURNITURE = ["sofa", "desk", "chair"] as const;
+
+/** Free in every shared room: regular basic-theme furniture (excluding 16 shared-shop items & limited items). */
+export const SHARED_FREE_FURNITURE: string[] = FURNITURE.filter(
+  (f) => f.theme === "basic" && !f.limited && !f.sharedShop,
+).map((f) => f.id);
+
+export { SHARED_SHOP_FURNITURE };
 
 /** Max placed count per furniture kind (config — future room levels can raise these). Unlisted owned items: 1. */
 export const SHARED_FURNITURE_LIMITS: Record<string, number> = {

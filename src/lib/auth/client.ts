@@ -235,7 +235,13 @@ async function ensureProfileRow(client: SupabaseClient<Database>, userId: string
   }
 }
 
+const NICKNAME_CACHE_TTL_MS = 15_000;
+let warmSessionUser: AuthSessionUser | null | undefined = undefined;
+let warmNicknameByUserId = new Map<string, string | null>();
+
 export function createSupabaseAuthClient(client: SupabaseClient<Database>): AuthClient {
+  const nicknameCache = new Map<string, { value: string | null; at: number }>();
+  const inFlightNickname = new Map<string, Promise<string | null>>();
   return {
     connected: true,
 
@@ -311,6 +317,10 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
       if (error) {
         return { ok: false, ...mapSupabaseAuthError(error) };
       }
+      nicknameCache.clear();
+      inFlightNickname.clear();
+      warmSessionUser = null;
+      warmNicknameByUserId.clear();
       useStore.getState().resetPersonalStateForGuest();
       return { ok: true, data: undefined };
     },
@@ -381,14 +391,17 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
         return { ok: false, reason: "invalid", message: "로그인이 필요해요. 다시 로그인해 주세요." };
       }
 
+      const trimmedNick = nickname.trim();
       const { error } = await client
         .from("profiles")
-        .upsert({ id: userId, nickname: nickname.trim() }, { onConflict: "id" });
+        .upsert({ id: userId, nickname: trimmedNick }, { onConflict: "id" });
 
       if (error) {
         return { ok: false, ...mapSupabaseAuthError(error) };
       }
 
+      nicknameCache.set(userId, { value: trimmedNick, at: Date.now() });
+      warmNicknameByUserId.set(userId, trimmedNick);
       return { ok: true, data: undefined };
     },
 
@@ -397,25 +410,55 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
       const userId = sessionData.session?.user?.id;
       if (!userId) return null;
 
-      await ensureProfileRow(client, userId);
+      const now = Date.now();
+      const cached = nicknameCache.get(userId);
+      if (cached && cached.value && now - cached.at < NICKNAME_CACHE_TTL_MS) {
+        return cached.value;
+      }
 
-      const { data, error } = await client
-        .from("profiles")
-        .select("nickname")
-        .eq("id", userId)
-        .maybeSingle();
+      const existingInFlight = inFlightNickname.get(userId);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
 
-      if (error || !data) return null;
-      return data.nickname ?? null;
+      const fetchPromise = (async (): Promise<string | null> => {
+        try {
+          const { data, error } = await client
+            .from("profiles")
+            .select("nickname")
+            .eq("id", userId)
+            .maybeSingle();
+
+          if (!error && !data) {
+            void ensureProfileRow(client, userId);
+            return null;
+          }
+          if (error || !data) return null;
+          const val = data.nickname ?? null;
+          nicknameCache.set(userId, { value: val, at: Date.now() });
+          warmNicknameByUserId.set(userId, val);
+          return val;
+        } finally {
+          inFlightNickname.delete(userId);
+        }
+      })();
+
+      inFlightNickname.set(userId, fetchPromise);
+      return fetchPromise;
     },
 
     async getSession() {
       const { data, error } = await client.auth.getSession();
-      if (error || !data.session?.user) return null;
-      return {
+      if (error || !data.session?.user) {
+        warmSessionUser = null;
+        return null;
+      }
+      const sessionUser: AuthSessionUser = {
         id: data.session.user.id,
         email: data.session.user.email ?? null,
       };
+      warmSessionUser = sessionUser;
+      return sessionUser;
     },
 
     onAuthStateChange(listener) {
@@ -423,6 +466,11 @@ export function createSupabaseAuthClient(client: SupabaseClient<Database>): Auth
         const user = session?.user
           ? { id: session.user.id, email: session.user.email ?? null }
           : null;
+        warmSessionUser = user;
+        if (!user) {
+          nicknameCache.clear();
+          warmNicknameByUserId.clear();
+        }
         listener(user, event);
       });
       return () => {
@@ -448,9 +496,13 @@ function hasRecoveryUrlIndicator(): boolean {
  * password recovery state, and provides a clean signOut action.
  */
 export function useAuthSession() {
-  const [user, setUser] = useState<AuthSessionUser | null>(null);
-  const [nickname, setNickname] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(authClient.connected);
+  const [user, setUser] = useState<AuthSessionUser | null>(() => warmSessionUser ?? null);
+  const [nickname, setNickname] = useState<string | null>(() =>
+    warmSessionUser ? (warmNicknameByUserId.get(warmSessionUser.id) ?? null) : null,
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => authClient.connected && warmSessionUser === undefined,
+  );
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(hasRecoveryUrlIndicator);
 
   const refresh = useCallback(async () => {
@@ -480,6 +532,10 @@ export function useAuthSession() {
       setUser(nextUser);
       if (event === "PASSWORD_RECOVERY") {
         setIsPasswordRecovery(true);
+      }
+      if (event === "INITIAL_SESSION") {
+        setLoading(false);
+        return;
       }
       if (nextUser) {
         void authClient.currentNickname().then(setNickname);
