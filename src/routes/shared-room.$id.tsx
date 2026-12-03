@@ -6,7 +6,7 @@ import type { MemberMotion } from "@/components/room/Room3D";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, TopBar } from "@/components/ui-kit";
 import { authClient } from "@/lib/auth/client";
-import { ROOM_COLORS, SHARED_SHOP_FURNITURE, furnitureById } from "@/lib/catalog";
+import { ROOM_COLORS, furnitureById } from "@/lib/catalog";
 import { findFreeSpot, removePlacement, rotatePlacement } from "@/lib/placement";
 import {
   SHARED_ATTENDANCE_CLOVERS,
@@ -60,7 +60,6 @@ function SharedRoomPage() {
   const renameRoom = useStore((s) => s.renameSharedRoom);
   const deleteRoom = useStore((s) => s.deleteSharedRoom);
   const claimAttendance = useStore((s) => s.claimSharedRoomAttendance);
-  const buySharedFurniture = useStore((s) => s.sharedBuyFurniture);
   const setPlacements = useStore((s) => s.sharedSetPlacements);
   const setColor = useStore((s) => s.sharedSetColor);
   const setPerms = useStore((s) => s.setMemberPerms);
@@ -86,7 +85,6 @@ function SharedRoomPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [invOpen, setInvOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
-  const [shopOpen, setShopOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [transferTarget, setTransferTarget] = useState<{ id: string; name: string } | null>(null);
@@ -560,9 +558,9 @@ function SharedRoomPage() {
         </ul>
         <Link to="/shared-room/$id/diary" params={{ id: room.id }} className="mt-3 block rounded-2xl bg-butter px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">📔 공유룸 일기·캘린더</Link>
         <Link to="/shared-room/$id/memories" params={{ id: room.id }} className="mt-2 block rounded-2xl bg-mint px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">🌟 우리의 추억</Link>
-        <button onClick={() => setShopOpen(true)} className="mt-2 w-full rounded-2xl bg-pink px-3 py-2 font-display text-sm transition hover:-translate-y-0.5">
+        <Link to="/shared-room/$id/shop" params={{ id: room.id }} className="mt-2 block rounded-2xl bg-pink px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">
           🛒 공유룸 가구 상점
-        </button>
+        </Link>
         <BadgeSync roomId={room.id} />
 
         <div className="mt-4 rounded-2xl bg-butter/60 p-3 text-xs" aria-label="방 확장">
@@ -676,53 +674,11 @@ function SharedRoomPage() {
               >
                 {otherEditorName ? `🛠️ ${otherEditorName}님 꾸미는 중` : `🪑 가구 꾸미기${!my.decorate ? " 🔒" : ""}`}
               </Btn>
-              <Btn variant="soft" onClick={() => setShopOpen(true)}>🛒 가구 상점</Btn>
               <span className="rounded-full bg-card px-4 py-2 text-center text-xs shadow-soft">바닥 클릭: 걷기 · 🛋️ 가구 클릭: 이용 · 🚪 문: 이동</span>
             </>
           )}
         </div>
       </div>
-
-      <Modal open={shopOpen} onClose={() => setShopOpen(false)}>
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-2xl">🛒 공유룸 가구 상점</h2>
-          <span className="rounded-full bg-mint px-3 py-1 font-display text-sm">🍀 {st.clovers}</span>
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {isHost
-            ? "공유룸 클로버로 특별한 놀이·파티 가구 16종을 구매할 수 있어요."
-            : "가구 구매는 방장만 할 수 있어요. 구매한 가구는 꾸미기 권한이 있는 멤버가 배치할 수 있어요."}
-        </p>
-        <div className="mt-4 grid max-h-80 grid-cols-2 gap-2.5 overflow-y-auto pr-1">
-          {SHARED_SHOP_FURNITURE.map((f) => {
-            const owned = st.owned.includes(f.id);
-            const canBuy = isHost && !owned && st.clovers >= f.price;
-            return (
-              <div key={f.id} className="flex flex-col justify-between rounded-2xl bg-muted p-3 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="text-2xl">{f.emoji}</span>
-                  <div>
-                    <div className="font-display text-sm">{f.name}</div>
-                    <div className="text-muted-foreground">🍀 {f.price} 클로버</div>
-                  </div>
-                </div>
-                <button
-                  disabled={!canBuy}
-                  onClick={() => {
-                    const res = buySharedFurniture(room.id, f.id);
-                    if (res === "ok") flash(`${f.name}을(를) 구매했어요! 가구 꾸미기에서 놓아보세요.`);
-                    else if (res === "funds") flash("공유룸 클로버가 부족해요.");
-                    else if (res === "perm") flash("방장만 가구를 구매할 수 있어요.");
-                  }}
-                  className="mt-2 w-full rounded-xl bg-card py-1.5 font-display text-xs transition hover:bg-pink disabled:opacity-50"
-                >
-                  {owned ? "보유 중" : isHost ? (st.clovers >= f.price ? "구매하기" : "클로버 부족") : "방장 전용"}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      </Modal>
 
       <Modal open={permOpen} onClose={() => { setPermOpen(false); setTransferTarget(null); }}>
         <h2 className="mb-1 text-center font-display text-2xl">멤버 권한 관리</h2>

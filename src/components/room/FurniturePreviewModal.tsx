@@ -76,6 +76,10 @@ export interface FurniturePreviewModalProps {
   onInstall?: ((furnitureId: string) => void) | undefined;
   /** Theme ID applied to the previewed furniture model */
   themeId?: ThemeId | undefined;
+  /** Hide the seasonal/basic theme badge when previewing theme-independent furniture (e.g. shared room shop) */
+  hideThemeBadge?: boolean | undefined;
+  /** Optional custom guidance notice overriding the default personal-room notice */
+  noticeText?: string | undefined;
   /** Optional custom footer slot */
   footerSlot?: ReactNode | undefined;
 }
@@ -95,6 +99,8 @@ export function FurniturePreviewModal({
   onBuy,
   onInstall,
   themeId = "basic",
+  hideThemeBadge = false,
+  noticeText,
   footerSlot,
 }: FurniturePreviewModalProps) {
   if (!open || !furnitureId) return null;
@@ -129,14 +135,16 @@ export function FurniturePreviewModal({
                   🍀 {currentDef.price}
                 </span>
               )}
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-display ${
-                  themeOwned ? "bg-butter/80 text-foreground" : "bg-muted text-muted-foreground"
-                }`}
-              >
-                {themeDef.emoji} {themeDef.name}
-                {!themeOwned && " 🔒"}
-              </span>
+              {!hideThemeBadge && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-display ${
+                    themeOwned ? "bg-butter/80 text-foreground" : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {themeDef.emoji} {themeDef.name}
+                  {!themeOwned && " 🔒"}
+                </span>
+              )}
             </div>
             <span className="text-xs text-muted-foreground">
               {placementLabel(currentDef)}
@@ -183,7 +191,7 @@ export function FurniturePreviewModal({
               : "bg-cream/80 text-muted-foreground"
           }`}
         >
-          {notice.text}
+          {noticeText ?? notice.text}
         </div>
 
         {/* Footer: Purchase / Install Button & Close Button */}

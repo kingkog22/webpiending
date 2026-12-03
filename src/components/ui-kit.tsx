@@ -12,6 +12,7 @@ export function TopBar({
   hideWallet = false,
   showRewards,
   showBack = true,
+  backLabel,
   onBack,
 }: {
   title?: string;
@@ -19,6 +20,7 @@ export function TopBar({
   hideWallet?: boolean;
   showRewards?: boolean;
   showBack?: boolean;
+  backLabel?: string | undefined;
   onBack?: (() => void) | undefined;
 }) {
   const router = useRouter();
@@ -86,10 +88,10 @@ export function TopBar({
             <button
               type="button"
               onClick={handleBack}
-              aria-label="이전 화면"
+              aria-label={backLabel ?? "이전 화면"}
               className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft transition hover:bg-secondary sm:px-4 sm:py-2"
             >
-              ←<span className="hidden sm:inline"> 이전 화면</span>
+              ←<span className="hidden sm:inline"> {backLabel ?? "이전 화면"}</span>
             </button>
           )}
           {showRewardsLink && <Link to="/rewards" aria-label="나의 보상" className="rounded-full border-2 border-border bg-card px-3 py-1.5 text-sm shadow-soft hover:bg-mint sm:px-4 sm:py-2">🎁<span className="hidden sm:inline"> 나의 보상</span></Link>}
