@@ -23,6 +23,13 @@ export interface AutoFitCameraResult {
   azimuthRad: number;
 }
 
+/** Optional per-furniture preview camera angle overrides so 1-person themed chairs show rich front-diagonal quarter-view depth. */
+export const PREVIEW_CAMERA_OVERRIDES: Record<string, { elevationRad?: number; azimuthRad?: number }> = {
+  bunnybeanbag: { elevationRad: 0.28, azimuthRad: 0.56 },
+  bearbeanbag: { elevationRad: 0.28, azimuthRad: 0.56 },
+  leafchair: { elevationRad: 0.28, azimuthRad: 0.56 },
+};
+
 /**
  * Computes the exact camera framing from a 3D model's Bounding Box size [width, height, depth]
  * and the viewport aspect ratio (width / height).
@@ -35,6 +42,7 @@ export function computeAutoFitCamera(
   aspect: number,
   fovDeg = 36,
   marginRatio = 0.18,
+  angleOverride?: { elevationRad?: number; azimuthRad?: number },
 ): AutoFitCameraResult {
   const w = Math.max(0.15, boxSize[0]);
   const rawH = Math.max(0.005, boxSize[1]);
@@ -47,8 +55,8 @@ export function computeAutoFitCamera(
   const radiusXZ = Math.hypot(w, d) / 2;
 
   // Use a slightly higher elevation angle for flat items (like rug/cushion) and a balanced 20° angle for tall/standard furniture
-  const elevationRad = h < 0.22 ? 0.58 : 0.35;
-  const azimuthRad = 0.64; // ~36.7° 3/4 front-side view
+  const elevationRad = angleOverride?.elevationRad ?? (h < 0.22 ? 0.58 : 0.35);
+  const azimuthRad = angleOverride?.azimuthRad ?? 0.64; // ~36.7° 3/4 front-side view
 
   const sinEl = Math.sin(elevationRad);
   const cosEl = Math.cos(elevationRad);
@@ -142,7 +150,13 @@ function AutoFitScene({
     }
 
     const aspect = size.width > 0 && size.height > 0 ? size.width / size.height : 1;
-    const nextFit = computeAutoFitCamera(measuredSizeRef.current, aspect, 36, 0.18);
+    const nextFit = computeAutoFitCamera(
+      measuredSizeRef.current,
+      aspect,
+      36,
+      0.18,
+      PREVIEW_CAMERA_OVERRIDES[furnitureId],
+    );
     setFit(nextFit);
 
     const d = nextFit.distance;

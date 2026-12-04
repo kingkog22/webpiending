@@ -124,7 +124,7 @@ export type BuyResult = { ok: true; state: SharedRoomState } | { ok: false; reas
 export function buyFurnitureFor(st: SharedRoomState, p: MemberPerms, furnitureId: string): BuyResult {
   const f = furnitureById(furnitureId);
   if (!p.purchase) return { ok: false, reason: "perm" };
-  if (!f || f.price <= 0) return { ok: false, reason: "invalid" };
+  if (!f || !f.sharedShop || f.price <= 0 || f.retired) return { ok: false, reason: "invalid" };
   if (st.owned.includes(furnitureId)) return { ok: false, reason: "owned" };
   if (st.clovers < f.price) return { ok: false, reason: "funds" };
   return { ok: true, state: { ...st, clovers: st.clovers - f.price, owned: [...st.owned, furnitureId] } };
@@ -140,15 +140,15 @@ export function buyThemeFor(st: SharedRoomState, p: MemberPerms, theme: ThemeId)
 
 // ---- Shared-room economy & furniture rules ----
 
-/** Shared-room clover economy is active (attendance +5, first diary +10, 16-item shared furniture shop). */
+/** Shared-room clover economy is active (attendance +5, first diary +10, 21-item shared furniture shop). */
 export const SHARED_ECONOMY_ENABLED = true;
 
 /** Core starter free furniture in every shared room (sofa, desk, chair). */
 export const SHARED_STARTER_FREE_FURNITURE = ["sofa", "desk", "chair"] as const;
 
-/** Free in every shared room: regular basic-theme furniture (excluding 16 shared-shop items & limited items). */
+/** Free in every shared room: regular basic-theme furniture (excluding shared-shop, retired & limited items). */
 export const SHARED_FREE_FURNITURE: string[] = FURNITURE.filter(
-  (f) => f.theme === "basic" && !f.limited && !f.sharedShop,
+  (f) => f.theme === "basic" && !f.limited && !f.sharedShop && !f.retired,
 ).map((f) => f.id);
 
 export { SHARED_SHOP_FURNITURE };
@@ -193,10 +193,12 @@ export function canExpand(room: SharedRoom | undefined, st: SharedRoomState, use
   return { ok: true, next };
 }
 
-/** Usable = free basic set + items this room bought before. Limited items are excluded: the old default
- *  "owned" list swept in every price-0 item (incl. limited ones) by accident — shared rooms never earned them. */
+/** Usable = free basic set + items this room bought before. Unknown/deleted and limited items are safely filtered out. */
 export const sharedAvailableFurniture = (st: SharedRoomState) =>
-  Array.from(new Set([...SHARED_FREE_FURNITURE, ...st.owned])).filter((id) => !furnitureById(id)?.limited);
+  Array.from(new Set([...SHARED_FREE_FURNITURE, ...st.owned])).filter((id) => {
+    const def = furnitureById(id);
+    return Boolean(def) && !def!.limited;
+  });
 
 export const countPlaced = (placements: Placement[], id: string) => placements.filter((p) => p.furnitureId === id).length;
 

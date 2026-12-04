@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Sparkles } from "@react-three/drei";
 import { MAPLE_STEM, MAPLE_VEINS, traceMapleOutline } from "./mapleLeaf";
+import { SculptedBeanbag, renderSharedShopFurniture } from "./sharedShopFurniture";
 import { getThemeDesignSpec, getThemeFurnitureTokens, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 
 /** Theme-aware furniture color tokens — basic room look now, extensible for spring/summer/autumn/winter. */
@@ -709,6 +710,398 @@ export function Door({ onClick, look }: { onClick?: (() => void) | undefined; lo
 const isLegacyLook = (themeId?: string | undefined, shared?: boolean | undefined) =>
   !!shared || themeId === "witch" || themeId === "princess" || themeId === "christmas";
 
+type BookshelfTokens = ReturnType<typeof getThemeFurnitureTokens>;
+
+/** 3D hardcover standing book with distinct covers, front spine, recessed cream page block, and spine bands. */
+function BookshelfBook({
+  p,
+  w,
+  h,
+  d,
+  color,
+  bandColor,
+  rotZ,
+  hasLabel = false,
+}: {
+  p: [number, number, number];
+  w: number;
+  h: number;
+  d: number;
+  color: string;
+  bandColor: string;
+  rotZ?: number | undefined;
+  hasLabel?: boolean | undefined;
+}) {
+  const coverT = 0.011;
+  const spineD = 0.018;
+  const sideD = Math.max(0.06, d - spineD);
+  const pageW = Math.max(0.016, w - coverT * 2 - 0.002);
+  const pageH = Math.max(0.06, h - 0.018);
+  const pageD = Math.max(0.05, sideD - 0.012);
+  const spineZ = (d - spineD) / 2;
+  const sideZ = -spineD / 2;
+
+  return (
+    <group position={p} {...(rotZ ? { rotation: [0, 0, rotZ] } : {})}>
+      {/* Front spine */}
+      <RBox p={[0, 0, spineZ]} s={[w, h, spineD]} c={color} rad={0.006} r={0.82} />
+      {/* Left & right hardcover boards */}
+      <RBox p={[-(w - coverT) / 2, 0, sideZ]} s={[coverT, h, sideD]} c={color} rad={0.004} r={0.84} />
+      <RBox p={[(w - coverT) / 2, 0, sideZ]} s={[coverT, h, sideD]} c={color} rad={0.004} r={0.84} />
+      {/* Cream paper page block visible from top & rear quarter views */}
+      <mesh position={[0, 0, sideZ - 0.002]} castShadow receiveShadow>
+        <boxGeometry args={[pageW, pageH, pageD]} />
+        <Mat color="#FFF8EC" rough={0.92} />
+      </mesh>
+      {/* Decorative spine bands */}
+      <mesh position={[0, h * 0.28, d / 2 + 0.002]}>
+        <boxGeometry args={[w * 0.84, 0.016, 0.004]} />
+        <Mat color={bandColor} rough={0.76} />
+      </mesh>
+      <mesh position={[0, -h * 0.28, d / 2 + 0.002]}>
+        <boxGeometry args={[w * 0.84, 0.016, 0.004]} />
+        <Mat color={bandColor} rough={0.76} />
+      </mesh>
+      {hasLabel && (
+        <mesh position={[0, 0.02, d / 2 + 0.0025]}>
+          <boxGeometry args={[w * 0.62, 0.048, 0.004]} />
+          <Mat color="#FFF8EC" rough={0.88} />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+/** 3D hardcover book lying flat with recessed cream pages and spine band detail. */
+function HorizontalBookshelfBook({
+  p,
+  w,
+  h,
+  d,
+  color,
+  bandColor,
+  rotY = 0,
+}: {
+  p: [number, number, number];
+  w: number;
+  h: number;
+  d: number;
+  color: string;
+  bandColor: string;
+  rotY?: number | undefined;
+}) {
+  const coverT = 0.009;
+  const spineD = 0.016;
+  const bodyD = Math.max(0.05, d - spineD);
+  return (
+    <group position={p} rotation={[0, rotY, 0]}>
+      <RBox p={[0, 0, (d - spineD) / 2]} s={[w, h, spineD]} c={color} rad={0.005} r={0.82} />
+      <RBox p={[0, (h - coverT) / 2, -spineD / 2]} s={[w, coverT, bodyD]} c={color} rad={0.004} r={0.84} />
+      <RBox p={[0, -(h - coverT) / 2, -spineD / 2]} s={[w, coverT, bodyD]} c={color} rad={0.004} r={0.84} />
+      <mesh position={[0, 0, -spineD / 2 - 0.002]} castShadow receiveShadow>
+        <boxGeometry args={[w - 0.014, Math.max(0.014, h - coverT * 2 - 0.002), bodyD - 0.01]} />
+        <Mat color="#FFF8EC" rough={0.92} />
+      </mesh>
+      <mesh position={[-w * 0.28, 0, d / 2 + 0.002]}>
+        <boxGeometry args={[0.015, h * 0.82, 0.004]} />
+        <Mat color={bandColor} rough={0.76} />
+      </mesh>
+      <mesh position={[w * 0.28, 0, d / 2 + 0.002]}>
+        <boxGeometry args={[0.015, h * 0.82, 0.004]} />
+        <Mat color={bandColor} rough={0.76} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Miniature potted plant accent for the middle bookshelf bay using sculpted leaf blades. */
+function BookshelfMiniPlant({ p, S }: { p: [number, number, number]; S: BookshelfTokens }) {
+  const leafGeo = getFlowerLeafGeo();
+  const leafSpecs: Array<[number, number, number, number, string]> = [
+    [0.2, 0.62, 0.165, 1.45, "#8EB87C"],
+    [1.35, 0.7, 0.172, 1.5, "#A5C892"],
+    [2.45, 0.58, 0.162, 1.38, "#8EB87C"],
+    [3.55, 0.68, 0.17, 1.48, "#B8D69B"],
+    [4.65, 0.6, 0.165, 1.42, "#9CC089"],
+    [5.65, 0.72, 0.175, 1.35, "#A5C892"],
+    [0.85, 1.05, 0.188, 1.15, "#C2DF9F"],
+    [3.0, 1.08, 0.19, 1.15, "#B3D196"],
+    [5.1, 1.02, 0.185, 1.1, "#C2DF9F"],
+  ];
+
+  return (
+    <group position={p}>
+      {/* Rounded ceramic pot + rim + soil */}
+      <mesh position={[0, 0.078, 0]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.084, 0.064, 0.156, 20]} />
+        <Mat color="#E9B9A2" rough={0.78} />
+      </mesh>
+      <mesh position={[0, 0.152, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+        <torusGeometry args={[0.082, 0.012, 10, 22]} />
+        <Mat color={S.ivory} rough={0.76} />
+      </mesh>
+      <mesh position={[0, 0.076, 0]}>
+        <cylinderGeometry args={[0.078, 0.074, 0.022, 18]} />
+        <Mat color={S.ivory} rough={0.82} />
+      </mesh>
+      <mesh position={[0, 0.148, 0]}>
+        <cylinderGeometry args={[0.072, 0.072, 0.014, 16]} />
+        <Mat color="#7B5E47" rough={0.95} />
+      </mesh>
+      {/* Sculpted foliage rosette */}
+      {leafSpecs.map(([yaw, tilt, y, sc, col], idx) => (
+        <group key={idx} position={[0, y, 0]} rotation={[0, yaw, 0]}>
+          <mesh geometry={leafGeo} position={[0.008, 0, 0]} rotation={[0, 0, tilt]} scale={[sc, sc, sc]} castShadow>
+            <Mat color={col} rough={0.82} />
+          </mesh>
+        </group>
+      ))}
+      {/* Two dainty pastel flower buds */}
+      {([
+        [0.026, 0.255, 0.018, -0.14, 0.12, S.pink],
+        [-0.024, 0.242, -0.016, 0.12, -0.16, "#F6E2B3"],
+      ] as [number, number, number, number, number, string][]).map(([x, y, z, rx, rz, col], idx) => (
+        <group key={idx} position={[x, y, z]} rotation={[rx, 0, rz]}>
+          <mesh position={[0, -0.045, 0]}>
+            <cylinderGeometry args={[0.005, 0.006, 0.09, 8]} />
+            <Mat color="#7EA66E" rough={0.84} />
+          </mesh>
+          <mesh position={[0, 0.004, 0]} castShadow>
+            <sphereGeometry args={[0.022, 12, 10]} />
+            <Mat color={col} rough={0.8} />
+          </mesh>
+          <mesh position={[0, 0.014, 0.014]}>
+            <sphereGeometry args={[0.009, 10, 8]} />
+            <Mat color="#FFF5D6" rough={0.78} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Dimensional 3-tier wooden bookshelf with recessed beadboard back panel,
+ * distinct outer & front-edge frame moldings, varied 3D hardcover books,
+ * leaning books, a woven cream storage basket, potted plant, and shelf ornaments.
+ * Exact footprint [1.4, 0.6] and flat top surface at y = 1.80m.
+ */
+function BookshelfModel({ S }: { S: BookshelfTokens }) {
+  const frameEdge = "#BA9369";
+  const backPanel = "#EFE2D1";
+  const backGroove = "#E2D1BC";
+  const woodBook = "#E4C7A6";
+  const butterBook = "#F5E1B3";
+  const peachBook = "#EAB7A5";
+
+  return (
+    <group>
+      {/* 4 tapered rounded wooden feet (floor contact at y = 0) */}
+      {([[-0.58, -0.21], [0.58, -0.21], [-0.58, 0.21], [0.58, 0.21]] as [number, number][]).map(([x, z], i) => (
+        <group key={i} position={[x, 0, z]}>
+          <mesh position={[0, 0.042, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.042, 0.032, 0.084, 14]} />
+            <Mat color={S.woodTrim} rough={0.8} />
+          </mesh>
+          <mesh position={[0, 0.01, 0]}>
+            <cylinderGeometry args={[0.034, 0.035, 0.02, 12]} />
+            <Mat color={frameEdge} rough={0.84} />
+          </mesh>
+        </group>
+      ))}
+      {/* Front & side under-base apron rails */}
+      <RBox p={[0, 0.064, 0.215]} s={[1.14, 0.036, 0.03]} c={S.woodTrim} rad={0.01} r={0.82} />
+      <RBox p={[0, 0.064, -0.215]} s={[1.14, 0.036, 0.03]} c={S.woodTrim} rad={0.01} r={0.82} />
+
+      {/* Recessed cream back panel + subtle vertical beadboard paneling */}
+      <RBox p={[0, 0.935, -0.248]} s={[1.3, 1.66, 0.038]} c={backPanel} rad={0.012} r={0.9} />
+      {[-0.44, -0.22, 0, 0.22, 0.44].map((x) => (
+        <mesh key={x} position={[x, 0.935, -0.227]} receiveShadow>
+          <boxGeometry args={[0.012, 1.62, 0.006]} />
+          <Mat color={backGroove} rough={0.92} />
+        </mesh>
+      ))}
+
+      {/* Left & right thick side walls + crisp front edge moldings */}
+      <RBox p={[-0.655, 0.935, -0.005]} s={[0.076, 1.66, 0.54]} c={S.wood} rad={0.02} r={0.78} />
+      <RBox p={[0.655, 0.935, -0.005]} s={[0.076, 1.66, 0.54]} c={S.wood} rad={0.02} r={0.78} />
+      <RBox p={[-0.655, 0.935, 0.258]} s={[0.08, 1.64, 0.026]} c={frameEdge} rad={0.009} r={0.8} />
+      <RBox p={[0.655, 0.935, 0.258]} s={[0.08, 1.64, 0.026]} c={frameEdge} rad={0.009} r={0.8} />
+
+      {/* Bottom base shelf (top surface at y = 0.14m) + front molding */}
+      <RBox p={[0, 0.11, 0]} s={[1.38, 0.06, 0.56]} c={S.wood} rad={0.02} r={0.78} />
+      <RBox p={[0, 0.11, 0.272]} s={[1.38, 0.044, 0.024]} c={frameEdge} rad={0.01} r={0.8} />
+
+      {/* Middle shelf 1 (top at y = 0.684m) & shelf 2 (top at y = 1.229m) with distinct front trims */}
+      <RBox p={[0, 0.66, -0.005]} s={[1.26, 0.048, 0.52]} c={S.wood} rad={0.014} r={0.78} />
+      <RBox p={[0, 0.66, 0.252]} s={[1.24, 0.05, 0.024]} c={frameEdge} rad={0.009} r={0.8} />
+      <RBox p={[0, 1.205, -0.005]} s={[1.26, 0.048, 0.52]} c={S.wood} rad={0.014} r={0.78} />
+      <RBox p={[0, 1.205, 0.252]} s={[1.24, 0.05, 0.024]} c={frameEdge} rad={0.009} r={0.8} />
+
+      {/* Top crown shelf (exact top surface at y = 1.80m for placing top props) + under-crown molding */}
+      <RBox p={[0, 1.765, 0]} s={[1.4, 0.07, 0.58]} c={S.wood} rad={0.024} r={0.76} />
+      <RBox p={[0, 1.72, 0]} s={[1.33, 0.028, 0.54]} c={frameEdge} rad={0.01} r={0.8} />
+
+      {/* Staggered vertical bay dividers with crisp front trim strips */}
+      {([
+        [0.16, 0.388, 0.496],
+        [-0.18, 0.932, 0.496],
+        [0.18, 1.479, 0.5],
+      ] as [number, number, number][]).map(([x, y, h], idx) => (
+        <group key={idx} position={[x, y, 0]}>
+          <RBox p={[0, 0, -0.01]} s={[0.042, h, 0.48]} c={S.woodTrim} rad={0.01} r={0.8} />
+          <RBox p={[0, 0, 0.232]} s={[0.044, h - 0.006, 0.018]} c={frameEdge} rad={0.006} r={0.8} />
+        </group>
+      ))}
+
+      {/* ================= ROW 1 (Bottom bay, floor y = 0.14) ================= */}
+      {/* 6 varied standing books + 1 leaning book on left */}
+      <BookshelfBook p={[-0.555, 0.14 + 0.195, 0.032]} w={0.082} h={0.39} d={0.31} color={S.pink} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[-0.47, 0.14 + 0.175, 0.022]} w={0.072} h={0.35} d={0.29} color={S.ivory} bandColor={S.woodTrim} />
+      <BookshelfBook p={[-0.382, 0.14 + 0.21, 0.04]} w={0.088} h={0.42} d={0.32} color={S.blue} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[-0.295, 0.14 + 0.165, 0.018]} w={0.07} h={0.33} d={0.28} color={woodBook} bandColor={S.ivory} />
+      <BookshelfBook p={[-0.214, 0.14 + 0.19, 0.032]} w={0.078} h={0.38} d={0.31} color={S.sage} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[-0.132, 0.14 + 0.18, 0.026]} w={0.072} h={0.36} d={0.3} color={S.lavender} bandColor={S.ivory} />
+      {/* Leaning book resting casually against the standing row */}
+      <BookshelfBook p={[-0.018, 0.313, 0.028]} w={0.068} h={0.34} d={0.295} color={butterBook} bandColor={S.woodTrim} rotZ={0.24} />
+
+      {/* Right compartment: cozy cream woven storage basket with wood lid & front tab handle */}
+      <group position={[0.4, 0.14, 0.035]}>
+        <RBox p={[0, 0.125, 0]} s={[0.35, 0.25, 0.35]} c={S.ivory} rad={0.026} r={0.9} />
+        <RBox p={[0, 0.06, 0]} s={[0.356, 0.018, 0.356]} c={S.cream} rad={0.006} r={0.9} />
+        <RBox p={[0, 0.165, 0]} s={[0.356, 0.018, 0.356]} c={S.cream} rad={0.006} r={0.9} />
+        <RBox p={[0, 0.264, 0]} s={[0.37, 0.036, 0.37]} c={S.wood} rad={0.014} r={0.8} />
+        {/* Front wooden label & pull handle */}
+        <RBox p={[0, 0.165, 0.178]} s={[0.11, 0.044, 0.014]} c={S.woodTrim} rad={0.008} r={0.8} />
+        <RBox p={[0, 0.165, 0.186]} s={[0.074, 0.016, 0.01]} c={S.ivory} rad={0.005} r={0.85} />
+      </group>
+
+      {/* ================= ROW 2 (Middle bay, floor y = 0.684) ================= */}
+      {/* Left compartment: miniature potted plant + small framed desk postcard */}
+      <BookshelfMiniPlant p={[-0.45, 0.684, 0.04]} S={S} />
+      <group position={[-0.285, 0.684, -0.025]} rotation={[0, -0.24, 0]}>
+        <group position={[0, 0.078, 0]} rotation={[-0.14, 0, 0]}>
+          <RBox p={[0, 0, 0]} s={[0.115, 0.145, 0.02]} c={S.wood} rad={0.007} r={0.8} />
+          <mesh position={[0, 0, 0.011]}>
+            <boxGeometry args={[0.088, 0.118, 0.004]} />
+            <Mat color={S.ivory} rough={0.9} />
+          </mesh>
+          {/* Miniature pastel hill & sun artwork inside frame */}
+          <mesh position={[0, -0.032, 0.014]}>
+            <boxGeometry args={[0.08, 0.042, 0.003]} />
+            <Mat color={S.sage} rough={0.88} />
+          </mesh>
+          <mesh position={[0.018, 0.024, 0.014]}>
+            <sphereGeometry args={[0.015, 10, 10]} />
+            <Mat color={butterBook} rough={0.84} />
+          </mesh>
+        </group>
+        <RBox p={[0, 0.055, -0.028]} s={[0.026, 0.11, 0.012]} c={S.woodTrim} rad={0.004} r={0.82} rot={[0.32, 0, 0]} />
+      </group>
+
+      {/* Right compartment: 6 varied pastel/wood books + leaning peach book + wooden arch bookend */}
+      <BookshelfBook p={[-0.1, 0.684 + 0.185, 0.03]} w={0.076} h={0.37} d={0.31} color={butterBook} bandColor={S.woodTrim} />
+      <BookshelfBook p={[-0.018, 0.684 + 0.205, 0.04]} w={0.074} h={0.41} d={0.32} color={S.sage} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[0.064, 0.684 + 0.17, 0.02]} w={0.08} h={0.34} d={0.29} color={S.pink} bandColor={S.ivory} />
+      <BookshelfBook p={[0.15, 0.684 + 0.2, 0.036]} w={0.082} h={0.4} d={0.32} color={S.blue} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[0.232, 0.684 + 0.175, 0.024]} w={0.068} h={0.35} d={0.3} color={S.ivory} bandColor={S.woodTrim} />
+      <BookshelfBook p={[0.312, 0.684 + 0.19, 0.032]} w={0.078} h={0.38} d={0.31} color={S.lavender} bandColor={S.ivory} hasLabel />
+      {/* Leaning book + tiny wooden bookend stop */}
+      <BookshelfBook p={[0.435, 0.859, 0.03]} w={0.07} h={0.345} d={0.3} color={peachBook} bandColor={S.ivory} rotZ={0.25} />
+      <group position={[0.552, 0.684, 0.03]}>
+        <RBox p={[0, 0.014, 0]} s={[0.076, 0.028, 0.14]} c={S.woodTrim} rad={0.008} r={0.8} />
+        <RBox p={[0.012, 0.095, 0]} s={[0.044, 0.14, 0.11]} c={S.wood} rad={0.016} r={0.8} />
+      </group>
+
+      {/* ================= ROW 3 (Top bay, floor y = 1.229) ================= */}
+      {/* Left compartment: 5 standing books + horizontal book stack topped by a cute mini tabletop clock */}
+      <BookshelfBook p={[-0.555, 1.229 + 0.2, 0.035]} w={0.08} h={0.4} d={0.32} color={S.lavender} bandColor={S.ivory} hasLabel />
+      <BookshelfBook p={[-0.472, 1.229 + 0.175, 0.024]} w={0.074} h={0.35} d={0.3} color={S.pink} bandColor={S.ivory} />
+      <BookshelfBook p={[-0.39, 1.229 + 0.19, 0.032]} w={0.076} h={0.38} d={0.31} color={S.ivory} bandColor={S.woodTrim} hasLabel />
+      <BookshelfBook p={[-0.308, 1.229 + 0.165, 0.018]} w={0.074} h={0.33} d={0.29} color={S.sage} bandColor={S.ivory} />
+      <BookshelfBook p={[-0.226, 1.229 + 0.185, 0.03]} w={0.078} h={0.37} d={0.31} color={woodBook} bandColor={S.ivory} />
+
+      {/* Horizontal book stack + mini pastel alarm clock */}
+      <group position={[-0.015, 1.229, 0.03]}>
+        <HorizontalBookshelfBook p={[0, 0.028, 0]} w={0.25} h={0.056} d={0.22} color={S.blue} bandColor={S.ivory} rotY={-0.06} />
+        <HorizontalBookshelfBook p={[0.006, 0.08, 0.004]} w={0.215} h={0.048} d={0.195} color={butterBook} bandColor={S.woodTrim} rotY={0.08} />
+        {/* Cute mini round cream-pink clock */}
+        <group position={[0.005, 0.168, 0.008]} rotation={[0, -0.14, 0]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[0.056, 0.056, 0.038, 18]} />
+            <Mat color={S.pink} rough={0.76} />
+          </mesh>
+          <mesh position={[0, 0, 0.018]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.044, 0.044, 0.008, 18]} />
+            <Mat color="#FFFDF7" rough={0.88} />
+          </mesh>
+          {/* Clock hands */}
+          <mesh position={[0, 0.012, 0.023]}>
+            <boxGeometry args={[0.005, 0.026, 0.003]} />
+            <Mat color="#6B5344" rough={0.7} />
+          </mesh>
+          <mesh position={[0.01, 0, 0.023]}>
+            <boxGeometry args={[0.02, 0.005, 0.003]} />
+            <Mat color="#6B5344" rough={0.7} />
+          </mesh>
+          {/* Twin bells & tiny feet */}
+          {[-0.042, 0.042].map((bx) => (
+            <mesh key={bx} position={[bx, 0.048, 0]} castShadow>
+              <sphereGeometry args={[0.018, 12, 10]} />
+              <Mat color={butterBook} rough={0.68} />
+            </mesh>
+          ))}
+          {[-0.03, 0.03].map((fx) => (
+            <mesh key={fx} position={[fx, -0.056, 0]}>
+              <sphereGeometry args={[0.011, 10, 8]} />
+              <Mat color={S.woodTrim} rough={0.75} />
+            </mesh>
+          ))}
+        </group>
+      </group>
+
+      {/* Right compartment: decorative wood stand with pastel ceramic orb + mini bud vase */}
+      <group position={[0.34, 1.229, 0.03]}>
+        <RBox p={[0, 0.024, 0]} s={[0.17, 0.048, 0.17]} c={S.cream} rad={0.012} r={0.86} />
+        <mesh position={[0, 0.068, 0]} castShadow>
+          <cylinderGeometry args={[0.036, 0.048, 0.04, 14]} />
+          <Mat color={S.woodTrim} rough={0.78} />
+        </mesh>
+        <mesh position={[0, 0.145, 0]} castShadow>
+          <sphereGeometry args={[0.068, 18, 16]} />
+          <Mat color={S.lavender} rough={0.72} />
+        </mesh>
+        <mesh position={[0, 0.145, 0]} rotation={[0.35, 0, 0.42]}>
+          <torusGeometry args={[0.076, 0.007, 8, 22]} />
+          <Mat color={butterBook} rough={0.65} />
+        </mesh>
+      </group>
+      <group position={[0.525, 1.229, 0.04]}>
+        <mesh position={[0, 0.062, 0]} castShadow>
+          <cylinderGeometry args={[0.034, 0.052, 0.124, 16]} />
+          <Mat color={S.ivory} rough={0.76} />
+        </mesh>
+        <mesh position={[0, 0.132, 0]} castShadow>
+          <cylinderGeometry args={[0.022, 0.034, 0.032, 14]} />
+          <Mat color={S.blue} rough={0.76} />
+        </mesh>
+        <mesh position={[0.008, 0.19, 0]} rotation={[0.08, 0, -0.14]}>
+          <cylinderGeometry args={[0.0045, 0.0055, 0.11, 8]} />
+          <Mat color="#8EB87C" rough={0.85} />
+        </mesh>
+        <mesh position={[0.016, 0.244, 0.005]} castShadow>
+          <sphereGeometry args={[0.022, 12, 10]} />
+          <Mat color={S.pink} rough={0.82} />
+        </mesh>
+        <mesh position={[-0.012, 0.214, -0.004]} castShadow>
+          <sphereGeometry args={[0.016, 10, 8]} />
+          <Mat color={butterBook} rough={0.82} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
 /**
  * Theme-aware wrapper: a season may fully replace a furniture model (furnitureRenderers) or add
  * decorations on top of the unchanged base model (furnitureOrnaments). Basic registers neither,
@@ -954,93 +1347,7 @@ function BaseFurnitureModel({
         </group>
       );
     case "bookshelf": {
-      if (useLegacyLook) {
-        return (
-          <group>
-            <Box p={[0, 0.9, 0]} s={[1.4, 1.8, 0.55]} c={P.wood} />
-            {[0.3, 0.85, 1.4].map((y, r) => (
-              <group key={y}>
-                {Array.from({ length: 6 }).map((_, i) => {
-                  const h = 0.38 - ((i + r) % 3) * 0.05;
-                  return <Box key={i} p={[-0.5 + i * 0.19, y + h / 2, 0.12]} s={[0.15, h, 0.32]} c={[P.detail, P.accent, P.light, P.leaf, P.fabric, P.paper][(i + r) % 6]!} />;
-                })}
-              </group>
-            ))}
-          </group>
-        );
-      }
-      // PRD 2-5 #04 Bookshelf: open 3D wooden shelving case with distinct shelves/dividers, varied pastel books, and miniature decor objects (top = 1.80m)
-      const bookPalette = [S.pink, S.blue, S.sage, S.lavender, S.ivory, S.cream];
-      return (
-        <group>
-          {/* 4 short wooden feet */}
-          {([[-0.6, -0.22], [0.6, -0.22], [-0.6, 0.22], [0.6, 0.22]] as [number, number][]).map(([x, z], i) => (
-            <mesh key={i} position={[x, 0.04, z]} castShadow>
-              <cylinderGeometry args={[0.04, 0.032, 0.08, 12]} />
-              <Mat color={S.woodTrim} rough={0.8} />
-            </mesh>
-          ))}
-          {/* back panel + left/right side walls */}
-          <RBox p={[0, 0.93, -0.24]} s={[1.36, 1.72, 0.05]} c={S.cream} rad={0.015} r={0.88} />
-          <RBox p={[-0.65, 0.93, 0]} s={[0.08, 1.72, 0.54]} c={S.wood} rad={0.025} r={0.78} />
-          <RBox p={[0.65, 0.93, 0]} s={[0.08, 1.72, 0.54]} c={S.wood} rad={0.025} r={0.78} />
-          {/* bottom base, 2 middle shelves, and rounded top shelf (top surface at y = 1.80m) */}
-          <RBox p={[0, 0.11, 0]} s={[1.38, 0.07, 0.56]} c={S.wood} rad={0.022} r={0.78} />
-          <RBox p={[0, 0.65, 0]} s={[1.3, 0.05, 0.52]} c={S.wood} rad={0.018} r={0.78} />
-          <RBox p={[0, 1.19, 0]} s={[1.3, 0.05, 0.52]} c={S.wood} rad={0.018} r={0.78} />
-          <RBox p={[0, 1.765, 0]} s={[1.4, 0.07, 0.58]} c={S.wood} rad={0.028} r={0.78} />
-          {/* vertical bay dividers */}
-          <RBox p={[0.16, 0.38, -0.01]} s={[0.04, 0.48, 0.48]} c={S.woodTrim} rad={0.012} r={0.8} />
-          <RBox p={[-0.18, 0.92, -0.01]} s={[0.04, 0.48, 0.48]} c={S.woodTrim} rad={0.012} r={0.8} />
-          <RBox p={[0.2, 1.46, -0.01]} s={[0.04, 0.48, 0.48]} c={S.woodTrim} rad={0.012} r={0.8} />
-          {/* Row 1 (bottom): pastel book cluster on left + ivory storage box on right */}
-          {[
-            [-0.51, 0.38, 0.09, S.pink],
-            [-0.41, 0.41, 0.095, S.blue],
-            [-0.31, 0.35, 0.085, S.sage],
-            [-0.21, 0.39, 0.09, S.lavender],
-            [-0.11, 0.37, 0.085, S.ivory],
-          ].map(([x, h, w, col], i) => (
-            <RBox key={`b1-${i}`} p={[x as number, 0.145 + (h as number) / 2, 0.01]} s={[w as number, h as number, 0.32]} c={col as string} rad={0.014} r={0.85} />
-          ))}
-          <RBox p={[0.41, 0.28, 0.02]} s={[0.34, 0.25, 0.34]} c={S.ivory} rad={0.025} r={0.88} />
-          <RBox p={[0.41, 0.41, 0.02]} s={[0.36, 0.04, 0.36]} c={S.woodTrim} rad={0.012} r={0.82} />
-          {/* Row 2 (middle): decorative mini ceramic vase on left + varied books on right */}
-          <group position={[-0.42, 0.675, 0.02]}>
-            <mesh position={[0, 0.11, 0]} castShadow>
-              <cylinderGeometry args={[0.065, 0.085, 0.22, 16]} />
-              <Mat color={S.ivory} rough={0.75} />
-            </mesh>
-            <mesh position={[0, 0.27, 0]} castShadow>
-              <sphereGeometry args={[0.09, 14, 12]} />
-              <Mat color={S.sage} rough={0.85} />
-            </mesh>
-          </group>
-          {[0, 1, 2, 3, 4].map((i) => {
-            const h = 0.34 + (i % 3) * 0.04;
-            const w = i % 2 === 0 ? 0.095 : 0.08;
-            return (
-              <RBox key={`b2-${i}`} p={[-0.04 + i * 0.105, 0.675 + h / 2, 0.01]} s={[w, h, 0.31]} c={bookPalette[(i + 1) % 6]!} rad={0.014} r={0.85} />
-            );
-          })}
-          <RBox p={[0.5, 0.83, 0.01]} s={[0.08, 0.34, 0.31]} c={S.pink} rad={0.014} r={0.85} rot={[0, 0, 0.22]} />
-          {/* Row 3 (top): pastel book stack + leaning books + miniature globe/orb decor */}
-          {[0, 1, 2, 3, 4].map((i) => {
-            const h = 0.36 - (i % 2) * 0.04;
-            return (
-              <RBox key={`b3-${i}`} p={[-0.51 + i * 0.105, 1.215 + h / 2, 0.01]} s={[0.09, h, 0.31]} c={bookPalette[(i + 3) % 6]!} rad={0.014} r={0.85} />
-            );
-          })}
-          <group position={[0.42, 1.215, 0.02]}>
-            <RBox p={[0, 0.035, 0]} s={[0.26, 0.06, 0.24]} c={S.blue} rad={0.012} r={0.85} />
-            <RBox p={[0, 0.09, 0]} s={[0.22, 0.05, 0.21]} c={S.pink} rad={0.012} r={0.85} />
-            <mesh position={[0, 0.19, 0]} castShadow>
-              <sphereGeometry args={[0.075, 16, 14]} />
-              <Mat color={S.lavender} rough={0.75} />
-            </mesh>
-          </group>
-        </group>
-      );
+      return <BookshelfModel S={S} />;
     }
     case "wardrobe":
       if (useLegacyLook) {
@@ -2025,10 +2332,12 @@ function BaseFurnitureModel({
       );
     case "beanbag":
       return (
-        <mesh position={[0, 0.32, 0]} scale={[1, 0.65, 1]} castShadow>
-          <sphereGeometry args={[0.5, 24, 16]} />
-          <Mat color={FB.light} rough={0.95} />
-        </mesh>
+        <SculptedBeanbag
+          color={FB.light}
+          seamColor="#e0b266"
+          tagColor={STARTER_PALETTE.ivory}
+          scale={[1.02, 1.05, 1.02]}
+        />
       );
     case "cauldron":
       // B cauldron: open metal bowl, glowing brew, rising sparkles + green glow
@@ -2236,76 +2545,24 @@ function BaseFurnitureModel({
         </group>
       );
     case "rockinghorse":
-      return (
-        <group>
-          {[-0.22, 0.22].map((z, i) => (
-            <mesh key={i} position={[0, 0.08, z]} rotation={[0, Math.PI / 2, 0]} castShadow>
-              <boxGeometry args={[0.06, 0.08, 0.95]} />
-              <Mat color={STARTER_PALETTE.woodTrim} />
-            </mesh>
-          ))}
-          <Box p={[0, 0.42, 0]} s={[0.55, 0.26, 0.28]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0.22, 0.68, 0]} s={[0.2, 0.34, 0.22]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0.3, 0.78, 0]} s={[0.24, 0.16, 0.18]} c={STARTER_PALETTE.pink} />
-          <Box p={[-0.04, 0.56, 0]} s={[0.26, 0.06, 0.3]} c={STARTER_PALETTE.pinkDeep} />
-        </group>
-      );
-    case "jukebox":
-      return (
-        <group>
-          <Box p={[0, 0.52, 0]} s={[0.78, 1.04, 0.52]} c={STARTER_PALETTE.wood} />
-          <mesh position={[0, 1.04, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.39, 0.39, 0.52, 24, 1, false, 0, Math.PI]} />
-            <Mat color={STARTER_PALETTE.pinkDeep} />
-          </mesh>
-          <Box p={[0, 0.68, 0.27]} s={[0.54, 0.48, 0.04]} c="#ffe39a" r={0.3} />
-          <Box p={[0, 0.28, 0.27]} s={[0.54, 0.24, 0.04]} c={FB.metal} />
-        </group>
-      );
     case "clawmachine":
-      return (
-        <group>
-          <Box p={[0, 0.38, 0]} s={[0.88, 0.76, 0.8]} c={STARTER_PALETTE.pink} />
-          <Box p={[0, 1.12, 0]} s={[0.84, 0.72, 0.76]} c="#eef7ff" r={0.2} />
-          <Box p={[0, 1.52, 0]} s={[0.9, 0.14, 0.82]} c={STARTER_PALETTE.pinkDeep} />
-          {[[-0.2, 0.85, -0.1], [0.18, 0.85, 0.12], [0, 0.85, -0.15]].map((pos, i) => (
-            <mesh key={i} position={pos as [number, number, number]}>
-              <sphereGeometry args={[0.11, 14, 14]} />
-              <Mat color={[STARTER_PALETTE.lavender, "#ffe39a", STARTER_PALETTE.blue][i]!} />
-            </mesh>
-          ))}
-        </group>
-      );
     case "arcademachine":
-      return (
-        <group>
-          <Box p={[0, 0.65, 0]} s={[0.8, 1.3, 0.72]} c={STARTER_PALETTE.lavender} />
-          <Box p={[0, 0.92, 0.34]} s={[0.64, 0.44, 0.06]} c="#2d334a" r={0.25} />
-          <Box p={[0, 0.62, 0.38]} s={[0.72, 0.1, 0.24]} c={STARTER_PALETTE.ivory} />
-          <mesh position={[-0.18, 0.69, 0.4]}><sphereGeometry args={[0.04, 12, 12]} /><Mat color={FB.detail} /></mesh>
-          <mesh position={[0.14, 0.68, 0.4]}><cylinderGeometry args={[0.03, 0.03, 0.03, 12]} /><Mat color="#ffd38a" /></mesh>
-        </group>
-      );
     case "ballpit":
-      return (
-        <group>
-          <Box p={[0, 0.22, -0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
-          <Box p={[0, 0.22, 0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
-          <Box p={[-0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
-          <Box p={[0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
-          <Box p={[0, 0.04, 0]} s={[1.5, 0.08, 1.5]} c={STARTER_PALETTE.ivory} />
-          {[
-            [-0.45, 0.18, -0.4], [-0.15, 0.18, -0.45], [0.2, 0.18, -0.35], [0.48, 0.18, -0.4],
-            [-0.4, 0.18, 0], [0, 0.18, 0.05], [0.38, 0.18, -0.05],
-            [-0.42, 0.18, 0.42], [-0.05, 0.18, 0.4], [0.35, 0.18, 0.42],
-          ].map((pos, i) => (
-            <mesh key={i} position={pos as [number, number, number]} castShadow>
-              <sphereGeometry args={[0.11, 12, 12]} />
-              <Mat color={["#ffb7c5", "#ffe39a", "#bfe8f5", "#d9cdf3", "#b9e4d0"][i % 5]!} />
-            </mesh>
-          ))}
-        </group>
-      );
+    case "photobooth":
+    case "campingtent":
+    case "boardgametable":
+    case "popcorn":
+    case "campfire":
+    case "karaokebooth":
+    case "guestboard":
+    case "kotatsu":
+    case "minipiano":
+    case "turntable":
+    case "sharedfireplace":
+    case "bunnybeanbag":
+    case "bearbeanbag":
+    case "leafchair":
+      return renderSharedShopFurniture(id);
     case "swing":
       return (
         <group>
@@ -2326,36 +2583,6 @@ function BaseFurnitureModel({
           <Box p={[0, 0.96, 0.045]} s={[1.26, 0.66, 0.01]} c="#445270" r={0.2} />
         </group>
       );
-    case "photobooth":
-      return (
-        <group>
-          <Box p={[0, 0.85, 0]} s={[1.18, 1.7, 0.98]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0, 1.62, 0.5]} s={[0.92, 0.18, 0.04]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0.22, 0.78, 0.49]} s={[0.56, 1.32, 0.03]} c={STARTER_PALETTE.pink} />
-        </group>
-      );
-    case "campingtent":
-      return (
-        <group>
-          <mesh position={[0, 0.68, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
-            <coneGeometry args={[1.05, 1.36, 4]} />
-            <Mat color={STARTER_PALETTE.cream} />
-          </mesh>
-          <Box p={[0, 0.03, 0]} s={[1.48, 0.06, 1.4]} c={STARTER_PALETTE.sage} />
-        </group>
-      );
-    case "boardgametable":
-      return (
-        <group>
-          <Box p={[0, 0.64, 0]} s={[1.18, 0.08, 1.18]} c={STARTER_PALETTE.wood} />
-          {[[-0.48, -0.48], [0.48, -0.48], [-0.48, 0.48], [0.48, 0.48]].map(([x, z], i) => (
-            <Box key={i} p={[x!, 0.31, z!]} s={[0.08, 0.62, 0.08]} c={STARTER_PALETTE.woodTrim} />
-          ))}
-          <Box p={[0, 0.69, 0]} s={[0.68, 0.02, 0.68]} c={STARTER_PALETTE.ivory} />
-          <Box p={[-0.12, 0.72, 0.08]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0.14, 0.72, -0.06]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.blue} />
-        </group>
-      );
     case "cottoncandy":
       return (
         <group>
@@ -2367,24 +2594,6 @@ function BaseFurnitureModel({
           <mesh position={[0, 1.04, 0]} castShadow>
             <sphereGeometry args={[0.2, 16, 16]} />
             <Mat color="#ffd6e6" />
-          </mesh>
-        </group>
-      );
-    case "popcorn":
-      return (
-        <group>
-          <Box p={[0, 0.36, 0]} s={[0.72, 0.72, 0.62]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0, 0.96, 0]} s={[0.66, 0.52, 0.56]} c="#fff8e8" r={0.25} />
-          <Box p={[0, 1.26, 0]} s={[0.74, 0.1, 0.64]} c={STARTER_PALETTE.pinkDeep} />
-        </group>
-      );
-    case "neonsign":
-      return (
-        <group>
-          <Box p={[0, 0.24, 0]} s={[0.44, 0.44, 0.1]} c="#2d2638" />
-          <mesh position={[0, 0.24, 0.06]}>
-            <torusGeometry args={[0.14, 0.025, 10, 24]} />
-            <meshStandardMaterial color="#ff8fb8" emissive="#ff6fa5" emissiveIntensity={1.2} />
           </mesh>
         </group>
       );
