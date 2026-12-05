@@ -4,7 +4,11 @@ import { FurniturePreviewModal } from "@/components/room/FurniturePreviewModal";
 import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/room/FurnitureThumbnail";
 import { TopBar } from "@/components/ui-kit";
 import { authClient } from "@/lib/auth/client";
-import { furnitureById, SHARED_SHOP_FURNITURE, type FurnitureDef, type ThemeId } from "@/lib/catalog";
+import { furnitureById, SHARED_SHOP_FURNITURE, type FurnitureDef } from "@/lib/catalog";
+import {
+  resolveSharedFurnitureModel,
+  type FurnitureModelBinding,
+} from "@/lib/furnitureModel";
 import { permsOf } from "@/lib/sharedRoom";
 import { sharedRoomClient, syncSharedRoomsWithSession } from "@/lib/sharedRoom/client";
 import { ME, sharedStateOf, useMyLook, useStore } from "@/lib/store";
@@ -28,24 +32,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type SharedShopFilter = "all" | "unowned" | "owned" | "low" | "mid" | "high";
 
-export interface SharedShopFurnitureModelBinding {
-  modelId: string;
-  themeId: ThemeId;
-}
+export type SharedShopFurnitureModelBinding = FurnitureModelBinding;
 
-/**
- * Optional model override map for shared-room shop furniture.
- * Dedicated STEP 16-6 3D models can be bound here without changing catalog IDs or shop UI.
- */
-const SHARED_SHOP_MODEL_OVERRIDES: Readonly<Record<string, Partial<SharedShopFurnitureModelBinding>>> = {};
-
-export function resolveSharedShopFurnitureModel(furnitureId: string): SharedShopFurnitureModelBinding {
-  const override = SHARED_SHOP_MODEL_OVERRIDES[furnitureId];
-  return {
-    modelId: override?.modelId ?? furnitureId,
-    themeId: override?.themeId ?? "basic",
-  };
-}
+/** Re-exported from `@/lib/furnitureModel` so all 4 shared-room surfaces share one model resolver. */
+export const resolveSharedShopFurnitureModel = resolveSharedFurnitureModel;
 
 const SHARED_SHOP_FILTERS: readonly { id: SharedShopFilter; label: string }[] = [
   { id: "all", label: "전체" },

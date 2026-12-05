@@ -238,25 +238,23 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     });
 
     // 1) Insufficient shared clovers for ballpit (150 > 50) -> opens shortage popup without deducting
-    const buyBallpitBtn = screen.getByRole("button", { name: "🍀 150 구매" });
-    fireEvent.click(buyBallpitBtn);
+    fireEvent.click(screen.getByText("🍀 150 구매"));
     await waitFor(() => {
       expect(screen.getByText("공유룸 클로버가 부족해요!")).toBeTruthy();
     });
     expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(50);
     expect(useStore.getState().clovers).toBe(500);
-    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+    fireEvent.click(screen.getByText("확인"));
 
     // 2) Sufficient shared clovers for neonsign (20 <= 50) -> buys and deducts ONLY shared clovers
-    const buyNeonBtn = screen.getByRole("button", { name: "🍀 20 구매" });
-    fireEvent.click(buyNeonBtn);
+    fireEvent.click(screen.getByText("🍀 20 구매"));
 
     await waitFor(() => {
       expect(useStore.getState().sharedRoomStates[room.id]?.owned).toContain("neonsign");
     });
     expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(30);
     expect(useStore.getState().clovers).toBe(500); // personal clovers completely unchanged
-    expect(screen.getByRole("button", { name: "보유 중 ✓" })).toHaveProperty("disabled", true);
+    expect(screen.getByText("보유 중 ✓").closest("button")).toHaveProperty("disabled", true);
   });
 
   it("allows non-host members to preview 3D furniture while blocking purchase", async () => {
@@ -286,19 +284,19 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     });
 
     // Purchase buttons are disabled for non-host
-    const lockedButtons = screen.getAllByRole("button", { name: "방장 전용 🔒" });
+    const lockedButtons = screen.getAllByText("방장 전용 🔒").map((el) => el.closest("button")!);
     expect(lockedButtons).toHaveLength(16);
     expect(lockedButtons[0]).toHaveProperty("disabled", true);
 
     // Non-host can still open 3D preview modal via explicit preview button
-    const previewButtons = screen.getAllByRole("button", { name: "🔍 미리보기" });
+    const previewButtons = screen.getAllByText("🔍 미리보기");
     fireEvent.click(previewButtons[0]!);
 
     await waitFor(() => {
       expect(
         screen.getByText("미리보기는 모든 멤버가 자유롭게 볼 수 있어요. 가구 구매는 방장만 할 수 있어요."),
       ).toBeTruthy();
-      expect(screen.getByRole("button", { name: "닫기" })).toBeTruthy();
+      expect(screen.getByText("닫기")).toBeTruthy();
     });
 
     // Balance untouched after preview

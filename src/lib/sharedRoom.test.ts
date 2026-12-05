@@ -22,25 +22,35 @@ import {
 const room = { id: "r", name: "r", code: "AAAAAA", hostId: "h", members: [{ id: "h" }, { id: "m" }, { id: "n" }] } as never;
 
 describe("shared room stage 1", () => {
-  it("free set = basic non-limited furniture only", () => {
-    expect(SHARED_FREE_FURNITURE).toContain("sofa");
+  it("free set = 3 shared-room starter items only (sofa, desk, chair)", () => {
+    expect(SHARED_FREE_FURNITURE).toEqual(["sofa", "desk", "chair"]);
+    expect(SHARED_FREE_FURNITURE).not.toContain("bed");
     expect(SHARED_FREE_FURNITURE).not.toContain("acornsquirrel");
     expect(SHARED_FREE_FURNITURE).not.toContain("tree");
   });
-  it("keeps previously purchased items usable", () => {
-    const st = { ...defaultSharedState(), owned: ["tree"] };
-    expect(sharedAvailableFurniture(st)).toContain("tree");
+  it("lists only 3 starter items + owned shared-shop items while excluding legacy personal-room items", () => {
+    const st = { ...defaultSharedState(), owned: ["sofa", "desk", "chair", "bed", "tree", "trampoline"] };
+    expect(sharedAvailableFurniture(st)).toEqual(["sofa", "desk", "chair", "trampoline"]);
   });
-  it("places free furniture without clovers, caps additions, keeps over-cap rows", () => {
+  it("places free/owned furniture without clovers, caps additions, keeps existing legacy/over-cap rows", () => {
     const st = { ...defaultSharedState(), clovers: 0, placements: [] as Placement[] };
-    const one: Placement[] = [{ uid: "a", furnitureId: "beanbag", x: 0, z: 0, rot: 0 }];
+    const one: Placement[] = [{ uid: "a", furnitureId: "chair", x: 0, z: 0, rot: 0 }];
     expect(validateSharedPlacements(st, one)).toBe(true);
-    const three: Placement[] = ["a", "b", "c"].map((uid) => ({ uid, furnitureId: "beanbag", x: 0, z: 0, rot: 0 }));
+    const three: Placement[] = ["a", "b", "c"].map((uid) => ({ uid, furnitureId: "chair", x: 0, z: 0, rot: 0 }));
     expect(validateSharedPlacements(st, three)).toBe(false);
-    const over = { ...st, placements: [{ uid: "x", furnitureId: "sofa", x: 0, z: 0, rot: 0 }, { uid: "y", furnitureId: "sofa", x: 1, z: 0, rot: 0 }] };
+    // Legacy/over-cap rows already placed can still be rotated, moved, or removed without data loss
+    const over = {
+      ...st,
+      placements: [
+        { uid: "x", furnitureId: "sofa", x: 0, z: 0, rot: 0 },
+        { uid: "y", furnitureId: "sofa", x: 1, z: 0, rot: 0 },
+        { uid: "leg", furnitureId: "plant", x: 2, z: -2, rot: 0 },
+      ],
+    };
     expect(validateSharedPlacements(over, over.placements.map((p) => ({ ...p, rot: 1 })))).toBe(true);
     expect(validateSharedPlacements(over, [...over.placements, { uid: "z", furnitureId: "sofa", x: 2, z: 0, rot: 0 }])).toBe(false);
     expect(validateSharedPlacements(st, [{ uid: "q", furnitureId: "acornsquirrel", x: 0, z: 0, rot: 0 }])).toBe(false);
+    expect(validateSharedPlacements(st, [{ uid: "b", furnitureId: "bed", x: 0, z: 0, rot: 0 }])).toBe(false);
   });
   it("host always decorates, new members don't, granted members do", () => {
     expect(permsOf(room, {}, "h").decorate).toBe(true);
@@ -76,7 +86,7 @@ describe("shared room expansion (2-A)", () => {
     expect(sharedLimitOf("sofa", 2)).toBe(2);
     expect(sharedLimitOf("acornsquirrel", 3)).toBe(1);
     const st = { ...defaultSharedState(), level: 2 as const, placements: [] as Placement[] };
-    const three = ["a", "b", "c"].map((uid) => ({ uid, furnitureId: "beanbag", x: 0, z: 0, rot: 0 }));
+    const three = ["a", "b", "c"].map((uid) => ({ uid, furnitureId: "chair", x: 0, z: 0, rot: 0 }));
     expect(validateSharedPlacements(st, three)).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Btn, TopBar } from "@/components/ui-kit";
 import { authClient } from "@/lib/auth/client";
@@ -26,6 +26,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function SharedDiaryPage() {
   const { id } = Route.useParams();
+  return <SharedDiaryView id={id} />;
+}
+
+export function SharedDiaryView({ id }: { id: string }) {
+  const nav = useNavigate();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
   const st = useStore((s) => sharedStateOf(s, id));
   const sharedRoomOwnerId = useStore((s) => s.sharedRoomOwnerId);
@@ -82,8 +87,13 @@ function SharedDiaryPage() {
 
   if (!room)
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <TopBar hideWallet />
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-dots px-6">
+        <TopBar
+          title="공유룸 일기·캘린더"
+          hideWallet
+          backLabel="목록으로"
+          onBack={() => void nav({ to: "/shared-room" })}
+        />
         <p>공유룸을 찾을 수 없어요.</p>
         <Link to="/shared-room" className="underline">목록으로</Link>
       </div>
@@ -102,9 +112,13 @@ function SharedDiaryPage() {
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-24">
-      <TopBar title={`${room.name} 일기`} wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }} />
+      <TopBar
+        title="공유룸 일기·캘린더"
+        wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }}
+        backLabel="공유룸으로"
+        onBack={() => void nav({ to: "/shared-room/$id", params: { id } })}
+      />
       <div className="mx-auto max-w-5xl">
-        <Link to="/shared-room/$id" params={{ id }} className="mb-4 inline-block rounded-full bg-card px-4 py-2 text-sm shadow-soft hover:bg-mint">← 공유룸으로</Link>
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
           <section className="rounded-3xl bg-card p-5 shadow-soft">
             <div className="mb-3 flex items-center justify-between">

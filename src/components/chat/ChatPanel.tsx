@@ -60,8 +60,22 @@ export function formatActivityLogText(log: ActivityLogItem): string {
       const newName = typeof p["name"] === "string" ? p["name"] : "새 이름";
       return `✏️ 방 이름이 '${newName}'(으)로 변경되었어요`;
     }
-    case "save_layout":
+    case "save_room_color":
+      return `🎨 ${actor}님이 방 색상을 변경했어요`;
+    case "save_layout_and_color":
+      return `🎨 ${actor}님이 방 색상과 가구 배치를 변경했어요`;
+    case "save_layout": {
+      const changeType = typeof p["changeType"] === "string" ? p["changeType"] : undefined;
+      const colorChanged = p["colorChanged"] === true;
+      const placementsChanged = p["placementsChanged"] === true;
+      if (changeType === "color" || (colorChanged && !placementsChanged)) {
+        return `🎨 ${actor}님이 방 색상을 변경했어요`;
+      }
+      if (changeType === "both" || (colorChanged && placementsChanged)) {
+        return `🎨 ${actor}님이 방 색상과 가구 배치를 변경했어요`;
+      }
       return `🪑 ${actor}님이 방 가구 배치를 새로 저장했어요`;
+    }
     default:
       return `✨ ${actor}님의 새로운 활동이 있어요`;
   }

@@ -1,6 +1,7 @@
 // Shared-room economy & permission rules as pure functions.
 // Store actions call these; a future server function can reuse them 1:1 to validate on the server.
 import { FURNITURE, SHARED_SHOP_FURNITURE, furnitureById, themeById, type ThemeId } from "./catalog";
+import { arePlacementsEqual } from "./placement";
 import type { Placement, SharedRoom } from "./store";
 
 /** Clovers granted for the first shared-room visit of (roomId, userId, KST date). Confirmed v2.1 rule (+5). */
@@ -51,20 +52,23 @@ export interface SharedRewardRecord {
   type?: "attendance" | "first_diary";
 }
 
-/** Decor every shared room already showed before stage 4 (kept so existing rooms look the same). */
-export const SHARED_DEFAULT_PLACEMENTS: Placement[] = [
-  { uid: "s-sofa", furnitureId: "sofa", x: -1.0, z: -2.4, rot: 0 },
-  { uid: "s-rug", furnitureId: "rug", x: 0, z: 0.3, rot: 0 },
-  { uid: "s-plant", furnitureId: "plant", x: 2.4, z: -2.4, rot: 0 },
-];
-/** Free basic furniture (price 0 — same base set the personal room starts with) + the pre-existing decor. */
-const BASE_OWNED = [...FURNITURE.filter((f) => f.price === 0).map((f) => f.id), "sofa", "plant"];
+/** Core starter free furniture in every shared room (sofa, desk, chair). */
+export const SHARED_STARTER_FREE_FURNITURE = ["sofa", "desk", "chair"] as const;
 
-/** Starting state. Wallet starts EMPTY — no initial grant rule has been decided. */
+/** Default initial placements for new shared rooms (matches the 3 starter free items). */
+export const SHARED_DEFAULT_PLACEMENTS: Placement[] = [
+  { uid: "s-sofa", furnitureId: "sofa", x: -1.1, z: -2.3, rot: 0 },
+  { uid: "s-desk", furnitureId: "desk", x: 1.5, z: -2.2, rot: 0 },
+  { uid: "s-chair", furnitureId: "chair", x: 1.5, z: -1.1, rot: 0 },
+];
+/** Starter owned furniture for new shared rooms (3 free starter items only). */
+const BASE_OWNED: string[] = [...SHARED_STARTER_FREE_FURNITURE];
+
+/** Starting state for a newly created shared room. Wallet starts empty. */
 export const defaultSharedState = (): SharedRoomState => ({
   clovers: 0,
   tickets: 0,
-  owned: Array.from(new Set(BASE_OWNED)),
+  owned: [...BASE_OWNED],
   placements: SHARED_DEFAULT_PLACEMENTS.map((p) => ({ ...p })),
   ownedThemes: ["basic"],
   theme: "basic",
@@ -143,13 +147,10 @@ export function buyThemeFor(st: SharedRoomState, p: MemberPerms, theme: ThemeId)
 /** Shared-room clover economy is active (attendance +5, first diary +10, 16-item shared furniture shop). */
 export const SHARED_ECONOMY_ENABLED = true;
 
-/** Core starter free furniture in every shared room (sofa, desk, chair). */
-export const SHARED_STARTER_FREE_FURNITURE = ["sofa", "desk", "chair"] as const;
+/** Free in every shared room: the 3 starter free items only (sofa, desk, chair). */
+export const SHARED_FREE_FURNITURE: string[] = [...SHARED_STARTER_FREE_FURNITURE];
 
-/** Free in every shared room: regular basic-theme furniture (excluding 16 shared-shop items & limited items). */
-export const SHARED_FREE_FURNITURE: string[] = FURNITURE.filter(
-  (f) => f.theme === "basic" && !f.limited && !f.sharedShop,
-).map((f) => f.id);
+const SHARED_SHOP_FURNITURE_IDS = new Set(SHARED_SHOP_FURNITURE.map((f) => f.id));
 
 export { SHARED_SHOP_FURNITURE };
 
@@ -193,10 +194,20 @@ export function canExpand(room: SharedRoom | undefined, st: SharedRoomState, use
   return { ok: true, next };
 }
 
-/** Usable = free basic set + items this room bought before. Limited items are excluded: the old default
- *  "owned" list swept in every price-0 item (incl. limited ones) by accident — shared rooms never earned them. */
-export const sharedAvailableFurniture = (st: SharedRoomState) =>
-  Array.from(new Set([...SHARED_FREE_FURNITURE, ...st.owned])).filter((id) => !furnitureById(id)?.limited);
+/**
+ * Furniture shown in a shared room's decorate palette:
+ * 1) 3 shared-room starter free items (sofa, desk, chair)
+ * 2) Shared-room shop items (16-item catalog) actually owned by this room.
+ *
+ * Legacy personal-room IDs that may still exist in older rooms' `st.owned` are excluded from the palette
+ * without deleting or mutating stored data; existing legacy placements remain movable/removable via `validateSharedPlacements`.
+ */
+export const sharedAvailableFurniture = (st: SharedRoomState) => {
+  const ownedSharedShop = st.owned.filter(
+    (id) => SHARED_SHOP_FURNITURE_IDS.has(id) && !furnitureById(id)?.limited,
+  );
+  return Array.from(new Set([...SHARED_STARTER_FREE_FURNITURE, ...ownedSharedShop]));
+};
 
 export const countPlaced = (placements: Placement[], id: string) => placements.filter((p) => p.furnitureId === id).length;
 
@@ -215,3 +226,23 @@ export function validateSharedPlacements(st: SharedRoomState, next: Placement[])
 
 /** Shared rooms always looked mint; a room with no saved color keeps that. */
 export const SHARED_DEFAULT_COLOR = "mint";
+
+export type SharedRoomEditChangeType = "none" | "color" | "placements" | "both";
+
+/**
+ * Compares the decorating-session baseline against the final draft to classify what actually changed.
+ * Moving/rotating furniture or switching color and reverting back to the original state resolves to `"none"`.
+ */
+export function classifySharedEditChange(
+  initialPlacements: Placement[],
+  nextPlacements: Placement[],
+  initialColor?: string | null,
+  nextColor?: string | null,
+): SharedRoomEditChangeType {
+  const placementsChanged = !arePlacementsEqual(initialPlacements, nextPlacements);
+  const colorChanged = (initialColor ?? SHARED_DEFAULT_COLOR) !== (nextColor ?? SHARED_DEFAULT_COLOR);
+  if (placementsChanged && colorChanged) return "both";
+  if (colorChanged) return "color";
+  if (placementsChanged) return "placements";
+  return "none";
+}

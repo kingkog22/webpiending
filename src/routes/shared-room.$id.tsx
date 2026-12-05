@@ -2,19 +2,33 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BadgeSync } from "@/components/BadgeSync";
 import { ChatPanel } from "@/components/chat/ChatPanel";
-import type { MemberMotion } from "@/components/room/Room3D";
+import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/room/FurnitureThumbnail";
+import type { MemberMotion, SelectedFurnitureScreenPos } from "@/components/room/Room3D";
 import { RoomView } from "@/components/room/RoomView";
 import { Btn, Modal, TopBar } from "@/components/ui-kit";
 import { authClient } from "@/lib/auth/client";
-import { ROOM_COLORS, furnitureById } from "@/lib/catalog";
-import { findFreeSpot, removePlacement, rotatePlacement } from "@/lib/placement";
+import { ROOM_COLORS, furnitureById, themeById } from "@/lib/catalog";
+import { resolveSharedFurnitureModel } from "@/lib/furnitureModel";
+import { resolvePersonalRoomColors } from "./personal-room";
+import {
+  arePlacementsEqual,
+  clonePlacements,
+  computeFloatingPopupPosition,
+  findFreeSpot,
+  isFurnitureAtInitialState,
+  removePlacement,
+  restoreFurnitureToInitial,
+  rotatePlacement,
+} from "@/lib/placement";
 import {
   SHARED_ATTENDANCE_CLOVERS,
   SHARED_DEFAULT_COLOR,
   SHARED_MAX_MEMBERS,
   SHARED_ROOM_NAME_MAX,
+  SHARED_STARTER_FREE_FURNITURE,
   boundsForLevel,
   canExpand,
+  classifySharedEditChange,
   countPlaced,
   isValidSharedRoomName,
   levelDef,
@@ -47,8 +61,22 @@ export const Route = createFileRoute("/shared-room/$id")({
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export type SharedEditPanel = "none" | "furniture" | "color";
+
+/**
+ * Resolves shared-room 3D wall/floor colors using the exact same personal-room color palette and resolver.
+ */
+export function resolveSharedRoomColors(colorId?: string | null) {
+  const validId = ROOM_COLORS.some((c) => c.id === colorId) ? colorId : SHARED_DEFAULT_COLOR;
+  return resolvePersonalRoomColors(themeById("basic"), validId);
+}
+
 function SharedRoomPage() {
   const { id } = Route.useParams();
+  return <SharedRoomDetailView id={id} />;
+}
+
+export function SharedRoomDetailView({ id }: { id: string }) {
   const nav = useNavigate();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
   const st = useStore((s) => sharedStateOf(s, id));
@@ -71,6 +99,8 @@ function SharedRoomPage() {
   const [copied, setCopied] = useState(false);
   const [door, setDoor] = useState(false);
   const [decorating, setDecorating] = useState(false);
+  const [initialPlacements, setInitialPlacements] = useState<Placement[]>([]);
+  const [initialColor, setInitialColor] = useState<string>(SHARED_DEFAULT_COLOR);
   const [draftPlacements, setDraftPlacements] = useState<Placement[] | null>(null);
   const [draftColor, setDraftColor] = useState<string | null>(null);
   const [lockToken, setLockToken] = useState<string | null>(null);
@@ -83,7 +113,8 @@ function SharedRoomPage() {
   const liveSessionRef = useRef<SharedRoomLiveSessionHandle | null>(null);
 
   const [selected, setSelected] = useState<string | null>(null);
-  const [invOpen, setInvOpen] = useState(false);
+  const [selectedScreenPos, setSelectedScreenPos] = useState<SelectedFurnitureScreenPos | null>(null);
+  const [editPanel, setEditPanel] = useState<SharedEditPanel>("none");
   const [permOpen, setPermOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -97,6 +128,11 @@ function SharedRoomPage() {
   lockTokenRef.current = lockToken;
   const decoratingRef = useRef<boolean>(false);
   decoratingRef.current = decorating;
+
+  const selectPlacement = (uid: string | null) => {
+    setSelected(uid);
+    if (!uid) setSelectedScreenPos(null);
+  };
 
   const flash = (m: string) => {
     setMsg(m);
@@ -152,12 +188,13 @@ function SharedRoomPage() {
       void sharedRoomClient.heartbeatEditLock(id, lockToken).then((res) => {
         if (res.ok && !res.data.ok) {
           setDecorating(false);
+          setInitialPlacements([]);
           setDraftPlacements(null);
           setDraftColor(null);
           setLockToken(null);
           setExpectedRevision(null);
-          setSelected(null);
-          setInvOpen(false);
+          selectPlacement(null);
+          setEditPanel("none");
           flash("편집 잠금이 만료되어 꾸미기 모드가 종료되었어요.");
         }
       });
@@ -184,10 +221,11 @@ function SharedRoomPage() {
   useEffect(() => {
     if (decorating && !my.decorate) {
       setDecorating(false);
+      setInitialPlacements([]);
       setDraftPlacements(null);
       setDraftColor(null);
-      setSelected(null);
-      setInvOpen(false);
+      selectPlacement(null);
+      setEditPanel("none");
       if (isRemoteRoom) {
         const tok = lockTokenRef.current ?? undefined;
         setLockToken(null);
@@ -286,9 +324,10 @@ function SharedRoomPage() {
   const isHost = room.hostId === ME.id;
   const activePlacements = decorating && draftPlacements ? draftPlacements : st.placements;
   const activeColorId = (decorating && draftColor ? draftColor : st.color) ?? SHARED_DEFAULT_COLOR;
-  const colors = ROOM_COLORS.find((c) => c.id === activeColorId) ?? ROOM_COLORS.find((c) => c.id === SHARED_DEFAULT_COLOR)!;
+  const colors = resolveSharedRoomColors(activeColorId);
   const available = sharedAvailableFurniture(st);
   const level = levelOf(st);
+  const roomBounds = boundsForLevel(level);
   const exp = canExpand(room, st, ME.id);
   const nextDef = level < 3 ? levelDef((level + 1) as 2 | 3) : null;
   const NO_PERM = "꾸미기 권한이 필요해요";
@@ -297,18 +336,128 @@ function SharedRoomPage() {
       ? activeLock.editorName
       : null;
   const sel = activePlacements.find((p) => p.uid === selected);
+  const selDef = sel ? furnitureById(sel.furnitureId) : undefined;
+  const selAtInitial = sel
+    ? isFurnitureAtInitialState(activePlacements, initialPlacements, sel.uid, { matchByUidOnly: true })
+    : true;
+  const popupLayout =
+    decorating && sel && selDef
+      ? computeFloatingPopupPosition({
+        x:
+          selectedScreenPos && selectedScreenPos.uid === sel.uid
+            ? selectedScreenPos.x
+            : (typeof window !== "undefined" ? window.innerWidth : 1024) / 2,
+        bottomY:
+          selectedScreenPos && selectedScreenPos.uid === sel.uid
+            ? selectedScreenPos.bottomY
+            : (typeof window !== "undefined" ? window.innerHeight : 768) * 0.48,
+        topY:
+          selectedScreenPos && selectedScreenPos.uid === sel.uid
+            ? selectedScreenPos.topY
+            : (typeof window !== "undefined" ? window.innerHeight : 768) * 0.36,
+        viewportW:
+          selectedScreenPos?.viewportW ?? (typeof window !== "undefined" ? window.innerWidth : 1024),
+        viewportH:
+          selectedScreenPos?.viewportH ?? (typeof window !== "undefined" ? window.innerHeight : 768),
+        popupWidth: 268,
+        popupHeight: 52,
+        invOpen: editPanel !== "none",
+      })
+      : null;
 
-  const updateDraftPlacements = (next: Placement[]) => {
-    if (!my.decorate) return flash(NO_PERM);
+  const updateDraftPlacements = (next: Placement[]): boolean => {
+    if (!my.decorate) {
+      flash(NO_PERM);
+      return false;
+    }
     const tempState = { ...st, placements: activePlacements };
     if (!validateSharedPlacements(tempState, next)) {
       flash("더 놓을 수 없는 가구예요.");
-      return;
+      return false;
     }
     setDraftPlacements(next);
+    return true;
   };
 
-  const handleEnterDecorate = async () => {
+  const handleRotate = (uid: string) => {
+    if (!my.decorate) return flash(NO_PERM);
+    const next = rotatePlacement(activePlacements, uid, roomBounds);
+    if (arePlacementsEqual(activePlacements, next)) {
+      flash("주변 가구 또는 벽과 겹쳐 회전할 수 없어요!");
+      return;
+    }
+    updateDraftPlacements(next);
+  };
+
+  const handleRestoreInitial = (uid: string) => {
+    if (!my.decorate) return flash(NO_PERM);
+    const target = activePlacements.find((p) => p.uid === uid);
+    if (!target) return;
+    const def = furnitureById(target.furnitureId);
+    const res = restoreFurnitureToInitial(activePlacements, initialPlacements, uid, {
+      allowFixed: true,
+      matchByUidOnly: true,
+    });
+    if (!res.ok) {
+      if (res.reason === "conflict") flash(res.message);
+      return;
+    }
+    if (!updateDraftPlacements(res.placements)) return;
+    if (res.removed) {
+      selectPlacement(null);
+      flash(`${def?.name ?? "가구"}을(를) 배치 전 상태로 되돌렸어요!`);
+    } else {
+      flash(`${def?.name ?? "가구"}을(를) 최초 위치로 되돌렸어요!`);
+    }
+  };
+
+  const handleStore = (uid: string) => {
+    if (!my.decorate) return flash(NO_PERM);
+    const target = activePlacements.find((p) => p.uid === uid);
+    if (!target) return;
+    const def = furnitureById(target.furnitureId);
+    const next = removePlacement(activePlacements, uid, { allowFixed: true });
+    if (arePlacementsEqual(activePlacements, next)) return;
+    if (!updateDraftPlacements(next)) return;
+    selectPlacement(null);
+    flash(`${def?.name ?? "가구"}을(를) 보관했어요.`);
+  };
+
+  const handleSharedInventoryClick = (fid: string) => {
+    if (!my.decorate) return flash(NO_PERM);
+    const def = furnitureById(fid);
+    if (!def) return;
+    const placedMatches = activePlacements.filter((p) => p.furnitureId === fid);
+    if (placedMatches.length > 0) {
+      // Already placed: select existing placement (cycle by uid if multiple instances exist) — never create duplicate
+      const curIdx = placedMatches.findIndex((p) => p.uid === selected);
+      const nextTarget = placedMatches[(curIdx + 1) % placedMatches.length]!;
+      selectPlacement(nextTarget.uid);
+      return;
+    }
+    const spot = findFreeSpot(activePlacements, fid, roomBounds);
+    if (!updateDraftPlacements([...activePlacements, spot])) return;
+    selectPlacement(spot.uid);
+    flash(`${def.name}을(를) 놓았어요. 드래그해서 옮겨보세요!`);
+  };
+
+  const handleAddExtraPlacement = (fid: string) => {
+    if (!my.decorate) return flash(NO_PERM);
+    const def = furnitureById(fid);
+    if (!def) return;
+    const n = countPlaced(activePlacements, fid);
+    const max = sharedLimitOf(fid, level);
+    if (n >= max) {
+      flash("최대 배치 수량에 도달했어요.");
+      return;
+    }
+    const spot = findFreeSpot(activePlacements, fid, roomBounds);
+    if (!updateDraftPlacements([...activePlacements, spot])) return;
+    selectPlacement(spot.uid);
+    flash(`${def.name}을(를) 추가로 놓았어요. 드래그해서 옮겨보세요!`);
+  };
+
+  const handleEnterDecorate = async (initialPanel: "furniture" | "color" = "furniture") => {
     if (!my.decorate) return flash(NO_PERM);
     if (otherEditorName) {
       return flash(`${otherEditorName}님이 가구를 꾸미는 중이에요`);
@@ -328,18 +477,22 @@ function SharedRoomPage() {
       setLockToken(res.data.lockToken ?? null);
       setExpectedRevision(res.data.layoutRevision ?? st.layoutRevision ?? 1);
     }
-    setDraftPlacements(st.placements.map((p) => ({ ...p })));
-    setDraftColor(st.color ?? SHARED_DEFAULT_COLOR);
+    const baseColor = st.color ?? SHARED_DEFAULT_COLOR;
+    setInitialPlacements(clonePlacements(st.placements));
+    setInitialColor(baseColor);
+    setDraftPlacements(clonePlacements(st.placements));
+    setDraftColor(baseColor);
     setDecorating(true);
-    setInvOpen(true);
+    setEditPanel(initialPanel);
   };
 
   const handleCancelDecorate = async () => {
     setDecorating(false);
+    setInitialPlacements([]);
     setDraftPlacements(null);
     setDraftColor(null);
-    setSelected(null);
-    setInvOpen(false);
+    selectPlacement(null);
+    setEditPanel("none");
     if (isRemoteRoom) {
       const tok = lockToken ?? undefined;
       setLockToken(null);
@@ -353,6 +506,38 @@ function SharedRoomPage() {
     if (!my.decorate) return flash(NO_PERM);
     const finalPlacements = draftPlacements ?? st.placements;
     const finalColor = draftColor ?? st.color ?? SHARED_DEFAULT_COLOR;
+    const changeType = classifySharedEditChange(
+      initialPlacements,
+      finalPlacements,
+      initialColor,
+      finalColor,
+    );
+
+    // No actual changes -> exit edit mode & release lock without calling saveLayout or creating an activity log
+    if (changeType === "none") {
+      setDecorating(false);
+      setInitialPlacements([]);
+      setDraftPlacements(null);
+      setDraftColor(null);
+      selectPlacement(null);
+      setEditPanel("none");
+      if (isRemoteRoom) {
+        const tok = lockToken ?? undefined;
+        setLockToken(null);
+        setExpectedRevision(null);
+        setActiveLock(null);
+        await sharedRoomClient.releaseEditLock(room.id, tok);
+      }
+      flash("변경된 내용이 없어요.");
+      return;
+    }
+
+    const savedMessage =
+      changeType === "color"
+        ? "방 색상을 저장했어요!"
+        : changeType === "both"
+          ? "방 색상과 가구 배치를 저장했어요!"
+          : "가구 배치를 저장했어요!";
 
     if (isRemoteRoom) {
       setSavingLayout(true);
@@ -371,14 +556,15 @@ function SharedRoomPage() {
       setPlacements(room.id, finalPlacements);
       setColor(room.id, finalColor);
       setDecorating(false);
+      setInitialPlacements([]);
       setDraftPlacements(null);
       setDraftColor(null);
       setLockToken(null);
       setExpectedRevision(null);
-      setSelected(null);
-      setInvOpen(false);
+      selectPlacement(null);
+      setEditPanel("none");
       setActiveLock(null);
-      flash("가구 배치를 저장했어요!");
+      flash(savedMessage);
       return;
     }
 
@@ -388,11 +574,12 @@ function SharedRoomPage() {
     }
     setColor(room.id, finalColor);
     setDecorating(false);
+    setInitialPlacements([]);
     setDraftPlacements(null);
     setDraftColor(null);
-    setSelected(null);
-    setInvOpen(false);
-    flash("가구 배치를 저장했어요!");
+    selectPlacement(null);
+    setEditPanel("none");
+    flash(savedMessage);
   };
 
   const handleMemberMove = (mid: string, x: number, z: number, motion?: MemberMotion) => {
@@ -514,12 +701,14 @@ function SharedRoomPage() {
           </div>
         )}
       </div>
+      <FurnitureThumbnailQueueHost />
       <RoomView
         colors={colors}
         placements={activePlacements}
         editable={decorating}
         selected={selected}
-        onSelect={setSelected}
+        onSelect={selectPlacement}
+        onSelectedScreenPos={setSelectedScreenPos}
         onPlacementsChange={updateDraftPlacements}
         members={visibleMembers}
         myId={ME.id}
@@ -527,7 +716,7 @@ function SharedRoomPage() {
         onMemberMove={handleMemberMove}
         onSeatBusy={handleSeatBusy}
         onDoorClick={() => setDoor(true)}
-        bounds={boundsForLevel(level)}
+        bounds={roomBounds}
       />
       <aside className="absolute left-3 right-3 top-32 z-20 max-h-[24vh] overflow-y-auto md:left-6 md:right-auto md:top-36 md:max-h-[calc(100vh-15rem)] md:w-56 rounded-3xl bg-card p-4 shadow-soft">
         <div className="font-display text-sm text-muted-foreground">초대 코드</div>
@@ -604,52 +793,167 @@ function SharedRoomPage() {
 
       {msg && <div className="absolute left-1/2 top-32 z-30 -translate-x-1/2 rounded-full bg-foreground px-5 py-2 text-sm text-background animate-float-up">{msg}</div>}
 
+      {decorating && editPanel !== "color" && (
+        <div
+          data-testid="shared-decorate-mode-badge"
+          className="absolute right-6 top-24 z-20 rounded-full bg-butter px-4 py-2 text-sm shadow-soft"
+        >
+          🛠️ 가구 꾸미기 모드
+        </div>
+      )}
+
+      {/* Compact horizontal floating action popup anchored to the selected furniture (matching personal-room UX) */}
+      {decorating && sel && selDef && popupLayout && (
+        <div
+          aria-label="선택한 가구 편집"
+          style={{
+            left: `${popupLayout.left}px`,
+            top: `${popupLayout.top}px`,
+          }}
+          className={`fixed z-30 -translate-x-1/2 rounded-full border border-border bg-card/95 px-3 py-1.5 shadow-soft backdrop-blur-sm transition-opacity duration-100 ${selectedScreenPos?.dragging
+              ? "pointer-events-none opacity-60"
+              : "pointer-events-auto opacity-100"
+            }`}
+        >
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            <span className="px-1.5 font-display text-xs text-muted-foreground">
+              {selDef.name}
+            </span>
+            <div className="h-3.5 w-px bg-border" />
+            <button
+              type="button"
+              onClick={() => handleRotate(sel.uid)}
+              className="rounded-full bg-cream px-3 py-1 font-display text-xs text-foreground transition hover:bg-butter"
+            >
+              ↻ 회전
+            </button>
+            <button
+              type="button"
+              disabled={selAtInitial}
+              onClick={() => handleRestoreInitial(sel.uid)}
+              className="rounded-full bg-butter px-3 py-1 font-display text-xs text-foreground transition hover:bg-pink disabled:bg-muted disabled:text-muted-foreground disabled:opacity-50"
+            >
+              ↶ 되돌리기
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStore(sel.uid)}
+              className="rounded-full bg-pink/80 px-3 py-1 font-display text-xs text-foreground transition hover:bg-pink"
+            >
+              보관
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="absolute bottom-4 left-3 right-3 z-20 flex flex-col items-center gap-2 md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2">
-        {decorating && sel && (
-          <div className="flex items-center gap-3 rounded-full bg-card py-2 pl-5 pr-2 shadow-soft animate-float-up" aria-label="선택한 가구 편집">
-            <span className="font-display text-sm">{furnitureById(sel.furnitureId)?.emoji} {furnitureById(sel.furnitureId)?.name}</span>
-            <Btn variant="soft" className="!px-4 !py-1.5 text-sm" onClick={() => updateDraftPlacements(rotatePlacement(activePlacements, sel.uid))}>↻ 회전</Btn>
-            <Btn variant="ghost" className="!px-4 !py-1.5 text-sm" onClick={() => { updateDraftPlacements(removePlacement(activePlacements, sel.uid)); setSelected(null); }}>넣기</Btn>
+        {decorating && editPanel === "color" && (
+          <div
+            aria-label="방 색상 변경 패널"
+            className="animate-float-up w-full md:w-auto rounded-3xl bg-card px-5 py-3.5 shadow-soft"
+          >
+            <div className="mb-2.5 flex items-center justify-center gap-2">
+              <span className="rounded-full bg-butter/80 px-3 py-0.5 font-display text-xs text-foreground">
+                🎨 방 색상 선택
+              </span>
+              <span className="text-xs text-muted-foreground">
+                선택 시 즉시 미리보기 · 저장 시 반영
+              </span>
+            </div>
+            <div className="flex items-center justify-center gap-3.5 py-0.5">
+              {ROOM_COLORS.map((r) => {
+                const isActive = activeColorId === r.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    title={r.name}
+                    aria-label={`방 색상 ${r.name}`}
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      if (!my.decorate) return flash(NO_PERM);
+                      setDraftColor(r.id);
+                    }}
+                    className={`h-9 w-9 rounded-full border-2 transition ${isActive
+                        ? "scale-110 border-primary shadow-sm ring-2 ring-primary/35"
+                        : "border-border hover:scale-105"
+                      }`}
+                    style={{ background: r.wall }}
+                  />
+                );
+              })}
+            </div>
           </div>
         )}
-        {decorating && invOpen && (
-          <div className="w-full md:w-[min(36rem,calc(100vw-34rem))] rounded-3xl bg-card p-3 shadow-soft">
-            <div className="mb-2 flex items-center justify-center gap-3">
-              <span className="text-sm text-muted-foreground">방 색상</span>
-              {ROOM_COLORS.map((r) => (
-                <button
-                  key={r.id}
-                  title={r.name}
-                  onClick={() => {
-                    if (!my.decorate) return flash(NO_PERM);
-                    setDraftColor(r.id);
-                  }}
-                  className={`h-7 w-7 rounded-full border-2 ${activeColorId === r.id ? "border-primary scale-110" : "border-border"}`}
-                  style={{ background: r.wall }}
-                />
-              ))}
+        {decorating && editPanel === "furniture" && (
+          <div
+            aria-label="가구 꾸미기 목록 패널"
+            className="animate-float-up w-full md:w-[min(36rem,calc(100vw-34rem))] rounded-3xl bg-card p-3 shadow-soft"
+          >
+            <div className="mb-2 flex items-center justify-center gap-2">
+              <span className="rounded-full bg-primary px-3.5 py-1 font-display text-xs text-primary-foreground">
+                🧺 보유 가구 ({available.length})
+              </span>
             </div>
-            <div className="flex max-h-40 flex-wrap justify-center gap-2 overflow-y-auto">
+            <div className="flex max-h-56 flex-wrap justify-center gap-2 overflow-y-auto p-1">
               {available.map((fid) => {
                 const f = furnitureById(fid);
                 if (!f) return null;
                 const n = countPlaced(activePlacements, fid);
                 const max = sharedLimitOf(fid, level);
                 const full = n >= max;
+                const isStarter = (SHARED_STARTER_FREE_FURNITURE as readonly string[]).includes(fid);
+                const isSelected = sel?.furnitureId === fid;
+                const model = resolveSharedFurnitureModel(fid);
                 return (
-                  <button
+                  <div
                     key={fid}
-                    disabled={full}
-                    onClick={() => {
-                      updateDraftPlacements([...activePlacements, findFreeSpot(activePlacements, fid)]);
-                      flash(`${f.name}을(를) 놓았어요. 드래그해서 옮겨보세요!`);
-                    }}
-                    className="flex w-20 flex-col items-center rounded-2xl bg-muted p-2 text-xs transition hover:bg-pink disabled:opacity-40"
+                    className={`relative flex w-24 flex-col items-center gap-1 rounded-2xl border-2 p-2 text-xs transition ${isSelected
+                        ? "border-[#5DAE78] bg-[#E8F5E9] shadow-sm ring-2 ring-[#BDD3B1]/60"
+                        : "border-transparent bg-muted hover:border-border hover:bg-pink/50"
+                      }`}
                   >
-                    <span className="text-2xl">{f.emoji}</span>{f.name}
-                    {f.limited && <span className="rounded-full bg-butter px-1.5 text-[10px]">한정</span>}
-                    <span className="text-[10px] text-muted-foreground">{n}/{max} {full ? "· 최대" : f.sharedShop ? "· 보유" : "· 무료"}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSharedInventoryClick(fid)}
+                      className="flex w-full flex-col items-center gap-1 text-center"
+                    >
+                      <FurnitureThumbnail
+                        furnitureId={model.modelId}
+                        themeId={model.themeId}
+                        name={f.name}
+                        emoji={f.emoji}
+                        size="sm"
+                      />
+                      <span className="line-clamp-1 break-keep font-display text-xs text-foreground">
+                        {f.name}
+                      </span>
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        {f.limited && <span className="rounded-full bg-butter px-1.5 text-[10px]">한정</span>}
+                        {isStarter && <span className="rounded-full bg-cream px-1.5 text-[10px]">기본</span>}
+                      </div>
+                      <span
+                        className={`text-[10px] ${isSelected ? "font-medium text-[#3B8754]" : "text-muted-foreground"
+                          }`}
+                      >
+                        {isSelected
+                          ? `선택됨 ✓ (${n}/${max})`
+                          : n > 0
+                            ? `배치됨 (${n}/${max})`
+                            : `보관 중 (0/${max})`}
+                      </span>
+                    </button>
+                    {n > 0 && !full && (
+                      <button
+                        type="button"
+                        onClick={() => handleAddExtraPlacement(fid)}
+                        aria-label={`${f.name} 추가 배치`}
+                        className="w-full rounded-xl bg-card/90 py-0.5 font-display text-[10px] text-foreground shadow-sm transition hover:bg-butter"
+                      >
+                        + 추가
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -658,8 +962,23 @@ function SharedRoomPage() {
         <div className="flex flex-wrap items-center justify-center gap-2">
           {decorating ? (
             <>
-              <span className="rounded-full bg-butter px-4 py-2 text-sm shadow-soft">🛠️ 가구 꾸미기 모드</span>
-              <Btn variant="soft" onClick={() => setInvOpen((v) => !v)}>{invOpen ? "목록 닫기" : "🧺 가구·방 색상"}</Btn>
+              {editPanel === "color" && (
+                <span className="rounded-full bg-butter px-4 py-2 text-sm shadow-soft">
+                  🎨 방 색상 변경 중
+                </span>
+              )}
+              <Btn
+                variant={editPanel === "color" ? "primary" : "soft"}
+                onClick={() => setEditPanel((p) => (p === "color" ? "none" : "color"))}
+              >
+                {editPanel === "color" ? "색상 닫기" : "🎨 방 색상 변경"}
+              </Btn>
+              <Btn
+                variant={editPanel === "furniture" ? "primary" : "soft"}
+                onClick={() => setEditPanel((p) => (p === "furniture" ? "none" : "furniture"))}
+              >
+                {editPanel === "furniture" ? "목록 닫기" : "🧺 가구 목록"}
+              </Btn>
               <Btn variant="ghost" disabled={savingLayout} onClick={() => void handleCancelDecorate()}>취소</Btn>
               <Btn disabled={savingLayout} onClick={() => void handleSaveDecorate()}>
                 {savingLayout ? "저장 중…" : "✓ 꾸미기 저장"}
@@ -668,9 +987,17 @@ function SharedRoomPage() {
           ) : (
             <>
               <Btn
+                variant="soft"
                 disabled={!my.decorate || !!otherEditorName}
                 title={otherEditorName ? `${otherEditorName}님이 가구를 꾸미는 중이에요` : my.decorate ? undefined : NO_PERM}
-                onClick={() => void handleEnterDecorate()}
+                onClick={() => void handleEnterDecorate("color")}
+              >
+                🎨 방 색상 변경{!my.decorate ? " 🔒" : ""}
+              </Btn>
+              <Btn
+                disabled={!my.decorate || !!otherEditorName}
+                title={otherEditorName ? `${otherEditorName}님이 가구를 꾸미는 중이에요` : my.decorate ? undefined : NO_PERM}
+                onClick={() => void handleEnterDecorate("furniture")}
               >
                 {otherEditorName ? `🛠️ ${otherEditorName}님 꾸미는 중` : `🪑 가구 꾸미기${!my.decorate ? " 🔒" : ""}`}
               </Btn>

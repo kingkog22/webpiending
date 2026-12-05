@@ -304,9 +304,20 @@ export function rotatePlacement(all: Placement[], uid: string, bounds: RoomBound
 }
 
 /** Removes a placement. Fixed items cannot be removed; if a sofa with a cushion is removed, the cushion is also stored (never dropped to floor). */
-export function removePlacement(all: Placement[], uid: string): Placement[] {
+export interface PlacementEditOptions {
+  /** Allow removing/restoring items marked `fixed: true` in catalog (used in shared rooms where desk/chair are storable). */
+  allowFixed?: boolean;
+  /** Match initial baseline strictly by placement `uid` instead of falling back to `furnitureId` (safe for multi-instance shared rooms). */
+  matchByUidOnly?: boolean;
+}
+
+export function removePlacement(
+  all: Placement[],
+  uid: string,
+  options?: PlacementEditOptions,
+): Placement[] {
   const target = all.find((q) => q.uid === uid);
-  if (!target || isFixedPlacement(target)) return all;
+  if (!target || (!options?.allowFixed && isFixedPlacement(target))) return all;
   return all
     .filter((q) => q.uid !== uid && !(q.on === uid && furnitureById(q.furnitureId)?.kind === "cushion"))
     .map((q) => { if (q.on !== uid) return q; const k = { ...q, y: 0 }; delete k.on; return k; });
@@ -378,12 +389,13 @@ export function isFurnitureAtInitialState(
   currentPlacements: Placement[],
   initialPlacements: Placement[],
   uid: string,
+  options?: PlacementEditOptions,
 ): boolean {
   const cur = currentPlacements.find((p) => p.uid === uid);
   if (!cur) return true;
-  const init = initialPlacements.find(
-    (p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId,
-  );
+  const init = options?.matchByUidOnly
+    ? initialPlacements.find((p) => p.uid === cur.uid)
+    : initialPlacements.find((p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId);
   if (!init) return false; // newly placed after decorating started -> can be restored to unplaced
   if (Math.abs(cur.x - init.x) > 1e-5) return false;
   if (Math.abs(cur.z - init.z) > 1e-5) return false;
@@ -408,24 +420,25 @@ export function restoreFurnitureToInitial(
   currentPlacements: Placement[],
   initialPlacements: Placement[],
   uid: string,
+  options?: PlacementEditOptions,
 ): RestoreInitialResult {
   const cur = currentPlacements.find((p) => p.uid === uid);
-  if (!cur || isFurnitureAtInitialState(currentPlacements, initialPlacements, uid)) {
+  if (!cur || isFurnitureAtInitialState(currentPlacements, initialPlacements, uid, options)) {
     return { ok: false, reason: "unchanged", message: "이미 최초 배치 상태예요." };
   }
 
-  const init = initialPlacements.find(
-    (p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId,
-  );
+  const init = options?.matchByUidOnly
+    ? initialPlacements.find((p) => p.uid === cur.uid)
+    : initialPlacements.find((p) => p.uid === cur.uid || p.furnitureId === cur.furnitureId);
 
   // 1. Newly placed during this decorating session -> restore to unplaced (inventory) state
   if (!init) {
-    if (isFixedPlacement(cur)) {
+    if (!options?.allowFixed && isFixedPlacement(cur)) {
       return { ok: false, reason: "unchanged", message: "기본 제공 가구는 보관할 수 없어요." };
     }
     return {
       ok: true,
-      placements: removePlacement(currentPlacements, cur.uid),
+      placements: removePlacement(currentPlacements, cur.uid, options),
       removed: true,
     };
   }

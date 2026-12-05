@@ -20,6 +20,7 @@ import type { Member, Placement } from "@/lib/store";
 import { Character, Clock, Door, FurnitureModel } from "./Models";
 import type { CharacterLook, CharacterPose } from "./Character";
 import { BASE_DEFAULT_LOOK, sanitizeLook } from "@/lib/character";
+import { resolveSharedFurnitureModel } from "@/lib/furnitureModel";
 import { useMyLook, useStore } from "@/lib/store";
 
 export interface RoomColors {
@@ -92,6 +93,14 @@ const THEME_STYLES: Record<string, RoomStyle> = {
   christmas: { p: { wall: "#dfece2", wall2: "#cde0d2", floor: "#b8875c", trim: "#fff8ef", bg: "#f1f6ef", light: "#ffe9c9" }, dark: false, floor: "plank", motif: "❄", motifColor: "rgba(255,255,255,0.6)" },
 };
 /** Theme ids get their full style; custom wall/floor colors keep the user's colors on B's basic look. */
+/**
+ * Determines whether the back wall should render as a clean solid color without repeating text motifs.
+ * Both personal basic rooms and shared rooms use a plain solid wall; seasonal/legacy themes keep their motifs.
+ */
+export function shouldUsePlainWall(st: Pick<RoomStyle, "plainWall">): boolean {
+  return !!st.plainWall;
+}
+
 export function roomStyle(c: RoomColors): RoomStyle {
   const t = c.id && c.id !== "basic" ? THEME_STYLES[c.id] : undefined;
   if (t) return t;
@@ -1265,7 +1274,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
   floorTex.repeat.set((W + 0.3) / 4, (D + 0.3) / 4);
   // Both walls ALWAYS carry a texture map (solid fill when the theme has no pattern) so the material
   // never toggles between map/no-map — a toggle left stale shader state when switching themes in place.
-  const plainWall = !!st.plainWall && !members;
+  const plainWall = shouldUsePlainWall(st);
   const wallTex = useCanvasTex((c) => {
     if (st.blossomWall) { drawBlossomWall(c, p.wall, "#FBE6E4", st.motifColor, 7); return; }
     if (st.summerWall) { drawSummerWall(c, p.wall, "#D2ECFA", 7); return; }
@@ -1466,7 +1475,17 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
           }}
           onPointerOut={() => { if (!drag.current) document.body.style.cursor = ""; }}
         >
-          <FurnitureModel id={p.furnitureId} themeId={colors.id} shared={!!members} onDiaryClick={props.onDiaryClick} />
+          {(() => {
+            const sharedModel = members ? resolveSharedFurnitureModel(p.furnitureId) : null;
+            return (
+              <FurnitureModel
+                id={sharedModel ? sharedModel.modelId : p.furnitureId}
+                themeId={sharedModel ? sharedModel.themeId : colors.id}
+                shared={!!members}
+                onDiaryClick={props.onDiaryClick}
+              />
+            );
+          })()}
           {editable && selected === p.uid && (
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.04, 0]} scale={p.furnitureId === "rug" ? [2.0 * 0.53, 1.6 * 0.53, 1] : Math.max(...(furnitureById(p.furnitureId)?.footprint ?? [1, 1])) * 0.62}>
               <ringGeometry args={[0.9, 1.0, 40]} />

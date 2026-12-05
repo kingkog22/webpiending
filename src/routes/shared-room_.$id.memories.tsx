@@ -1,9 +1,11 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { BadgeSync } from "@/components/BadgeSync";
 import { TopBar } from "@/components/ui-kit";
+import { authClient } from "@/lib/auth/client";
 import { QUESTS, questProgress, type BadgeId } from "@/lib/quests";
-import { kstDateKey, sharedStateOf, useStore } from "@/lib/store";
+import { sharedRoomClient, syncSharedRoomsWithSession } from "@/lib/sharedRoom/client";
+import { ME, kstDateKey, sharedStateOf, useMyLook, useStore } from "@/lib/store";
 
 export const Route = createFileRoute("/shared-room_/$id/memories")({
   head: () => ({
@@ -19,10 +21,19 @@ export const Route = createFileRoute("/shared-room_/$id/memories")({
   component: MemoriesPage,
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function MemoriesPage() {
   const { id } = Route.useParams();
+  return <MemoriesView id={id} />;
+}
+
+export function MemoriesView({ id }: { id: string }) {
+  const nav = useNavigate();
   const room = useStore((s) => s.sharedRooms.find((r) => r.id === id));
   const st = useStore((s) => sharedStateOf(s, id));
+  const sharedRoomOwnerId = useStore((s) => s.sharedRoomOwnerId);
+  const myLook = useMyLook();
   const diaries = useStore((s) => s.sharedDiaries);
   const comments = useStore((s) => s.sharedComments);
   const memberDays = useStore((s) => s.sharedMemberDays?.[id]);
@@ -30,15 +41,82 @@ function MemoriesPage() {
   const badges = useStore((s) => s.sharedBadges?.[id]) ?? {};
   const [tab, setTab] = useState<"quest" | "badge">("quest");
   const [open, setOpen] = useState<BadgeId | null>(null);
+  const [syncing, setSyncing] = useState(
+    () => !room && sharedRoomClient.connected && authClient.connected,
+  );
 
-  if (!room)
+  const isRemoteRoom = Boolean(sharedRoomClient.connected && sharedRoomOwnerId && UUID_RE.test(id));
+  const myMember = room?.members.find((m) => m.id === ME.id);
+  const myName = myMember?.name ?? ME.name;
+  const myColor = myMember?.color ?? ME.color;
+  const myStartX = typeof myMember?.x === "number" && Number.isFinite(myMember.x) ? myMember.x : 0;
+  const myStartZ = typeof myMember?.z === "number" && Number.isFinite(myMember.z) ? myMember.z : 0.8;
+
+  // Direct URL entry / hard reload recovery: hydrate shared rooms from backend when connected
+  useEffect(() => {
+    if (room || !sharedRoomClient.connected || !authClient.connected) {
+      setSyncing(false);
+      return;
+    }
+    let cancelled = false;
+    setSyncing(true);
+    void authClient
+      .getSession()
+      .then((u) => {
+        if (u?.id) return syncSharedRoomsWithSession(u.id);
+        return undefined;
+      })
+      .finally(() => {
+        if (!cancelled) setSyncing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [room]);
+
+  // Keep shared-room Presence alive while on the memories sub-page
+  useEffect(() => {
+    if (!isRemoteRoom || !room) return;
+    const handle = sharedRoomClient.joinLiveSession(
+      id,
+      { name: myName, color: myColor, x: myStartX, z: myStartZ, look: myLook, subPage: "memories" },
+      {
+        onOnlineUsersChange: () => {},
+        onMemberMotion: () => {},
+      },
+    );
+    sharedRoomClient.setLiveSubPage?.(id, "memories");
+    return () => {
+      handle.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRemoteRoom, id, myName, myColor]);
+
+  if (!room) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <TopBar hideWallet />
-        <p>공유룸을 찾을 수 없어요.</p>
-        <Link to="/shared-room" className="underline">목록으로</Link>
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-dots px-6">
+        <TopBar
+          title="우리의 추억"
+          hideWallet
+          backLabel="목록으로"
+          onBack={() => void nav({ to: "/shared-room" })}
+        />
+        {syncing ? (
+          <div className="rounded-3xl bg-card px-8 py-6 text-center shadow-soft">
+            <p className="font-display text-lg">공유룸 정보를 불러오는 중…</p>
+            <p className="mt-1 text-xs text-muted-foreground">잠시만 기다려 주세요.</p>
+          </div>
+        ) : (
+          <div className="rounded-3xl bg-card px-8 py-6 text-center shadow-soft">
+            <p className="font-display text-lg">공유룸을 찾을 수 없어요.</p>
+            <Link to="/shared-room" className="mt-3 inline-block rounded-full bg-mint px-4 py-2 text-sm font-display">
+              공유룸 목록으로
+            </Link>
+          </div>
+        )}
       </div>
     );
+  }
 
   const prog = questProgress({
     diaries: diaries.filter((d) => d.roomId === id),
@@ -53,10 +131,14 @@ function MemoriesPage() {
 
   return (
     <div className="min-h-screen bg-dots px-6 pb-16 pt-24">
-      <TopBar title={`${room.name} 추억`} wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }} />
+      <TopBar
+        title="우리의 추억"
+        wallet={{ clovers: st.clovers, tickets: st.tickets, hideTickets: true }}
+        backLabel="공유룸으로"
+        onBack={() => void nav({ to: "/shared-room/$id", params: { id } })}
+      />
       <BadgeSync roomId={id} />
       <div className="mx-auto max-w-4xl">
-        <Link to="/shared-room/$id" params={{ id }} className="mb-4 inline-block rounded-full bg-card px-4 py-2 text-sm shadow-soft hover:bg-mint">← 공유룸으로</Link>
         <header className="rounded-3xl bg-card p-6 text-center shadow-soft">
           <h1 className="font-display text-3xl">우리의 추억</h1>
           <p className="mt-1 text-muted-foreground">우리의 작은 순간들을 모아봐요</p>
