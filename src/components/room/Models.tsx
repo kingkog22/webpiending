@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Sparkles } from "@react-three/drei";
 import { MAPLE_STEM, MAPLE_VEINS, traceMapleOutline } from "./mapleLeaf";
+import { renderSharedShopFurniture } from "./sharedShopFurniture";
 import { getThemeDesignSpec, getThemeFurnitureTokens, type ThemeClockLook, type ThemeDoorLook } from "./themeSystem";
 
 /** Theme-aware furniture color tokens — basic room look now, extensible for spring/summer/autumn/winter. */
@@ -706,8 +707,11 @@ export function Door({ onClick, look }: { onClick?: (() => void) | undefined; lo
   );
 }
 
+const isLegacyTheme = (themeId?: string | undefined) =>
+  themeId === "witch" || themeId === "princess" || themeId === "christmas";
+
 const isLegacyLook = (themeId?: string | undefined, shared?: boolean | undefined) =>
-  !!shared || themeId === "witch" || themeId === "princess" || themeId === "christmas";
+  !!shared || isLegacyTheme(themeId);
 
 /**
  * Theme-aware wrapper: a season may fully replace a furniture model (furnitureRenderers) or add
@@ -1272,7 +1276,7 @@ function BaseFurnitureModel({
       );
     }
     case "sofa":
-      if (useLegacyLook) {
+      if (isLegacyTheme(themeId)) {
         return (
           <group>
             <Box p={[0, 0.25, 0]} s={[1.8, 0.5, 0.9]} c={P.fabric} r={0.95} />
@@ -2236,20 +2240,24 @@ function BaseFurnitureModel({
         </group>
       );
     case "rockinghorse":
-      return (
-        <group>
-          {[-0.22, 0.22].map((z, i) => (
-            <mesh key={i} position={[0, 0.08, z]} rotation={[0, Math.PI / 2, 0]} castShadow>
-              <boxGeometry args={[0.06, 0.08, 0.95]} />
-              <Mat color={STARTER_PALETTE.woodTrim} />
-            </mesh>
-          ))}
-          <Box p={[0, 0.42, 0]} s={[0.55, 0.26, 0.28]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0.22, 0.68, 0]} s={[0.2, 0.34, 0.22]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0.3, 0.78, 0]} s={[0.24, 0.16, 0.18]} c={STARTER_PALETTE.pink} />
-          <Box p={[-0.04, 0.56, 0]} s={[0.26, 0.06, 0.3]} c={STARTER_PALETTE.pinkDeep} />
-        </group>
-      );
+    case "clawmachine":
+    case "arcademachine":
+    case "ballpit":
+    case "photobooth":
+    case "campingtent":
+    case "boardgametable":
+    case "popcorn":
+    case "campfire":
+    case "karaokebooth":
+    case "guestboard":
+    case "kotatsu":
+    case "minipiano":
+    case "turntable":
+    case "sharedfireplace":
+    case "bunnybeanbag":
+    case "bearbeanbag":
+    case "leafchair":
+      return renderSharedShopFurniture(id);
     case "jukebox":
       return (
         <group>
@@ -2260,50 +2268,6 @@ function BaseFurnitureModel({
           </mesh>
           <Box p={[0, 0.68, 0.27]} s={[0.54, 0.48, 0.04]} c="#ffe39a" r={0.3} />
           <Box p={[0, 0.28, 0.27]} s={[0.54, 0.24, 0.04]} c={FB.metal} />
-        </group>
-      );
-    case "clawmachine":
-      return (
-        <group>
-          <Box p={[0, 0.38, 0]} s={[0.88, 0.76, 0.8]} c={STARTER_PALETTE.pink} />
-          <Box p={[0, 1.12, 0]} s={[0.84, 0.72, 0.76]} c="#eef7ff" r={0.2} />
-          <Box p={[0, 1.52, 0]} s={[0.9, 0.14, 0.82]} c={STARTER_PALETTE.pinkDeep} />
-          {[[-0.2, 0.85, -0.1], [0.18, 0.85, 0.12], [0, 0.85, -0.15]].map((pos, i) => (
-            <mesh key={i} position={pos as [number, number, number]}>
-              <sphereGeometry args={[0.11, 14, 14]} />
-              <Mat color={[STARTER_PALETTE.lavender, "#ffe39a", STARTER_PALETTE.blue][i]!} />
-            </mesh>
-          ))}
-        </group>
-      );
-    case "arcademachine":
-      return (
-        <group>
-          <Box p={[0, 0.65, 0]} s={[0.8, 1.3, 0.72]} c={STARTER_PALETTE.lavender} />
-          <Box p={[0, 0.92, 0.34]} s={[0.64, 0.44, 0.06]} c="#2d334a" r={0.25} />
-          <Box p={[0, 0.62, 0.38]} s={[0.72, 0.1, 0.24]} c={STARTER_PALETTE.ivory} />
-          <mesh position={[-0.18, 0.69, 0.4]}><sphereGeometry args={[0.04, 12, 12]} /><Mat color={FB.detail} /></mesh>
-          <mesh position={[0.14, 0.68, 0.4]}><cylinderGeometry args={[0.03, 0.03, 0.03, 12]} /><Mat color="#ffd38a" /></mesh>
-        </group>
-      );
-    case "ballpit":
-      return (
-        <group>
-          <Box p={[0, 0.22, -0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
-          <Box p={[0, 0.22, 0.78]} s={[1.68, 0.44, 0.14]} c={STARTER_PALETTE.blue} />
-          <Box p={[-0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
-          <Box p={[0.78, 0.22, 0]} s={[0.14, 0.44, 1.44]} c={STARTER_PALETTE.pink} />
-          <Box p={[0, 0.04, 0]} s={[1.5, 0.08, 1.5]} c={STARTER_PALETTE.ivory} />
-          {[
-            [-0.45, 0.18, -0.4], [-0.15, 0.18, -0.45], [0.2, 0.18, -0.35], [0.48, 0.18, -0.4],
-            [-0.4, 0.18, 0], [0, 0.18, 0.05], [0.38, 0.18, -0.05],
-            [-0.42, 0.18, 0.42], [-0.05, 0.18, 0.4], [0.35, 0.18, 0.42],
-          ].map((pos, i) => (
-            <mesh key={i} position={pos as [number, number, number]} castShadow>
-              <sphereGeometry args={[0.11, 12, 12]} />
-              <Mat color={["#ffb7c5", "#ffe39a", "#bfe8f5", "#d9cdf3", "#b9e4d0"][i % 5]!} />
-            </mesh>
-          ))}
         </group>
       );
     case "swing":
@@ -2326,36 +2290,6 @@ function BaseFurnitureModel({
           <Box p={[0, 0.96, 0.045]} s={[1.26, 0.66, 0.01]} c="#445270" r={0.2} />
         </group>
       );
-    case "photobooth":
-      return (
-        <group>
-          <Box p={[0, 0.85, 0]} s={[1.18, 1.7, 0.98]} c={STARTER_PALETTE.ivory} />
-          <Box p={[0, 1.62, 0.5]} s={[0.92, 0.18, 0.04]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0.22, 0.78, 0.49]} s={[0.56, 1.32, 0.03]} c={STARTER_PALETTE.pink} />
-        </group>
-      );
-    case "campingtent":
-      return (
-        <group>
-          <mesh position={[0, 0.68, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
-            <coneGeometry args={[1.05, 1.36, 4]} />
-            <Mat color={STARTER_PALETTE.cream} />
-          </mesh>
-          <Box p={[0, 0.03, 0]} s={[1.48, 0.06, 1.4]} c={STARTER_PALETTE.sage} />
-        </group>
-      );
-    case "boardgametable":
-      return (
-        <group>
-          <Box p={[0, 0.64, 0]} s={[1.18, 0.08, 1.18]} c={STARTER_PALETTE.wood} />
-          {[[-0.48, -0.48], [0.48, -0.48], [-0.48, 0.48], [0.48, 0.48]].map(([x, z], i) => (
-            <Box key={i} p={[x!, 0.31, z!]} s={[0.08, 0.62, 0.08]} c={STARTER_PALETTE.woodTrim} />
-          ))}
-          <Box p={[0, 0.69, 0]} s={[0.68, 0.02, 0.68]} c={STARTER_PALETTE.ivory} />
-          <Box p={[-0.12, 0.72, 0.08]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0.14, 0.72, -0.06]} s={[0.08, 0.08, 0.08]} c={STARTER_PALETTE.blue} />
-        </group>
-      );
     case "cottoncandy":
       return (
         <group>
@@ -2368,14 +2302,6 @@ function BaseFurnitureModel({
             <sphereGeometry args={[0.2, 16, 16]} />
             <Mat color="#ffd6e6" />
           </mesh>
-        </group>
-      );
-    case "popcorn":
-      return (
-        <group>
-          <Box p={[0, 0.36, 0]} s={[0.72, 0.72, 0.62]} c={STARTER_PALETTE.pinkDeep} />
-          <Box p={[0, 0.96, 0]} s={[0.66, 0.52, 0.56]} c="#fff8e8" r={0.25} />
-          <Box p={[0, 1.26, 0]} s={[0.74, 0.1, 0.64]} c={STARTER_PALETTE.pinkDeep} />
         </group>
       );
     case "neonsign":

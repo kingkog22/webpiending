@@ -2,7 +2,7 @@ import { Canvas, useFrame } from "@react-three/fiber";
 import { useRef } from "react";
 import * as THREE from "three";
 import type { ThemeId } from "@/lib/catalog";
-import { computeAutoFitCamera, measureFurnitureBoundingBox } from "./FurniturePreview";
+import { computeAutoFitCamera, measureFurnitureBoundingBox, PREVIEW_CAMERA_OVERRIDES } from "./FurniturePreview";
 import { FurnitureModel, STARTER_PALETTE } from "./Models";
 
 function SnapshotStage({
@@ -38,7 +38,13 @@ function SnapshotStage({
     group.updateMatrixWorld(true);
 
     // Tighter 13% margin for crisp shop card thumbnails
-    const fit = computeAutoFitCamera([boxSize.x, boxSize.y, boxSize.z], 1, 34, 0.13);
+    const fit = computeAutoFitCamera(
+      [boxSize.x, boxSize.y, boxSize.z],
+      1,
+      34,
+      0.13,
+      PREVIEW_CAMERA_OVERRIDES[furnitureId],
+    );
     const d = fit.distance;
     const cosEl = Math.cos(fit.elevationRad);
     const sinEl = Math.sin(fit.elevationRad);

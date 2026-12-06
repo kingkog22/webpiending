@@ -137,12 +137,45 @@ describe("STEP 16-6: Shared-room furniture 3D model binding & thumbnail parity",
     expect(room3dSrc).toContain("resolveSharedFurnitureModel");
   });
 
-  it("maps every one of the 16 shared-room shop furniture IDs to an existing case in Models.tsx", () => {
+  it("maps all 21 shared-room shop items and 5 retired legacy items in Models.tsx while keeping personal-room Bookshelf unchanged", () => {
     const modelsSrc = readProjectFile("src/components/room/Models.tsx");
+    expect(SHARED_SHOP_FURNITURE).toHaveLength(21);
     for (const item of SHARED_SHOP_FURNITURE) {
       const { modelId } = resolveSharedFurnitureModel(item.id);
       expect(modelsSrc).toContain(`case "${modelId}":`);
     }
+    for (const retiredId of ["cottoncandy", "minifountain", "balloonarch", "jukebox", "neonsign"]) {
+      expect(modelsSrc).toContain(`case "${retiredId}":`);
+    }
+    // Personal-room bookshelf design remains untouched from 8282b8b (Team 3 BookshelfModel excluded)
+    expect(modelsSrc).not.toContain("function BookshelfModel");
+    expect(modelsSrc).toContain("PRD 2-5 #04 Bookshelf");
+  });
+
+  it("renders shared-room starter sofa with the same basic-theme personal-room sofa design while keeping footprint and seats intact", () => {
+    const modelsSrc = readProjectFile("src/components/room/Models.tsx");
+    const room3dSrc = readProjectFile("src/components/room/Room3D.tsx");
+
+    const sofaCaseStart = modelsSrc.indexOf('case "sofa":');
+    const roundtableCaseStart = modelsSrc.indexOf('case "roundtable":', sofaCaseStart);
+    expect(sofaCaseStart).toBeGreaterThan(-1);
+    expect(roundtableCaseStart).toBeGreaterThan(sofaCaseStart);
+
+    const sofaCaseSrc = modelsSrc.slice(sofaCaseStart, roundtableCaseStart);
+    // Shared rooms pass shared={true} with themeId="basic"; sofa must NOT fall back to useLegacyLook
+    expect(sofaCaseSrc).not.toContain("if (useLegacyLook)");
+    expect(sofaCaseSrc).toContain("if (isLegacyTheme(themeId))");
+    expect(sofaCaseSrc).toContain("PRD 2-5 #01 Sofa");
+
+    // Shared-room thumbnail and Room3D both resolve sofa to basic themeId
+    expect(resolveSharedFurnitureModel("sofa")).toEqual({
+      modelId: "sofa",
+      themeId: "basic",
+    });
+
+    // Seating slots for sofa remain intact
+    expect(room3dSrc).toContain("sofa: {");
+    expect(room3dSrc).toContain("seats: [[0, 0.02], [-0.52, 0.02], [0.52, 0.02]]");
   });
 
   it("keeps shared clovers, placements, and active shop filter unchanged during and after previewing an unowned expensive item", async () => {
@@ -175,7 +208,7 @@ describe("STEP 16-6: Shared-room furniture 3D model binding & thumbnail parity",
     // Apply "100 이상" filter (4 items: trampoline 130, rockinghorse 100, ballpit 150, swing 120)
     fireEvent.click(screen.getByText("100 이상"));
     expect(screen.getByText("볼풀장")).toBeTruthy();
-    expect(screen.queryByText("네온사인 조명")).toBeNull();
+    expect(screen.queryByText("팝콘 기계")).toBeNull();
 
     // Open 3D preview on unowned item with insufficient clovers
     const previewButtons = screen.getAllByText("🔍 미리보기");
@@ -198,7 +231,7 @@ describe("STEP 16-6: Shared-room furniture 3D model binding & thumbnail parity",
       expect(screen.queryByText("드래그하여 가구를 360° 돌려보세요")).toBeNull();
     });
     expect(screen.getByText("볼풀장")).toBeTruthy();
-    expect(screen.queryByText("네온사인 조명")).toBeNull();
+    expect(screen.queryByText("팝콘 기계")).toBeNull();
   });
 
   it("preserves personal-room thumbnail cache keys and preview notice logic without regression", () => {

@@ -116,8 +116,8 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     expect(matches.at(-1)?.routeId).toBe("/shared-room_/$id/shop");
   });
 
-  it("includes only the 16 paid shared-room furniture items and excludes the 3 free starter items", () => {
-    expect(SHARED_SHOP_FURNITURE).toHaveLength(16);
+  it("includes only the 21 paid shared-room furniture items and excludes the 3 free starter items", () => {
+    expect(SHARED_SHOP_FURNITURE).toHaveLength(21);
     const starterIds = SHARED_DEFAULT_PLACEMENTS.map((p) => p.furnitureId);
     expect(starterIds).toHaveLength(3);
     const ids = new Set(SHARED_SHOP_FURNITURE.map((f) => f.id));
@@ -128,14 +128,14 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
   });
 
   it("filters shared-room furniture cleanly while preserving default catalog order", () => {
-    const owned = ["neonsign", "ballpit"];
+    const owned = ["popcorn", "ballpit"];
     const all = filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "all");
-    expect(all).toHaveLength(16);
+    expect(all).toHaveLength(21);
     expect(all.map((f) => f.id)).toEqual(SHARED_SHOP_FURNITURE.map((f) => f.id));
     expect(
       new Set(filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "owned").map((f) => f.id)),
-    ).toEqual(new Set(["neonsign", "ballpit"]));
-    expect(filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "unowned")).toHaveLength(14);
+    ).toEqual(new Set(["popcorn", "ballpit"]));
+    expect(filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "unowned")).toHaveLength(19);
     expect(filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "low").every((f) => f.price <= 50)).toBe(true);
     expect(
       filterSharedShopFurniture(SHARED_SHOP_FURNITURE, owned, "mid").every((f) => f.price >= 60 && f.price <= 90),
@@ -144,8 +144,8 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
   });
 
   it("resolves model bindings cleanly via resolveSharedShopFurnitureModel", () => {
-    const binding = resolveSharedShopFurnitureModel("neonsign");
-    expect(binding).toEqual({ modelId: "neonsign", themeId: "basic" });
+    const binding = resolveSharedShopFurnitureModel("popcorn");
+    expect(binding).toEqual({ modelId: "popcorn", themeId: "basic" });
   });
 
   it("renders shared-room shop with TopBar back navigation, shared clovers, no seasonal theme tabs, and no duplicate back button", async () => {
@@ -234,7 +234,7 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     renderSharedShopInRouter(room.id);
 
     await waitFor(() => {
-      expect(screen.getByText("네온사인 조명")).toBeTruthy();
+      expect(screen.getByText("팝콘 기계")).toBeTruthy();
     });
 
     // 1) Insufficient shared clovers for ballpit (150 > 50) -> opens shortage popup without deducting
@@ -246,13 +246,13 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     expect(useStore.getState().clovers).toBe(500);
     fireEvent.click(screen.getByText("확인"));
 
-    // 2) Sufficient shared clovers for neonsign (20 <= 50) -> buys and deducts ONLY shared clovers
-    fireEvent.click(screen.getByText("🍀 20 구매"));
+    // 2) Sufficient shared clovers for popcorn (30 <= 50) -> buys and deducts ONLY shared clovers
+    fireEvent.click(screen.getByText("🍀 30 구매"));
 
     await waitFor(() => {
-      expect(useStore.getState().sharedRoomStates[room.id]?.owned).toContain("neonsign");
+      expect(useStore.getState().sharedRoomStates[room.id]?.owned).toContain("popcorn");
     });
-    expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(30);
+    expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(20);
     expect(useStore.getState().clovers).toBe(500); // personal clovers completely unchanged
     expect(screen.getByText("보유 중 ✓").closest("button")).toHaveProperty("disabled", true);
   });
@@ -280,12 +280,12 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     renderSharedShopInRouter(room.id);
 
     await waitFor(() => {
-      expect(screen.getByText("네온사인 조명")).toBeTruthy();
+      expect(screen.getByText("팝콘 기계")).toBeTruthy();
     });
 
     // Purchase buttons are disabled for non-host
     const lockedButtons = screen.getAllByText("방장 전용 🔒").map((el) => el.closest("button")!);
-    expect(lockedButtons).toHaveLength(16);
+    expect(lockedButtons).toHaveLength(21);
     expect(lockedButtons[0]).toHaveProperty("disabled", true);
 
     // Non-host can still open 3D preview modal via explicit preview button

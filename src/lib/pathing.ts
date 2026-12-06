@@ -23,7 +23,10 @@ export function buildGrid(placements: Placement[], bounds: RoomBounds = DEFAULT_
   setBounds(bounds);
   const g = new Uint8Array(N * N);
   const rects = placements
-    .filter((p) => !p.on && furnitureById(p.furnitureId)?.kind !== "flat")
+    .filter((p) => {
+      const def = furnitureById(p.furnitureId);
+      return !p.on && Boolean(def) && def!.kind !== "flat";
+    })
     .map(footRect);
   for (let i = 0; i < N; i++)
     for (let j = 0; j < N; j++) {

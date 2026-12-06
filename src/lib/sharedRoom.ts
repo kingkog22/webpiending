@@ -128,7 +128,7 @@ export type BuyResult = { ok: true; state: SharedRoomState } | { ok: false; reas
 export function buyFurnitureFor(st: SharedRoomState, p: MemberPerms, furnitureId: string): BuyResult {
   const f = furnitureById(furnitureId);
   if (!p.purchase) return { ok: false, reason: "perm" };
-  if (!f || f.price <= 0) return { ok: false, reason: "invalid" };
+  if (!f || !f.sharedShop || f.price <= 0 || f.retired) return { ok: false, reason: "invalid" };
   if (st.owned.includes(furnitureId)) return { ok: false, reason: "owned" };
   if (st.clovers < f.price) return { ok: false, reason: "funds" };
   return { ok: true, state: { ...st, clovers: st.clovers - f.price, owned: [...st.owned, furnitureId] } };
@@ -144,7 +144,7 @@ export function buyThemeFor(st: SharedRoomState, p: MemberPerms, theme: ThemeId)
 
 // ---- Shared-room economy & furniture rules ----
 
-/** Shared-room clover economy is active (attendance +5, first diary +10, 16-item shared furniture shop). */
+/** Shared-room clover economy is active (attendance +5, first diary +10, 21-item shared furniture shop). */
 export const SHARED_ECONOMY_ENABLED = true;
 
 /** Free in every shared room: the 3 starter free items only (sofa, desk, chair). */
@@ -197,15 +197,17 @@ export function canExpand(room: SharedRoom | undefined, st: SharedRoomState, use
 /**
  * Furniture shown in a shared room's decorate palette:
  * 1) 3 shared-room starter free items (sofa, desk, chair)
- * 2) Shared-room shop items (16-item catalog) actually owned by this room.
+ * 2) Shared-room shop items (21-item catalog) or retired legacy shared-shop items actually owned by this room.
  *
  * Legacy personal-room IDs that may still exist in older rooms' `st.owned` are excluded from the palette
  * without deleting or mutating stored data; existing legacy placements remain movable/removable via `validateSharedPlacements`.
  */
 export const sharedAvailableFurniture = (st: SharedRoomState) => {
-  const ownedSharedShop = st.owned.filter(
-    (id) => SHARED_SHOP_FURNITURE_IDS.has(id) && !furnitureById(id)?.limited,
-  );
+  const ownedSharedShop = st.owned.filter((id) => {
+    const def = furnitureById(id);
+    if (!def || def.limited) return false;
+    return SHARED_SHOP_FURNITURE_IDS.has(id) || Boolean(def.retired);
+  });
   return Array.from(new Set([...SHARED_STARTER_FREE_FURNITURE, ...ownedSharedShop]));
 };
 

@@ -510,6 +510,8 @@ interface SeatDef {
   seat: [number, number];
   /** Multiple seat slots on the same furniture piece (e.g. left/center/right on sofa). */
   seats?: [number, number][];
+  /** Optional per-seat yaw offset relative to furniture rotation (e.g. facing inward around kotatsu or toward piano keys). */
+  seatRots?: number[];
   pose: "sit" | "lie";
   y?: number;
   singleUser?: boolean;
@@ -549,6 +551,49 @@ const SEATS: Record<string, SeatDef> = {
   },
   swing: { fronts: [[0, 0.85], [0, -0.85]], seat: [0, 0], pose: "sit", y: 0.35, singleUser: true, effect: "rock", activity: "ride" },
   rockinghorse: { fronts: [[0, 0.65], [0, -0.65]], seat: [0, 0], pose: "sit", y: 0.38, singleUser: true, effect: "rock", activity: "ride" },
+  kotatsu: {
+    fronts: [[0, 1.05], [0, -1.05], [-1.05, 0], [1.05, 0]],
+    seat: [0, 0.68],
+    seats: [[0, 0.68], [0, -0.68], [-0.68, 0], [0.68, 0]],
+    seatRots: [Math.PI, 0, Math.PI / 2, -Math.PI / 2],
+    pose: "sit",
+    y: 0.04,
+    activity: "sit",
+  },
+  minipiano: {
+    fronts: [[0, 0.82], [-0.58, 0.36], [0.58, 0.36]],
+    seat: [0, 0.36],
+    seats: [[0, 0.36]],
+    seatRots: [Math.PI],
+    pose: "sit",
+    y: 0.02,
+    singleUser: true,
+    activity: "sit",
+  },
+  bunnybeanbag: {
+    fronts: [[0, 0.78], [-0.72, 0.18], [0.72, 0.18]],
+    seat: [0, 0.12],
+    pose: "sit",
+    y: 0.08,
+    singleUser: true,
+    activity: "sit",
+  },
+  bearbeanbag: {
+    fronts: [[0, 0.78], [-0.72, 0.18], [0.72, 0.18]],
+    seat: [0, 0.12],
+    pose: "sit",
+    y: 0.08,
+    singleUser: true,
+    activity: "sit",
+  },
+  leafchair: {
+    fronts: [[0, 0.78], [-0.72, 0.15], [0.72, 0.15]],
+    seat: [0, 0.06],
+    pose: "sit",
+    y: 0.04,
+    singleUser: true,
+    activity: "sit",
+  },
 };
 const CLIMB = 0.7; // s, bed climb up / down
 
@@ -796,7 +841,8 @@ function Avatar({
           }
           const [sx, sz] = local(p, slots[chosenIdx]!);
           const front: [number, number] = [g.position.x, g.position.z];
-          g.rotation.y = p.rot;
+          const seatRot = p.rot + (seat.seatRots?.[chosenIdx] ?? 0);
+          g.rotation.y = seatRot;
           const seatY = (p.y ?? 0) + (seat.y ?? 0);
           const act = seat.activity ?? (seat.effect === "bounce" ? "jump" : seat.effect === "rock" ? "ride" : "sit");
           sitting.current = {
@@ -816,12 +862,12 @@ function Avatar({
             setPose("idle");
             startHop(new THREE.Vector3(sx, seatY, sz), () => {
               setPose("lie");
-              emitMotion(sx, seatY, sz, p.rot, "lie", act, p.uid, p.furnitureId, chosenIdx);
+              emitMotion(sx, seatY, sz, seatRot, "lie", act, p.uid, p.furnitureId, chosenIdx);
             });
           } else {
             g.position.set(sx, seatY, sz);
             setPose("sit");
-            emitMotion(sx, seatY, sz, p.rot, "sit", act, p.uid, p.furnitureId, chosenIdx);
+            emitMotion(sx, seatY, sz, seatRot, "sit", act, p.uid, p.furnitureId, chosenIdx);
           }
         } else {
           setPose("idle");
@@ -1395,7 +1441,7 @@ function Scene(props: Room3DProps & { setOrbit: (v: boolean) => void }) {
         <Clock look={st.clock} />
       </group>
 
-      {placements.map((p) => (
+      {placements.filter((p) => Boolean(furnitureById(p.furnitureId))).map((p) => (
         <group
           key={p.uid}
           position={[p.x, p.y ?? 0, p.z]}

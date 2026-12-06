@@ -18,9 +18,9 @@ export const Route = createFileRoute("/shared-room_/$id/shop")({
   head: () => ({
     meta: [
       { title: "공유룸 가구 상점 — 웹피엔딩" },
-      { name: "description", content: "공유룸 클로버로 특별한 놀이·파티 가구 16종을 미리보고 구매해요." },
+      { name: "description", content: "공유룸 클로버로 특별한 놀이·파티 가구 21종을 미리보고 구매해요." },
       { property: "og:title", content: "공유룸 가구 상점 — 웹피엔딩" },
-      { property: "og:description", content: "공유룸 클로버로 특별한 놀이·파티 가구 16종을 미리보고 구매해요." },
+      { property: "og:description", content: "공유룸 클로버로 특별한 놀이·파티 가구 21종을 미리보고 구매해요." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -252,7 +252,7 @@ export function SharedShopView({ id }: { id: string }) {
               </h1>
               <p className="mt-1 text-xs text-muted-foreground md:text-sm">
                 {canPurchase
-                  ? "멤버들과 함께 모은 공유룸 클로버로 특별한 놀이·파티 가구 16종을 구매해보세요!"
+                  ? `멤버들과 함께 모은 공유룸 클로버로 특별한 놀이·파티 가구 ${SHARED_SHOP_FURNITURE.length}종을 구매해보세요!`
                   : "모든 멤버가 가구 목록과 3D 미리보기를 볼 수 있어요. 가구 구매는 방장만 할 수 있어요."}
               </p>
             </div>

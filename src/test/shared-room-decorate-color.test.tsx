@@ -204,12 +204,12 @@ describe("STEP 16-7: Shared-room decorate catalog & room color separation", () =
     ];
     const legacyState = {
       ...defaultSharedState(),
-      owned: ["sofa", "desk", "chair", "bed", "rug", "plant", "neonsign"],
+      owned: ["sofa", "desk", "chair", "bed", "rug", "plant", "popcorn", "neonsign"],
       placements: legacyPlacements,
     };
 
-    // Decorate palette excludes legacy bed/rug/plant, keeping 3 starters + owned neonsign
-    expect(sharedAvailableFurniture(legacyState)).toEqual(["sofa", "desk", "chair", "neonsign"]);
+    // Decorate palette excludes legacy personal-room bed/rug/plant, keeping 3 starters + owned popcorn & retired-owned neonsign
+    expect(sharedAvailableFurniture(legacyState)).toEqual(["sofa", "desk", "chair", "popcorn", "neonsign"]);
     // Stored owned & placements are NOT mutated or deleted
     expect(legacyState.owned).toContain("rug");
     expect(legacyState.owned).toContain("plant");

@@ -53,10 +53,68 @@ function surfaces(placements: Placement[], exclude: string): SurfaceWorld[] {
   return out.sort((a, b) => b.height - a.height);
 }
 
-function clampToRoom(x: number, z: number, r: Rect, b: RoomBounds = DEFAULT_BOUNDS): [number, number] {
-  const mx = r.w / 2 + 0.08;
-  const mz = r.d / 2 + 0.08;
-  return [THREE.MathUtils.clamp(x, b.minX + mx, b.maxX - mx), THREE.MathUtils.clamp(z, b.minZ + mz, b.maxZ - mz)];
+const DEFAULT_WALL_MARGIN = 0.08;
+const FLUSH_BACK_MARGIN = 0.01;
+const FLUSH_SIDE_MARGIN = 0.02;
+const FLUSH_OPEN_EDGE_MARGIN = 0.06;
+
+/**
+ * Keep-out zone in front of the left-wall door (`[bounds.minX + 0.02, 0, 2.2]`, frame width 1.1m, knob & inward swing).
+ * Blocks any floor-level furniture from overlapping the door frame, handle, or entryway.
+ */
+export function doorBlockedRect(bounds: RoomBounds = DEFAULT_BOUNDS): Rect {
+  const depthFromWall = 0.75; // covers frame, knob (0.22m), and inward swing clearance
+  const zSpan = 1.2; // covers door frame z = 1.65..2.75 with margin (1.60..2.80)
+  return {
+    x: bounds.minX + depthFromWall / 2,
+    z: 2.2,
+    w: depthFromWall,
+    d: zSpan,
+  };
+}
+
+/** True when a floor-level placement overlaps the left-wall door keep-out zone. */
+export function isInDoorBlockedZone(
+  p: Pick<Placement, "furnitureId" | "x" | "z" | "rot" | "on">,
+  bounds: RoomBounds = DEFAULT_BOUNDS,
+): boolean {
+  if (p.on) return false;
+  const def = furnitureById(p.furnitureId);
+  if (!def || def.kind === "cushion") return false;
+  return overlap(footRect(p), doorBlockedRect(bounds));
+}
+
+/** Computes valid [minX, maxX, minZ, maxZ] center clamp limits for a furniture piece at its current rotation. */
+export function roomClampLimits(
+  p: Pick<Placement, "furnitureId" | "rot">,
+  b: RoomBounds = DEFAULT_BOUNDS,
+): RoomBounds {
+  const def = furnitureById(p.furnitureId);
+  const r = footRect({ ...p, x: 0, z: 0 });
+  if (def?.wallBackExtent === undefined) {
+    const mx = r.w / 2 + DEFAULT_WALL_MARGIN;
+    const mz = r.d / 2 + DEFAULT_WALL_MARGIN;
+    return { minX: b.minX + mx, maxX: b.maxX - mx, minZ: b.minZ + mz, maxZ: b.maxZ - mz };
+  }
+  // Normalized quarter turn: 0 => local -z faces back wall (-z); 1 => local -z faces left wall (-x)
+  const q = ((Math.round(p.rot / (Math.PI / 2)) % 4) + 4) % 4;
+  const backOffset = def.wallBackExtent + FLUSH_BACK_MARGIN;
+  return {
+    minX: b.minX + (q === 1 ? backOffset : r.w / 2 + FLUSH_SIDE_MARGIN),
+    maxX: b.maxX - r.w / 2 - FLUSH_OPEN_EDGE_MARGIN,
+    minZ: b.minZ + (q === 0 ? backOffset : r.d / 2 + FLUSH_SIDE_MARGIN),
+    maxZ: b.maxZ - r.d / 2 - FLUSH_OPEN_EDGE_MARGIN,
+  };
+}
+
+function clampToRoom(
+  x: number,
+  z: number,
+  p: Pick<Placement, "furnitureId" | "rot">,
+  b: RoomBounds = DEFAULT_BOUNDS,
+): [number, number] {
+  const lim = roomClampLimits(p, b);
+  return [THREE.MathUtils.clamp(x, lim.minX, lim.maxX), THREE.MathUtils.clamp(z, lim.minZ, lim.maxZ)];
 }
 
 function rayAt(ray: THREE.Ray, h: number): [number, number] | null {
@@ -67,7 +125,7 @@ function rayAt(ray: THREE.Ray, h: number): [number, number] | null {
 }
 
 /** Is `cand` free of collisions with everything sharing its support level? */
-function isFree(cand: Placement, all: Placement[]): boolean {
+function isFree(cand: Placement, all: Placement[], _bounds: RoomBounds = DEFAULT_BOUNDS): boolean {
   const def = furnitureById(cand.furnitureId);
   if (!def || def.kind === "flat" || def.kind === "cushion") return true;
   const r = footRect(cand);
@@ -193,13 +251,13 @@ export function movePlacement(all: Placement[], uid: string, ray: THREE.Ray, bou
   if (!cand) {
     const hit = rayAt(ray, 0);
     if (!hit) return null;
-    const [x, z] = clampToRoom(hit[0], hit[1], footRect(p), bounds);
+    const [x, z] = clampToRoom(hit[0], hit[1], p, bounds);
     cand = { ...p, x, z, y: 0 };
     delete cand.on;
   }
 
-  const wasFree = isFree(p, all);
-  if (wasFree && !isFree(cand, all)) return null;
+  const wasFree = isFree(p, all, bounds);
+  if (wasFree && !isFree(cand, all, bounds)) return null;
 
   const dx = cand.x - p.x, dz = cand.z - p.z, dy = (cand.y ?? 0) - (p.y ?? 0);
   return all.map((q) => {
@@ -232,9 +290,9 @@ export function findFreePlacementSpot(all: Placement[], furnitureId: string, bou
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
       for (const rot of [0, Math.PI / 2]) {
         const rotBase = { ...base, rot };
-        const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, footRect(rotBase), bounds);
+        const [x, z] = clampToRoom(0.5 + Math.cos(a) * r, 0.8 + Math.sin(a) * r, rotBase, bounds);
         const c: Placement = { ...rotBase, x, z };
-        if (isFree(c, all)) return c;
+        if (isFree(c, all, bounds)) return c;
       }
       if (r === 0) break;
     }
@@ -243,15 +301,11 @@ export function findFreePlacementSpot(all: Placement[], furnitureId: string, bou
   // 2. Full-room fine grid scan across bounds
   for (const rot of [0, Math.PI / 2]) {
     const rotBase = { ...base, rot };
-    const rect = footRect(rotBase);
-    const minX = bounds.minX + rect.w / 2 + 0.08;
-    const maxX = bounds.maxX - rect.w / 2 - 0.08;
-    const minZ = bounds.minZ + rect.d / 2 + 0.08;
-    const maxZ = bounds.maxZ - rect.d / 2 - 0.08;
-    for (let z = minZ; z <= maxZ + 1e-4; z += 0.25) {
-      for (let x = minX; x <= maxX + 1e-4; x += 0.25) {
-        const c: Placement = { ...rotBase, x: Math.min(x, maxX), z: Math.min(z, maxZ) };
-        if (isFree(c, all)) return c;
+    const lim = roomClampLimits(rotBase, bounds);
+    for (let z = lim.minZ; z <= lim.maxZ + 1e-4; z += 0.25) {
+      for (let x = lim.minX; x <= lim.maxX + 1e-4; x += 0.25) {
+        const c: Placement = { ...rotBase, x: Math.min(x, lim.maxX), z: Math.min(z, lim.maxZ) };
+        if (isFree(c, all, bounds)) return c;
       }
     }
   }
@@ -288,10 +342,10 @@ export function rotatePlacement(all: Placement[], uid: string, bounds: RoomBound
   const p = all.find((q) => q.uid === uid);
   if (!p || !isMovablePlacement(p) || furnitureById(p.furnitureId)?.kind === "cushion") return all;
   const rawRot = { ...p, rot: p.rot + Math.PI / 2 };
-  const [cx, cz] = (p.y ?? 0) === 0 ? clampToRoom(rawRot.x, rawRot.z, footRect(rawRot), bounds) : [rawRot.x, rawRot.z];
+  const [cx, cz] = (p.y ?? 0) === 0 ? clampToRoom(rawRot.x, rawRot.z, rawRot, bounds) : [rawRot.x, rawRot.z];
   const c = { ...rawRot, x: cx, z: cz };
   const rest = all.filter((q) => q.uid !== uid && q.on !== uid);
-  if (isFree(p, all) && !isFree(c, all)) return all;
+  if (isFree(p, all, bounds) && !isFree(c, all, bounds)) return all;
   const kids = all.filter((q) => q.on === uid).map((q) => {
     if (furnitureById(q.furnitureId)?.kind === "cushion") {
       return snapCushionToHost(c, q.uid) ?? q;
