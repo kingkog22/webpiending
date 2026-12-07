@@ -569,6 +569,7 @@ export type SaveSharedRoomLayoutRpcResponse = {
   layoutRevision: number;
   color: string;
   placements: unknown;
+  changeType?: "none" | "color" | "placements" | "both";
 };
 
 export type Database = {

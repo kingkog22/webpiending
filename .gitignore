@@ -29,3 +29,4 @@ Thumbs.db
 # Generated build and local tooling
 .output/
 .wrangler/
+supabase/.temp/

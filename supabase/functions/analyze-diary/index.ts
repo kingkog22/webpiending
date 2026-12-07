@@ -1,11 +1,15 @@
 // Supabase Edge Function: analyze-diary
-// Calls Google Gemini Flash REST API (gemini-3.8-flash with automatic model & high-demand fallback)
-// using GEMINI_API_KEY stored in Supabase Secrets to extract emotion, 1 to 3 core context/topic/event keywords,
-// and a 1-line Korean summary.
+// - Gateway verify_jwt = false (supabase/config.toml) so sb_publishable_... keys & ES256 session JWTs
+//   never trigger legacy Edge gateway 401 errors.
+// - Enforces authenticated Supabase user verification inside the function via GoTrue /auth/v1/user
+//   before calling Gemini API so unauthenticated/forged requests cannot consume GEMINI_API_KEY quota.
+// - Calls Google Gemini Flash REST API (gemini-3.8-flash / gemini-3.5-flash-lite + dynamic discovery fallback)
+//   using GEMINI_API_KEY stored in Supabase Secrets.
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-user-token",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -46,11 +50,13 @@ const FORBIDDEN_EMOTION_KEYWORDS = new Set([
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_GEMINI_MODELS = [
-  "gemini-2.0-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash",
 ];
 const PER_MODEL_TIMEOUT_MS = 4500;
+const OVERALL_BUDGET_MS = 7200;
+const AUTH_VERIFY_TIMEOUT_MS = 3000;
 
 interface AnalyzeRequest {
   text?: unknown;
@@ -100,9 +106,89 @@ function cleanKeyword(raw: string): string {
   return raw.replace(/^#+/, "").trim();
 }
 
+function extractUserToken(req: Request): string {
+  const customToken = req.headers.get("x-user-token")?.trim();
+  if (customToken && !customToken.startsWith("sb_publishable_") && !customToken.startsWith("sb_secret_")) {
+    return customToken.replace(/^Bearer\s+/i, "").trim();
+  }
+  const authHeader = req.headers.get("Authorization") ?? req.headers.get("authorization") ?? "";
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const bearer = match?.[1]?.trim() ?? "";
+  if (!bearer || bearer.startsWith("sb_publishable_") || bearer.startsWith("sb_secret_")) {
+    return "";
+  }
+  return bearer;
+}
+
+async function verifyAuthenticatedUser(
+  req: Request,
+): Promise<{ ok: true; userId: string } | { ok: false; status: number; message: string }> {
+  const token = extractUserToken(req);
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      message: "Unauthorized: valid authenticated user session token is required.",
+    };
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")?.trim();
+  const supabaseAnonKey =
+    Deno.env.get("SUPABASE_ANON_KEY")?.trim() ||
+    req.headers.get("apikey")?.trim() ||
+    "";
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      ok: false,
+      status: 500,
+      message: "Supabase Auth environment is not configured.",
+    };
+  }
+
+  try {
+    const authRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: supabaseAnonKey,
+      },
+      signal: AbortSignal.timeout(AUTH_VERIFY_TIMEOUT_MS),
+    });
+
+    if (!authRes.ok) {
+      return {
+        ok: false,
+        status: 401,
+        message: "Unauthorized: invalid or expired user session token.",
+      };
+    }
+
+    const userPayload = (await authRes.json()) as { id?: unknown };
+    if (!userPayload || typeof userPayload.id !== "string" || !userPayload.id.trim()) {
+      return {
+        ok: false,
+        status: 401,
+        message: "Unauthorized: user identity could not be verified.",
+      };
+    }
+
+    return { ok: true, userId: userPayload.id };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Auth verification request failed";
+    return {
+      ok: false,
+      status: 502,
+      message: `Auth verification failed: ${msg}`,
+    };
+  }
+}
+
 async function discoverFallbackModels(apiKey: string, tried: Set<string>): Promise<string[]> {
   try {
-    const res = await fetch(`${GEMINI_API_BASE}?key=${encodeURIComponent(apiKey)}`);
+    const res = await fetch(`${GEMINI_API_BASE}?key=${encodeURIComponent(apiKey)}`, {
+      signal: AbortSignal.timeout(2000),
+    });
     if (!res.ok) return [];
     const data = (await res.json()) as GeminiModelListResponse;
     if (!Array.isArray(data.models)) return [];
@@ -112,11 +198,16 @@ async function discoverFallbackModels(apiKey: string, tried: Set<string>): Promi
       const shortName = fullName.replace(/^models\//, "");
       if (
         shortName.startsWith("gemini-") &&
+        !shortName.startsWith("gemini-1.") &&
+        !shortName.startsWith("gemini-2.0") &&
+        !shortName.startsWith("gemini-2.5") &&
         !shortName.includes("embedding") &&
         !shortName.includes("imagen") &&
         !shortName.includes("veo") &&
         !shortName.includes("tts") &&
         !shortName.includes("audio") &&
+        !shortName.includes("robotics") &&
+        !shortName.includes("computer-use") &&
         Array.isArray(m.supportedGenerationMethods) &&
         m.supportedGenerationMethods.includes("generateContent") &&
         !tried.has(shortName)
@@ -124,13 +215,13 @@ async function discoverFallbackModels(apiKey: string, tried: Set<string>): Promi
         discovered.push(shortName);
       }
     }
-    // Prefer flash models first
+    // Prefer flash / flash-lite models first
     discovered.sort((a, b) => {
       const aFlash = a.includes("flash") ? 0 : 1;
       const bFlash = b.includes("flash") ? 0 : 1;
       return aFlash - bFlash;
     });
-    return discovered.slice(0, 3);
+    return discovered.slice(0, 2);
   } catch {
     return [];
   }
@@ -143,6 +234,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (req.method !== "POST") {
     return jsonResponse({ error: "Method not allowed. Use POST." }, 405);
+  }
+
+  const requestStartedAt = Date.now();
+
+  // Enforce authenticated user session inside the Edge Function
+  const authCheck = await verifyAuthenticatedUser(req);
+  if (!authCheck.ok) {
+    return jsonResponse({ error: authCheck.message }, authCheck.status);
   }
 
   const apiKey = Deno.env.get("GEMINI_API_KEY")?.trim();
@@ -192,6 +291,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     ...DEFAULT_GEMINI_MODELS.filter((m) => m !== configuredModel),
   ];
 
+  const supportsThinkingConfig = (modelName: string) =>
+    modelName.includes("2.5") || modelName.includes("3.");
+
   const buildRequestBody = (modelName: string, includeThinkingConfig = true) =>
     JSON.stringify({
       systemInstruction: {
@@ -205,9 +307,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 512,
+        maxOutputTokens: 1024,
         responseMimeType: "application/json",
-        ...(includeThinkingConfig && modelName.includes("2.5")
+        ...(includeThinkingConfig && supportsThinkingConfig(modelName)
           ? { thinkingConfig: { thinkingBudget: 0 } }
           : {}),
         responseSchema: {
@@ -238,10 +340,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
     } | null = null;
     let usedModel = "";
     let lastErrorMessage = "Gemini API request failed.";
+    let apiKeyInvalid = false;
+    const triedModels = new Set<string>();
     const modelErrors: Array<{ model: string; status?: number; message: string }> = [];
 
-    for (const modelName of candidateModels) {
+    const tryModel = async (modelName: string): Promise<boolean> => {
+      triedModels.add(modelName);
+      const remainingMs = OVERALL_BUDGET_MS - (Date.now() - requestStartedAt);
+      if (remainingMs < 900) return false;
+      const callTimeoutMs = Math.min(PER_MODEL_TIMEOUT_MS, remainingMs);
       const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
       try {
         let geminiRes = await fetch(endpoint, {
           method: "POST",
@@ -249,29 +358,36 @@ Deno.serve(async (req: Request): Promise<Response> => {
             "Content-Type": "application/json",
           },
           body: buildRequestBody(modelName, true),
-          signal: AbortSignal.timeout(PER_MODEL_TIMEOUT_MS),
+          signal: AbortSignal.timeout(callTimeoutMs),
         });
 
-        // If a 2.5 model rejects thinkingConfig with 400, retry once without thinkingConfig
-        if (!geminiRes.ok && geminiRes.status === 400 && modelName.includes("2.5")) {
-          geminiRes = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: buildRequestBody(modelName, false),
-            signal: AbortSignal.timeout(PER_MODEL_TIMEOUT_MS),
-          });
+        // If a model rejects thinkingConfig with 400, retry once without thinkingConfig
+        if (!geminiRes.ok && geminiRes.status === 400 && supportsThinkingConfig(modelName)) {
+          const retryRemainingMs = OVERALL_BUDGET_MS - (Date.now() - requestStartedAt);
+          if (retryRemainingMs >= 900) {
+            geminiRes = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: buildRequestBody(modelName, false),
+              signal: AbortSignal.timeout(Math.min(PER_MODEL_TIMEOUT_MS, retryRemainingMs)),
+            });
+          }
         }
 
         const currentPayload = (await geminiRes.json()) as GeminiResponse;
 
         if (geminiRes.ok) {
-          const rawJsonText = currentPayload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          const parts = currentPayload?.candidates?.[0]?.content?.parts ?? [];
+          const rawJsonText = parts
+            .map((p) => (typeof p.text === "string" ? p.text : ""))
+            .join("")
+            .trim();
           if (!rawJsonText) {
             lastErrorMessage = `Gemini API (${modelName}) returned an empty candidate text.`;
             modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
-            continue;
+            return false;
           }
           try {
             parsedResult = JSON.parse(rawJsonText) as {
@@ -280,12 +396,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
               summary?: unknown;
             };
             usedModel = modelName;
-            break;
+            return true;
           } catch (parseErr) {
             const parseMsg = parseErr instanceof Error ? parseErr.message : "Invalid JSON output";
             lastErrorMessage = `Gemini API (${modelName}) JSON parse error: ${parseMsg}`;
             modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
-            continue;
+            return false;
           }
         }
 
@@ -294,14 +410,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
           `Gemini API (${modelName}) failed with status ${geminiRes.status}`;
         modelErrors.push({ model: modelName, status: geminiRes.status, message: lastErrorMessage });
 
-        // If the API key itself is invalid, fail immediately without trying remaining models
         if (geminiRes.status === 400 && /API_KEY_INVALID|API key not valid/i.test(lastErrorMessage)) {
-          break;
+          apiKeyInvalid = true;
         }
+        return false;
       } catch (fetchErr) {
         lastErrorMessage =
           fetchErr instanceof Error ? fetchErr.message : `Timeout calling ${modelName}`;
         modelErrors.push({ model: modelName, message: lastErrorMessage });
+        return false;
+      }
+    };
+
+    for (const modelName of candidateModels) {
+      if (await tryModel(modelName)) break;
+      if (apiKeyInvalid) break;
+    }
+
+    if (!parsedResult && !apiKeyInvalid && OVERALL_BUDGET_MS - (Date.now() - requestStartedAt) >= 1800) {
+      const dynamicModels = await discoverFallbackModels(apiKey, triedModels);
+      for (const dynModel of dynamicModels) {
+        if (await tryModel(dynModel)) break;
+        if (apiKeyInvalid) break;
       }
     }
 

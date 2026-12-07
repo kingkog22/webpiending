@@ -416,27 +416,76 @@ export function createGeminiAnalyzer(
 
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       try {
-        // Sync active session access_token into FunctionsClient when available
-        const authApi = (client as { auth?: { getSession?: () => Promise<{ data?: { session?: { access_token?: string } | null } }> } }).auth;
+        // Sync active session access_token (auto-refreshing if near expiry) and attach user auth headers
+        let accessToken: string | undefined;
+        const authApi = (
+          client as {
+            auth?: {
+              getSession?: () => Promise<{
+                data?: { session?: { access_token?: string; expires_at?: number } | null };
+              }>;
+              refreshSession?: () => Promise<{
+                data?: { session?: { access_token?: string } | null };
+              }>;
+            };
+          }
+        ).auth;
         const fnApi = client.functions as unknown as {
           invoke: SupabaseClient<Database>["functions"]["invoke"];
           setAuth?: (token: string) => void;
         };
-        if (authApi && typeof authApi.getSession === "function" && typeof fnApi.setAuth === "function") {
+        if (authApi && typeof authApi.getSession === "function") {
           try {
             const { data: sessionData } = await authApi.getSession();
-            const accessToken = sessionData?.session?.access_token;
-            if (accessToken) {
-              fnApi.setAuth(accessToken);
+            let session = sessionData?.session ?? null;
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (
+              session?.expires_at &&
+              session.expires_at <= nowSec + 30 &&
+              typeof authApi.refreshSession === "function"
+            ) {
+              const { data: refreshed } = await authApi.refreshSession();
+              if (refreshed?.session?.access_token) {
+                session = refreshed.session;
+              }
+            }
+            if (session?.access_token) {
+              accessToken = session.access_token;
+              if (typeof fnApi.setAuth === "function") {
+                fnApi.setAuth(accessToken);
+              }
             }
           } catch {
-            // Non-fatal: proceed with default anon/publishable key headers
+            // Non-fatal: proceed to missing-session check below
+          }
+
+          if (!accessToken) {
+            if (requireRemoteAi) {
+              throw new Error("AI 일기 분석을 위해 로그인이 필요해요.");
+            }
+            return fallback.analyze(text, score);
           }
         }
 
-        const invokePromise = client.functions.invoke<EdgeAnalyzeResponse>("analyze-diary", {
+        const invokeOptions: {
+          body: { text: string; score: number };
+          headers?: Record<string, string>;
+        } = {
           body: { text: trimmed, score },
-        });
+          ...(accessToken
+            ? {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  "x-user-token": accessToken,
+                },
+              }
+            : {}),
+        };
+
+        const invokePromise = client.functions.invoke<EdgeAnalyzeResponse>(
+          "analyze-diary",
+          invokeOptions,
+        );
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => {
             reject(new Error(`AI analysis timed out after ${timeoutMs}ms`));

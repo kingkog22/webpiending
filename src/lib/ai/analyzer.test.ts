@@ -161,4 +161,64 @@ describe("Gemini AI Diary Analyzer (Supabase Edge Function analyze-diary + sampl
     await expect(a4.analyze("수정된 본문", 8, { requireRemoteAi: true })).rejects.toThrow();
     expect(fallbackSpy.analyze).not.toHaveBeenCalled();
   });
+
+  it("attaches authenticated user session bearer headers for sb_publishable_ compatibility and blocks unauthenticated remote calls", async () => {
+    const setAuthMock = vi.fn();
+    const invokeMock = vi.fn().mockResolvedValue({
+      data: {
+        emotion: "joy",
+        keywords: ["강남역 카페", "크로플", "친구"],
+        summary: "친구와 강남역 카페에서 크로플을 먹으며 즐거웠던 하루",
+      },
+      error: null,
+    });
+    const authedClient = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({
+          data: {
+            session: {
+              access_token: "eyJhbGciOiJFUzI1NiJ9.user-jwt",
+              expires_at: Math.floor(Date.now() / 1000) + 3600,
+            },
+          },
+        }),
+      },
+      functions: {
+        setAuth: setAuthMock,
+        invoke: invokeMock,
+      },
+    } as unknown as SupabaseClient<Database>;
+
+    const authedAnalyzer = createGeminiAnalyzer(authedClient, sampleAnalyzer);
+    const authedRes = await authedAnalyzer.analyze("강남역 카페에서 친구랑 크로플을 먹었다.", 9);
+    expect(setAuthMock).toHaveBeenCalledWith("eyJhbGciOiJFUzI1NiJ9.user-jwt");
+    expect(invokeMock).toHaveBeenCalledWith("analyze-diary", {
+      body: { text: "강남역 카페에서 친구랑 크로플을 먹었다.", score: 9 },
+      headers: {
+        Authorization: "Bearer eyJhbGciOiJFUzI1NiJ9.user-jwt",
+        "x-user-token": "eyJhbGciOiJFUzI1NiJ9.user-jwt",
+      },
+    });
+    expect(authedRes.source).toBe("gemini");
+
+    // Logged-out client skips unauthenticated Edge invocation cleanly (or throws if requireRemoteAi is true)
+    const unauthedInvoke = vi.fn();
+    const unauthedClient = {
+      auth: {
+        getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+      },
+      functions: {
+        invoke: unauthedInvoke,
+      },
+    } as unknown as SupabaseClient<Database>;
+    const unauthedAnalyzer = createGeminiAnalyzer(unauthedClient, sampleAnalyzer);
+    const guestRes = await unauthedAnalyzer.analyze("산책하며 여유로운 시간을 보냈다.", 7);
+    expect(unauthedInvoke).not.toHaveBeenCalled();
+    expect(guestRes.source).toBe("sample");
+
+    await expect(
+      unauthedAnalyzer.analyze("산책하며 여유로운 시간을 보냈다.", 7, { requireRemoteAi: true }),
+    ).rejects.toThrow(/로그인/);
+    expect(unauthedInvoke).not.toHaveBeenCalled();
+  });
 });

@@ -327,4 +327,21 @@ describe("shared room door keep-out zone & wall-flush placement", () => {
     );
     expect(Array.from(withUnknownGrid)).toEqual(Array.from(emptyGrid));
   });
+
+  it("defines server-side save_shared_room_layout changeType classification (none, color, placements, both) in migration SQL", () => {
+    const sqlPath = resolve(
+      process.cwd(),
+      "supabase/migrations/20261207_shared_room_save_layout_change_type.sql",
+    );
+    const sql = readFileSync(sqlPath, "utf8");
+    expect(sql).toContain("CREATE OR REPLACE FUNCTION public.are_shared_room_placements_equal");
+    expect(sql).toContain("CREATE OR REPLACE FUNCTION public.save_shared_room_layout");
+    expect(sql).toContain("v_change_type := 'both'");
+    expect(sql).toContain("v_change_type := 'color'");
+    expect(sql).toContain("v_change_type := 'placements'");
+    expect(sql).toContain("v_change_type := 'none'");
+    expect(sql).toContain("'changeType', v_change_type");
+    expect(sql).toContain("'colorChanged', v_color_changed");
+    expect(sql).toContain("'placementsChanged', v_placements_changed");
+  });
 });
