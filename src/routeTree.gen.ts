@@ -28,7 +28,6 @@ import { Route as DiaryNewRouteImport } from './routes/diary.new'
 import { Route as SharedRoomIndexRouteImport } from './routes/shared-room.index'
 import { Route as SharedRoomIdRouteImport } from './routes/shared-room.$id'
 import { Route as SharedRoomIdDiaryRouteImport } from './routes/shared-room_.$id.diary'
-import { Route as SharedRoomIdMemoriesRouteImport } from './routes/shared-room_.$id.memories'
 import { Route as SharedRoomIdShopRouteImport } from './routes/shared-room_.$id.shop'
 
 const IndexRoute = IndexRouteImport.update({
@@ -126,11 +125,6 @@ const SharedRoomIdDiaryRoute = SharedRoomIdDiaryRouteImport.update({
   path: '/shared-room/$id/diary',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SharedRoomIdMemoriesRoute = SharedRoomIdMemoriesRouteImport.update({
-  id: '/shared-room_/$id/memories',
-  path: '/shared-room/$id/memories',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SharedRoomIdShopRoute = SharedRoomIdShopRouteImport.update({
   id: '/shared-room_/$id/shop',
   path: '/shared-room/$id/shop',
@@ -157,7 +151,6 @@ export interface FileRoutesByFullPath {
   '/shared-room/$id': typeof SharedRoomIdRoute
   '/shared-room/': typeof SharedRoomIndexRoute
   '/shared-room/$id/diary': typeof SharedRoomIdDiaryRoute
-  '/shared-room/$id/memories': typeof SharedRoomIdMemoriesRoute
   '/shared-room/$id/shop': typeof SharedRoomIdShopRoute
 }
 export interface FileRoutesByTo {
@@ -180,7 +173,6 @@ export interface FileRoutesByTo {
   '/shared-room/$id': typeof SharedRoomIdRoute
   '/shared-room': typeof SharedRoomIndexRoute
   '/shared-room/$id/diary': typeof SharedRoomIdDiaryRoute
-  '/shared-room/$id/memories': typeof SharedRoomIdMemoriesRoute
   '/shared-room/$id/shop': typeof SharedRoomIdShopRoute
 }
 export interface FileRoutesById {
@@ -204,7 +196,6 @@ export interface FileRoutesById {
   '/shared-room/$id': typeof SharedRoomIdRoute
   '/shared-room/': typeof SharedRoomIndexRoute
   '/shared-room_/$id/diary': typeof SharedRoomIdDiaryRoute
-  '/shared-room_/$id/memories': typeof SharedRoomIdMemoriesRoute
   '/shared-room_/$id/shop': typeof SharedRoomIdShopRoute
 }
 export interface FileRouteTypes {
@@ -229,7 +220,6 @@ export interface FileRouteTypes {
     | '/shared-room/$id'
     | '/shared-room/'
     | '/shared-room/$id/diary'
-    | '/shared-room/$id/memories'
     | '/shared-room/$id/shop'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -252,7 +242,6 @@ export interface FileRouteTypes {
     | '/shared-room/$id'
     | '/shared-room'
     | '/shared-room/$id/diary'
-    | '/shared-room/$id/memories'
     | '/shared-room/$id/shop'
   id:
     | '__root__'
@@ -275,7 +264,6 @@ export interface FileRouteTypes {
     | '/shared-room/$id'
     | '/shared-room/'
     | '/shared-room_/$id/diary'
-    | '/shared-room_/$id/memories'
     | '/shared-room_/$id/shop'
   fileRoutesById: FileRoutesById
 }
@@ -299,7 +287,6 @@ export interface RootRouteChildren {
   SharedRoomIdRoute: typeof SharedRoomIdRoute
   SharedRoomIndexRoute: typeof SharedRoomIndexRoute
   SharedRoomIdDiaryRoute: typeof SharedRoomIdDiaryRoute
-  SharedRoomIdMemoriesRoute: typeof SharedRoomIdMemoriesRoute
   SharedRoomIdShopRoute: typeof SharedRoomIdShopRoute
 }
 
@@ -438,13 +425,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SharedRoomIdDiaryRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/shared-room_/$id/memories': {
-      id: '/shared-room_/$id/memories'
-      path: '/shared-room/$id/memories'
-      fullPath: '/shared-room/$id/memories'
-      preLoaderRoute: typeof SharedRoomIdMemoriesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/shared-room_/$id/shop': {
       id: '/shared-room_/$id/shop'
       path: '/shared-room/$id/shop'
@@ -475,7 +455,6 @@ const rootRouteChildren: RootRouteChildren = {
   SharedRoomIdRoute: SharedRoomIdRoute,
   SharedRoomIndexRoute: SharedRoomIndexRoute,
   SharedRoomIdDiaryRoute: SharedRoomIdDiaryRoute,
-  SharedRoomIdMemoriesRoute: SharedRoomIdMemoriesRoute,
   SharedRoomIdShopRoute: SharedRoomIdShopRoute,
 }
 export const routeTree = rootRouteImport

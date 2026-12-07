@@ -82,6 +82,7 @@ export function SharedShopView({ id }: { id: string }) {
   const sharedRoomOwnerId = useStore((s) => s.sharedRoomOwnerId);
   const myLook = useMyLook();
   const buySharedFurniture = useStore((s) => s.sharedBuyFurniture);
+  const requestSharedInstall = useStore((s) => s.requestSharedInstallFurniture);
 
   const [filter, setFilter] = useState<SharedShopFilter>("all");
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -183,6 +184,24 @@ export function SharedShopView({ id }: { id: string }) {
 
   const myPerms = permsOf(room, roomPerms, ME.id);
   const canPurchase = myPerms.purchase;
+  const canDecorate = myPerms.decorate;
+
+  const handleInstall = (furnitureId: string) => {
+    const def = furnitureById(furnitureId);
+    if (!def) return;
+    if (!canDecorate) {
+      setNotice("꾸미기 권한이 있는 멤버만 가구를 설치할 수 있어요.");
+      return;
+    }
+    if (placedIds.has(furnitureId)) {
+      setNotice("이미 공유룸에 설치된 가구예요.");
+      return;
+    }
+    if (requestSharedInstall(room.id, furnitureId)) {
+      setPreviewId(null);
+      void nav({ to: "/shared-room/$id", params: { id } });
+    }
+  };
 
   const handleBuy = (furnitureId: string) => {
     const def = furnitureById(furnitureId);
@@ -202,7 +221,7 @@ export function SharedShopView({ id }: { id: string }) {
     }
     const res = buySharedFurniture(room.id, furnitureId);
     if (res === "ok") {
-      setNotice(`${def.name}을(를) 구매했어요! 공유룸 꾸미기에서 배치할 수 있어요.`);
+      setNotice(`${def.name} 구매 완료! '설치하기'를 눌러 공유룸에 바로 배치해 보세요 🎉`);
     } else if (res === "funds") {
       setShortageInfo({ name: def.name, ...computeCloverShortage(def.price, st.clovers) });
     } else if (res === "perm") {
@@ -312,6 +331,7 @@ export function SharedShopView({ id }: { id: string }) {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
             {items.map((f) => {
               const owned = st.owned.includes(f.id);
+              const placed = placedIds.has(f.id);
               const model = resolveSharedShopFurnitureModel(f.id);
               return (
                 <div
@@ -364,14 +384,36 @@ export function SharedShopView({ id }: { id: string }) {
                       🔍 미리보기
                     </button>
                     {owned ? (
-                      <button
-                        type="button"
-                        disabled
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-full whitespace-nowrap rounded-2xl bg-muted py-2 font-display text-sm text-muted-foreground"
-                      >
-                        보유 중 ✓
-                      </button>
+                      placed ? (
+                        <button
+                          type="button"
+                          disabled
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-full whitespace-nowrap rounded-2xl bg-muted py-2 text-sm text-muted-foreground"
+                        >
+                          설치 완료
+                        </button>
+                      ) : !canDecorate ? (
+                        <button
+                          type="button"
+                          disabled
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-full whitespace-nowrap rounded-2xl bg-muted py-2 font-display text-xs text-muted-foreground"
+                        >
+                          꾸미기 권한 필요 🔒
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleInstall(f.id);
+                          }}
+                          className="w-full whitespace-nowrap rounded-2xl bg-pink py-2 font-display text-sm text-foreground transition hover:opacity-90"
+                        >
+                          설치하기
+                        </button>
+                      )
                     ) : !canPurchase ? (
                       <button
                         type="button"
@@ -415,13 +457,31 @@ export function SharedShopView({ id }: { id: string }) {
         footerSlot={
           previewDef ? (
             previewOwned ? (
-              <button
-                type="button"
-                disabled
-                className="flex-1 whitespace-nowrap rounded-2xl bg-muted py-3 font-display text-sm text-muted-foreground"
-              >
-                보유 중 ✓
-              </button>
+              previewPlaced ? (
+                <button
+                  type="button"
+                  disabled
+                  className="flex-1 whitespace-nowrap rounded-2xl bg-muted py-3 text-sm text-muted-foreground"
+                >
+                  설치 완료
+                </button>
+              ) : !canDecorate ? (
+                <button
+                  type="button"
+                  disabled
+                  className="flex-1 whitespace-nowrap rounded-2xl bg-muted py-3 font-display text-sm text-muted-foreground"
+                >
+                  꾸미기 권한 필요 🔒
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleInstall(previewDef.id)}
+                  className="flex-1 whitespace-nowrap rounded-2xl bg-pink py-3 font-display text-sm text-foreground transition hover:opacity-90"
+                >
+                  설치하기
+                </button>
+              )
             ) : !canPurchase ? (
               <button
                 type="button"

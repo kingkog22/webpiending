@@ -30,7 +30,7 @@ import type {
   SharedRoomUpdate,
   TransferSharedRoomHostRpcResponse,
 } from "@/lib/database.types";
-import type { BadgeId, BadgeRecord, MemberDays } from "@/lib/quests";
+import type { BadgeId, BadgeRecord, MemberDays } from "@/lib/store";
 import {
   SHARED_DEFAULT_COLOR,
   defaultSharedState,
@@ -665,7 +665,7 @@ export function createSupabaseSharedRoomClient(client: SupabaseClient<Database>)
   };
 
   const normalizeSubPage = (raw: unknown): SharedRoomSubPage => {
-    if (raw === "diary" || raw === "shop" || raw === "memories" || raw === "room") {
+    if (raw === "diary" || raw === "shop" || raw === "room") {
       return raw;
     }
     return "room";

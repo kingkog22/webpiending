@@ -254,7 +254,111 @@ describe("Shared-room dedicated furniture shop (STEP 16-5)", () => {
     });
     expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(20);
     expect(useStore.getState().clovers).toBe(500); // personal clovers completely unchanged
-    expect(screen.getByText("보유 중 ✓").closest("button")).toHaveProperty("disabled", true);
+    const installBtn = screen.getByText("설치하기").closest("button");
+    expect(installBtn).not.toBeNull();
+    expect(installBtn).toHaveProperty("disabled", false);
+  });
+
+  it("supports '설치하기' -> '설치 완료' -> re-install after retrieval, blocks duplicate install, and deducts 0 extra clovers", async () => {
+    const room = makeTestRoom({ hostId: ME.id });
+    useStore.setState({
+      clovers: 500,
+      sharedRooms: [room],
+      sharedRoomStates: {
+        [room.id]: {
+          clovers: 100,
+          tickets: 0,
+          owned: [...SHARED_DEFAULT_PLACEMENTS.map((p) => p.furnitureId), "popcorn", "trampoline"],
+          placements: [
+            ...SHARED_DEFAULT_PLACEMENTS,
+            { uid: "p-trampoline", furnitureId: "trampoline", x: 0, z: 0.5, rot: 0 },
+          ],
+          ownedThemes: ["basic"],
+          theme: "basic",
+          color: "mint",
+          level: 1,
+        },
+      },
+      sharedPerms: {},
+    });
+
+    const router = renderSharedShopInRouter(room.id);
+
+    await waitFor(() => {
+      expect(screen.getByText("설치 완료")).toBeTruthy();
+      expect(screen.getByText("설치하기")).toBeTruthy();
+    });
+
+    // Placed item ('trampoline') shows disabled '설치 완료' and blocks duplicate install
+    expect(screen.getByText("설치 완료").closest("button")).toHaveProperty("disabled", true);
+    expect(useStore.getState().requestSharedInstallFurniture(room.id, "trampoline")).toBe(false);
+
+    // Owned & uninstalled item ('popcorn') shows enabled '설치하기'; clicking requests install & navigates without deducting clovers
+    fireEvent.click(screen.getByText("설치하기"));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/shared-room/${room.id}`);
+    });
+    expect(useStore.getState().pendingSharedInstall).toEqual({
+      roomId: room.id,
+      furnitureId: "popcorn",
+    });
+    expect(useStore.getState().sharedRoomStates[room.id]?.clovers).toBe(100);
+    expect(useStore.getState().consumePendingSharedInstall(room.id)).toBe("popcorn");
+    expect(useStore.getState().consumePendingSharedInstall(room.id)).toBeNull();
+
+    // After retrieving 'trampoline' from placements, it becomes installable again
+    useStore.setState((s) => ({
+      sharedRoomStates: {
+        ...s.sharedRoomStates,
+        [room.id]: {
+          ...s.sharedRoomStates[room.id]!,
+          placements: SHARED_DEFAULT_PLACEMENTS,
+        },
+      },
+    }));
+    expect(useStore.getState().requestSharedInstallFurniture(room.id, "trampoline")).toBe(true);
+    expect(useStore.getState().consumePendingSharedInstall(room.id)).toBe("trampoline");
+  });
+
+  it("enforces decorate permission for shared shop install (blocks member without perm, allows member with perm)", async () => {
+    const room = makeTestRoom({ hostId: "member-2" }); // ME is NOT host
+    useStore.setState({
+      sharedRooms: [room],
+      sharedRoomStates: {
+        [room.id]: {
+          clovers: 100,
+          tickets: 0,
+          owned: [...SHARED_DEFAULT_PLACEMENTS.map((p) => p.furnitureId), "popcorn"],
+          placements: [...SHARED_DEFAULT_PLACEMENTS],
+          ownedThemes: ["basic"],
+          theme: "basic",
+          color: "mint",
+          level: 1,
+        },
+      },
+      sharedPerms: {
+        [room.id]: { [ME.id]: { decorate: false, purchase: false } },
+      },
+    });
+
+    renderSharedShopInRouter(room.id);
+    await waitFor(() => {
+      expect(screen.getByText("꾸미기 권한 필요 🔒")).toBeTruthy();
+    });
+    expect(screen.getByText("꾸미기 권한 필요 🔒").closest("button")).toHaveProperty("disabled", true);
+    expect(useStore.getState().requestSharedInstallFurniture(room.id, "popcorn")).toBe(false);
+
+    // Grant decorate permission -> '설치하기' becomes enabled for member
+    useStore.setState({
+      sharedPerms: {
+        [room.id]: { [ME.id]: { decorate: true, purchase: false } },
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("설치하기")).toBeTruthy();
+    });
+    expect(screen.getByText("설치하기").closest("button")).toHaveProperty("disabled", false);
+    expect(useStore.getState().requestSharedInstallFurniture(room.id, "popcorn")).toBe(true);
   });
 
   it("allows non-host members to preview 3D furniture while blocking purchase", async () => {

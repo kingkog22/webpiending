@@ -19,6 +19,7 @@ import {
   SHARED_ECONOMY_ENABLED,
   SHARED_FIRST_DIARY_CLOVERS,
   SHARED_FREE_FURNITURE,
+  SHARED_INITIAL_CLOVERS,
   SHARED_MAX_MEMBERS,
   boundsForLevel,
   canExpand,
@@ -167,21 +168,27 @@ describe("shared room MVP Phase 1 (economy, permissions, host transfer, room man
 
   it("grants +5 attendance once per KST day and +10 first diary once per KST day, and preserves reward after today diary delete", () => {
     useStore.getState().resetDemo();
+    const personalBefore = useStore.getState().clovers;
     const room = useStore.getState().createSharedRoom("비밀기지");
+
+    // 0. Newly created shared room starts with 100 shared clovers; personal clovers untouched
+    expect(SHARED_INITIAL_CLOVERS).toBe(100);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(100);
+    expect(useStore.getState().clovers).toBe(personalBefore);
 
     // 1. Attendance +5 once per day
     expect(useStore.getState().claimSharedRoomAttendance(room.id, "2026-11-30")).toBe(5);
     expect(useStore.getState().claimSharedRoomAttendance(room.id, "2026-11-30")).toBe(0);
-    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(5);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(105);
 
     // 2. First diary +10 once per day
     const d1 = useStore.getState().addSharedDiary(room.id, "오늘의 첫 공유 일기!");
     expect(d1).not.toBeNull();
-    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(15);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(115);
 
     const d2 = useStore.getState().addSharedDiary(room.id, "오늘 두 번째 공유 일기!");
     expect(d2).not.toBeNull();
-    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(15);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(115);
 
     // 3. Delete today's diary (and its comments), ensure clovers are not revoked and re-writing does not double-grant
     const c1 = useStore.getState().addSharedComment(d1!.id, "댓글 테스트");
@@ -189,7 +196,36 @@ describe("shared room MVP Phase 1 (economy, permissions, host transfer, room man
     expect(useStore.getState().deleteSharedDiary(d1!.id)).toBe(true);
     expect(useStore.getState().sharedDiaries.some((d) => d.id === d1!.id)).toBe(false);
     expect(useStore.getState().sharedComments.some((c) => c.id === c1!.id)).toBe(false);
-    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(15);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(115);
+
+    // 4. Rename room does not re-grant initial clovers; buying 30-clover popcorn deducts properly
+    expect(useStore.getState().renameSharedRoom(room.id, "비밀기지2")).toBe(true);
+    expect(sharedStateOf(useStore.getState(), room.id).clovers).toBe(115);
+    const buyRes = buyFurnitureFor(sharedStateOf(useStore.getState(), room.id), { decorate: true, purchase: true }, "popcorn");
+    expect(buyRes.ok).toBe(true);
+    if (buyRes.ok) {
+      expect(buyRes.state.clovers).toBe(85);
+    }
+  });
+
+  it("includes non-destructive initial 100 clovers migration without mutating existing shared rooms", () => {
+    const migrationSql = readFileSync(
+      resolve(process.cwd(), "supabase/migrations/20261208_shared_room_initial_clovers.sql"),
+      "utf8",
+    );
+    expect(migrationSql).toContain("ALTER TABLE public.shared_rooms");
+    expect(migrationSql).toContain("ALTER COLUMN clovers SET DEFAULT 100");
+    expect(migrationSql).not.toMatch(/UPDATE\s+public\.shared_rooms/i);
+  });
+
+  it("orients the default shared-room chair 180° (Math.PI) so seated characters face the desk without changing positions", () => {
+    const st = defaultSharedState();
+    const sofa = st.placements.find((p) => p.uid === "s-sofa");
+    const desk = st.placements.find((p) => p.uid === "s-desk");
+    const chair = st.placements.find((p) => p.uid === "s-chair");
+    expect(sofa).toEqual({ uid: "s-sofa", furnitureId: "sofa", x: -1.1, z: -2.3, rot: 0 });
+    expect(desk).toEqual({ uid: "s-desk", furnitureId: "desk", x: 1.5, z: -2.2, rot: 0 });
+    expect(chair).toEqual({ uid: "s-chair", furnitureId: "chair", x: 1.5, z: -1.1, rot: Math.PI });
   });
 
   it("blocks host from leaving while other members exist, allows host transfer (keeping decorate perm), and supports rename/delete", () => {

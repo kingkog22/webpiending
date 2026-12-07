@@ -4,7 +4,11 @@ import {
   type AttendanceRecord, type GrantedItem, type LimitedClaim,
 } from "./attendance";
 import { LIMITED_REWARDS } from "./limitedRewards";
-import { newlyEarned, questProgress, type BadgeId, type BadgeRecord, type MemberDays } from "./quests";
+
+/** Legacy shared-room badge types kept passively for existing DB/localStorage compatibility until backend cleanup. */
+export type BadgeId = "firstpage" | "togetherday" | "days30" | "kindtalk" | "hideout";
+export interface BadgeRecord { at: number; date: string; notified: boolean }
+export type MemberDays = Record<string, string[]>;
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AnalysisResult, EmotionId } from "./ai/analyzer";
@@ -111,7 +115,7 @@ export interface RoomSnapshot {
 
 export type MemberActivity = "idle" | "walk" | "sit" | "ride" | "jump";
 
-export type SharedRoomSubPage = "room" | "diary" | "shop" | "memories";
+export type SharedRoomSubPage = "room" | "diary" | "shop";
 
 export interface Member {
   id: string;
@@ -403,6 +407,8 @@ interface State {
   hydrated: boolean;
   /** One-time session-only furniture install request from the shop (never persisted to localStorage). */
   pendingInstallId: string | null;
+  /** One-time session-only shared-room furniture install request from the shared shop (never persisted to localStorage). */
+  pendingSharedInstall: { roomId: string; furnitureId: string } | null;
 
   addDiary: (d: Omit<Diary, "id" | "createdAt"> & { id?: string; createdAt?: number }) => AddDiaryResult;
   /** applies a diary and reward state already committed atomically by the server RPC without double-paying. */
@@ -434,6 +440,10 @@ interface State {
   requestInstallFurniture: (furnitureId: string) => boolean;
   /** Consumes and clears the one-time furniture installation request so refresh or re-entry never duplicates installation. */
   consumePendingInstall: () => string | null;
+  /** Requests a one-time shared-room furniture installation transition without deducting clovers or mutating placements yet. */
+  requestSharedInstallFurniture: (roomId: string, furnitureId: string) => boolean;
+  /** Consumes and clears the one-time shared-room installation request for the given room. */
+  consumePendingSharedInstall: (roomId: string) => string | null;
   /** Purchases an unowned personal theme with theme tickets and applies it atomically (never uses clovers, blocks duplicates/negative balance). */
   purchasePersonalTheme: (t: ThemeId) => ThemePurchaseResult;
   /** Applies an already-owned personal theme at 0 cost (strictly blocks unowned or unavailable themes). */
@@ -475,9 +485,6 @@ interface State {
   markAttendancePopupSeen: (date: string) => void;
   /** one atomic draw paid with the chosen personal currency only */
   drawFashion: (payment: GachaPayment) => DrawResult;
-  /** records today's member list + grants newly completed quest badges; returns new badge ids */
-  syncRoomBadges: (roomId: string) => BadgeId[];
-  markBadgesNotified: (roomId: string, ids: BadgeId[]) => void;
 }
 
 // "Directory" of rooms that exist elsewhere (demo stand-in for a server lookup).
@@ -633,6 +640,7 @@ export const useStore = create<State>()(
       introSeen: false,
       hydrated: false,
       pendingInstallId: null,
+      pendingSharedInstall: null,
 
       addDiary: (input) => {
         if (input.id && settledServerDiaryResults.has(input.id)) {
@@ -981,6 +989,7 @@ export const useStore = create<State>()(
           sharedBadges: init.sharedBadges,
           sharedMemberDays: init.sharedMemberDays,
           pendingInstallId: null,
+          pendingSharedInstall: null,
           unlocked: false,
         }));
       },
@@ -1118,6 +1127,26 @@ export const useStore = create<State>()(
         if (!id) return null;
         set({ pendingInstallId: null });
         return id;
+      },
+      requestSharedInstallFurniture: (roomId, furnitureId) => {
+        const f = furnitureById(furnitureId);
+        const s = get();
+        const room = s.sharedRooms.find((r) => r.id === roomId);
+        if (!f || !room) return false;
+        const p = permsOf(room, s.sharedPerms?.[roomId], ME.id);
+        if (!p.decorate) return false;
+        const st = sharedStateOf(s, roomId);
+        if (!st.owned.includes(furnitureId) || st.placements.some((pl) => pl.furnitureId === furnitureId)) {
+          return false;
+        }
+        set({ pendingSharedInstall: { roomId, furnitureId } });
+        return true;
+      },
+      consumePendingSharedInstall: (roomId) => {
+        const pending = get().pendingSharedInstall;
+        if (!pending || pending.roomId !== roomId) return null;
+        set({ pendingSharedInstall: null });
+        return pending.furnitureId;
       },
       purchasePersonalTheme: (t) => {
         const s = get();
@@ -1581,53 +1610,9 @@ export const useStore = create<State>()(
         }
         return r;
       },
-      syncRoomBadges: (roomId) => {
-        const s = get();
-        const room = s.sharedRooms.find((r) => r.id === roomId);
-        if (!room) return [];
-        const today = kstDateKey();
-        const days = { ...(s.sharedMemberDays?.[roomId] ?? {}) };
-        const ids = room.members.map((m) => m.id);
-        const prev = days[today] ?? [];
-        days[today] = Array.from(new Set([...prev, ...ids])); // anyone seen as a member today counts for today
-        const memberChanged = days[today].length !== prev.length;
-        const progress = questProgress({
-          diaries: s.sharedDiaries.filter((d) => d.roomId === roomId),
-          comments: s.sharedComments.filter((c) => c.roomId === roomId),
-          memberDays: days,
-          createdDate: room.createdAt ? kstDateKey(new Date(room.createdAt)) : undefined,
-          level: sharedStateOf(s, roomId).level ?? 1,
-          today,
-        });
-        const earned = s.sharedBadges?.[roomId] ?? {};
-        const add = newlyEarned(progress, earned);
-        if (!add.length && !memberChanged) return [];
-        const now = Date.now();
-        const nextEarned = { ...earned };
-        add.forEach((id) => (nextEarned[id] = { at: now, date: today, notified: false }));
-        set({
-          sharedMemberDays: { ...s.sharedMemberDays, [roomId]: days },
-          sharedBadges: add.length ? { ...s.sharedBadges, [roomId]: nextEarned } : s.sharedBadges,
-        });
-        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
-          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), nextEarned, days);
-        }
-        return add;
-      },
-      markBadgesNotified: (roomId, ids) => {
-        const s = get();
-        const cur = s.sharedBadges?.[roomId];
-        if (!cur) return;
-        const next = { ...cur };
-        ids.forEach((id) => { const b = next[id]; if (b) next[id] = { ...b, notified: true }; });
-        set({ sharedBadges: { ...s.sharedBadges, [roomId]: next } });
-        if (s.sharedRoomOwnerId && sharedRoomSyncHandlers?.onRoomStateUpdated) {
-          sharedRoomSyncHandlers.onRoomStateUpdated(roomId, sharedStateOf(get(), roomId), next, s.sharedMemberDays?.[roomId]);
-        }
-      },
       resetDemo: () => {
         settledServerDiaryResults.clear();
-        set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null });
+        set({ ...initial(), claimedStreaks: [], claimedTicketMilestones: [], pendingInstallId: null, pendingSharedInstall: null });
       },
     }),
     {
@@ -1752,7 +1737,7 @@ export const useStore = create<State>()(
         }
         return st as State;
       },
-      partialize: ({ unlocked, introSeen, hydrated, pendingInstallId, ...rest }) => rest as unknown as State,
+      partialize: ({ unlocked, introSeen, hydrated, pendingInstallId, pendingSharedInstall, ...rest }) => rest as unknown as State,
     },
   ),
 );

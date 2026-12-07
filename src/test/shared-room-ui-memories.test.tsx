@@ -11,12 +11,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { roomStyle, shouldUsePlainWall } from "@/components/room/Room3D";
 import { ROOM_COLORS, previewThemeById } from "@/lib/catalog";
-import { QUESTS } from "@/lib/quests";
 import { defaultSharedState } from "@/lib/sharedRoom";
 import { ME, useStore, type SharedRoom } from "@/lib/store";
 import { SharedRoomDetailView, resolveSharedRoomColors } from "@/routes/shared-room.$id";
 import { SharedDiaryView } from "@/routes/shared-room_.$id.diary";
-import { MemoriesView } from "@/routes/shared-room_.$id.memories";
 
 vi.mock("@/components/room/RoomView", () => ({
   RoomView: ({
@@ -46,10 +44,6 @@ vi.mock("@/components/room/FurnitureThumbnail", async (importOriginal) => {
 
 vi.mock("@/components/chat/ChatPanel", () => ({
   ChatPanel: () => null,
-}));
-
-vi.mock("@/components/BadgeSync", () => ({
-  BadgeSync: () => null,
 }));
 
 function makeRoom(id: string, name: string): SharedRoom {
@@ -87,11 +81,6 @@ function renderSubPageRouter(initialPath: string, roomId: string) {
     path: "/room-detail/$id",
     component: () => <SharedRoomDetailView id={roomId} />,
   });
-  const memoriesRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/shared-room/$id/memories",
-    component: () => <MemoriesView id={roomId} />,
-  });
   const diaryRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/shared-room/$id/diary",
@@ -108,7 +97,6 @@ function renderSubPageRouter(initialPath: string, roomId: string) {
       listRoute,
       roomRoute,
       roomDetailRoute,
-      memoriesRoute,
       diaryRoute,
       shopRoute,
     ]),
@@ -175,69 +163,22 @@ describe("STEP 16-7-A & STEP 16-8: Room color swatch UI, plain shared wall, and 
     }
   });
 
-  it("STEP 16-8: preserves all 5 quests & badges on Memories page, moves '← 공유룸으로' to TopBar, and returns to exact room", async () => {
-    expect(QUESTS.map((q) => q.quest)).toEqual([
-      "우리의 첫 페이지",
-      "모두가 남긴 하루",
-      "함께한 30일",
-      "마음을 나눈 순간",
-      "우리의 아지트",
-    ]);
-    expect(QUESTS.map((q) => q.badge)).toEqual([
-      "첫 페이지",
-      "함께한 하루",
-      "30일의 추억",
-      "다정한 대화",
-      "우리의 아지트",
-    ]);
-
-    const roomA = makeRoom("sr-mem-a", "우리방 A");
-    const roomB = makeRoom("sr-mem-b", "우리방 B");
+  it("removes '우리의 추억' button from shared-room sidebar while keeping diary and shop links intact", async () => {
+    const room = makeRoom("sr-no-memories", "우리방");
     useStore.setState({
-      clovers: 999,
-      sharedRooms: [roomA, roomB],
-      sharedRoomStates: {
-        [roomA.id]: { ...defaultSharedState(), clovers: 45 },
-        [roomB.id]: { ...defaultSharedState(), clovers: 120 },
-      },
-      sharedBadges: {
-        [roomA.id]: { firstpage: { at: 1733011200000, date: "2026-12-01", notified: true } },
-      },
+      sharedRooms: [room],
+      sharedRoomStates: { [room.id]: { ...defaultSharedState(), color: "mint" } },
+      sharedPerms: {},
     });
 
-    renderSubPageRouter(`/shared-room/${roomA.id}/memories`, roomA.id);
+    renderSubPageRouter(`/room-detail/${room.id}`, room.id);
 
     await waitFor(() => {
-      expect(screen.getByText("기념 배지 1/5개")).toBeTruthy();
+      expect(screen.getByText("📔 공유룸 일기·캘린더")).toBeTruthy();
+      expect(screen.getByText("🛒 공유룸 가구 상점")).toBeTruthy();
     });
-
-    // Shared clovers (45) shown, personal clovers (999) NOT shown
-    const header = document.querySelector("header")!;
-    expect(header.textContent).toContain("45");
-    expect(header.textContent).not.toContain("999");
-
-    // Only ONE "← 공유룸으로" button in TopBar; NO duplicate body link, NO "이전 화면"
-    const backButtons = screen.getAllByRole("button", { name: "공유룸으로" });
-    expect(backButtons).toHaveLength(1);
-    expect(screen.queryByRole("link", { name: /공유룸으로/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "이전 화면" })).toBeNull();
-
-    // Quest tab shows all 5 quest cards
-    expect(screen.getAllByTestId("quest-card")).toHaveLength(5);
-
-    // Switch to Badge tab -> TopBar stays identical and all 5 badges render
-    fireEvent.click(screen.getByText("기념 배지"));
-    await waitFor(() => {
-      expect(screen.getByText("첫 페이지")).toBeTruthy();
-      expect(screen.getByText("다정한 대화")).toBeTruthy();
-    });
-    expect(screen.getAllByRole("button", { name: "공유룸으로" })).toHaveLength(1);
-
-    // Clicking TopBar "← 공유룸으로" navigates back to roomA specifically (not roomB or list)
-    fireEvent.click(screen.getByRole("button", { name: "공유룸으로" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("dest-path").textContent).toBe(`/shared-room/${roomA.id}`);
-    });
+    expect(screen.queryByText(/우리의 추억/)).toBeNull();
+    expect(document.querySelector('a[href*="/memories"]')).toBeNull();
   });
 
   it("STEP 16-8: unifies SharedDiaryPage TopBar with single '← 공유룸으로' button and no duplicate body link", async () => {

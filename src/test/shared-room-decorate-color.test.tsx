@@ -74,10 +74,6 @@ vi.mock("@/components/chat/ChatPanel", () => ({
   ChatPanel: () => <div data-testid="chat-panel-stub" />,
 }));
 
-vi.mock("@/components/BadgeSync", () => ({
-  BadgeSync: () => null,
-}));
-
 function makeTestRoom(overrides?: Partial<SharedRoom>): SharedRoom {
   return {
     id: "sr-step167",
@@ -109,11 +105,6 @@ function renderSharedRoom(roomId: string) {
     path: "/shared-room/$id/diary",
     component: () => <div>diary</div>,
   });
-  const memoriesRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/shared-room/$id/memories",
-    component: () => <div>memories</div>,
-  });
   const shopRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/shared-room/$id/shop",
@@ -121,7 +112,7 @@ function renderSharedRoom(roomId: string) {
   });
 
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, roomRoute, diaryRoute, memoriesRoute, shopRoute]),
+    routeTree: rootRoute.addChildren([listRoute, roomRoute, diaryRoute, shopRoute]),
     history: createMemoryHistory({ initialEntries: [`/shared-room/${roomId}`] }),
   });
 

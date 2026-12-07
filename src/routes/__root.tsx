@@ -239,7 +239,7 @@ function RootComponent() {
     };
   }, [router]);
 
-  // Keep shared-room Presence alive across sub-routes (/shared-room/$id, /shared-room/$id/diary, /shop, /memories)
+  // Keep shared-room Presence alive across sub-routes (/shared-room/$id, /shared-room/$id/diary, /shop)
   // and untrack/close the channel only when navigating outside that shared room.
   useEffect(() => {
     const match = pathname.match(/^\/shared-room\/([^/]+)(?:\/([^/]+))?$/);
@@ -254,9 +254,7 @@ function RootComponent() {
         ? "diary"
         : subSegment === "shop"
           ? "shop"
-          : subSegment === "memories"
-            ? "memories"
-            : "room";
+          : "room";
     sharedRoomClient.setLiveSubPage?.(activeRoomId, subPage);
   }, [pathname]);
 

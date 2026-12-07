@@ -19,6 +19,7 @@ import {
   classifySharedEditChange,
   defaultSharedState,
 } from "@/lib/sharedRoom";
+import { sharedRoomClient } from "@/lib/sharedRoom/client";
 import { ME, sharedStateOf, useStore, type Placement, type SharedRoom } from "@/lib/store";
 import { SharedRoomDetailView } from "@/routes/shared-room.$id";
 
@@ -64,10 +65,6 @@ vi.mock("@/components/chat/ChatPanel", async (importOriginal) => {
   };
 });
 
-vi.mock("@/components/BadgeSync", () => ({
-  BadgeSync: () => null,
-}));
-
 function makeRoom(id = "sr-edit-169"): SharedRoom {
   return {
     id,
@@ -98,11 +95,6 @@ function renderSharedRoom(roomId: string) {
     path: "/shared-room/$id/diary",
     component: () => <div>diary</div>,
   });
-  const memoriesRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/shared-room/$id/memories",
-    component: () => <div>memories</div>,
-  });
   const shopRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/shared-room/$id/shop",
@@ -110,7 +102,7 @@ function renderSharedRoom(roomId: string) {
   });
 
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, roomRoute, diaryRoute, memoriesRoute, shopRoute]),
+    routeTree: rootRoute.addChildren([listRoute, roomRoute, diaryRoute, shopRoute]),
     history: createMemoryHistory({ initialEntries: [`/shared-room/${roomId}`] }),
   });
 
@@ -383,5 +375,98 @@ describe("STEP 16-9 & STEP 16-10: Shared-room rotate/revert/store UX & regressio
       expect(screen.getByText("변경된 내용이 없어요.")).toBeTruthy();
       expect(screen.getByTestId("room-view-stub").getAttribute("data-editable")).toBe("false");
     });
+  });
+
+  it("completes shop '설치하기' in remote Supabase mode after async acquireEditLock without self-cancelling, renders new furniture in 3D RoomView, and saves via saveLayout", async () => {
+    const remoteRoomId = "11111111-1111-4111-8111-111111111111";
+    const room = makeRoom(remoteRoomId);
+
+    vi.spyOn(sharedRoomClient, "connected", "get").mockReturnValue(true);
+    vi.spyOn(sharedRoomClient, "subscribeRoomRealtime").mockReturnValue(() => {});
+    vi.spyOn(sharedRoomClient, "joinLiveSession").mockReturnValue({
+      broadcastMotion: () => {},
+      updateMyLook: () => {},
+      unsubscribe: () => {},
+    });
+    vi.spyOn(sharedRoomClient, "claimAttendance").mockResolvedValue({
+      ok: true,
+      data: { roomId: remoteRoomId, date: "2026-12-08", granted: false, amount: 0, clovers: 70 },
+    });
+    vi.spyOn(sharedRoomClient, "releaseEditLock").mockResolvedValue({
+      ok: true,
+      data: { released: true, roomId: remoteRoomId },
+    });
+    const acquireSpy = vi.spyOn(sharedRoomClient, "acquireEditLock").mockImplementation(async () => {
+      // Simulate real network latency so React re-renders after pendingSharedInstall is consumed
+      await new Promise((r) => setTimeout(r, 20));
+      return {
+        ok: true,
+        data: {
+          acquired: true,
+          roomId: remoteRoomId,
+          editorUserId: "user-host-1",
+          editorName: ME.name,
+          lockToken: "tok-install-1",
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          layoutRevision: 3,
+        },
+      };
+    });
+    const saveSpy = vi.spyOn(sharedRoomClient, "saveLayout").mockImplementation(async (_rid, placements, color) => ({
+      ok: true,
+      data: {
+        roomId: remoteRoomId,
+        layoutRevision: 4,
+        color: color ?? "mint",
+        placements,
+        changeType: "placements",
+      },
+    }));
+
+    useStore.setState({
+      sharedRoomOwnerId: "user-host-1",
+      sharedRooms: [room],
+      sharedRoomStates: {
+        [remoteRoomId]: {
+          ...defaultSharedState(),
+          clovers: 70,
+          owned: [...defaultSharedState().owned, "popcorn"],
+          placements: SHARED_DEFAULT_PLACEMENTS.map((p) => ({ ...p })),
+          color: "mint",
+          layoutRevision: 3,
+        },
+      },
+      sharedPerms: {},
+    });
+
+    // Simulate clicking '설치하기' from SharedShopView
+    expect(useStore.getState().requestSharedInstallFurniture(remoteRoomId, "popcorn")).toBe(true);
+
+    renderSharedRoom(remoteRoomId);
+
+    // Wait for async acquireEditLock to resolve and verify RoomView receives the newly placed popcorn in decorate mode
+    await waitFor(() => {
+      const stub = screen.getByTestId("room-view-stub");
+      expect(stub.getAttribute("data-editable")).toBe("true");
+      const renderedPlacements = JSON.parse(stub.getAttribute("data-placements-json") || "[]") as Placement[];
+      expect(renderedPlacements.some((p) => p.furnitureId === "popcorn")).toBe(true);
+      const popcornPl = renderedPlacements.find((p) => p.furnitureId === "popcorn")!;
+      expect(stub.getAttribute("data-selected")).toBe(popcornPl.uid);
+    });
+    expect(acquireSpy).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().pendingSharedInstall).toBeNull();
+
+    // Save layout -> calls saveLayout RPC once with popcorn included and 0 extra clovers deducted
+    const cloversBeforeSave = sharedStateOf(useStore.getState(), remoteRoomId).clovers;
+    fireEvent.click(screen.getByText("✓ 꾸미기 저장"));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("room-view-stub").getAttribute("data-editable")).toBe("false");
+    });
+    const savedPlacements = sharedStateOf(useStore.getState(), remoteRoomId).placements;
+    expect(savedPlacements.some((p) => p.furnitureId === "popcorn")).toBe(true);
+    expect(sharedStateOf(useStore.getState(), remoteRoomId).clovers).toBe(cloversBeforeSave);
+
+    vi.restoreAllMocks();
   });
 });

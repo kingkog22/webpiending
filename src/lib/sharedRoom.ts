@@ -59,14 +59,17 @@ export const SHARED_STARTER_FREE_FURNITURE = ["sofa", "desk", "chair"] as const;
 export const SHARED_DEFAULT_PLACEMENTS: Placement[] = [
   { uid: "s-sofa", furnitureId: "sofa", x: -1.1, z: -2.3, rot: 0 },
   { uid: "s-desk", furnitureId: "desk", x: 1.5, z: -2.2, rot: 0 },
-  { uid: "s-chair", furnitureId: "chair", x: 1.5, z: -1.1, rot: 0 },
+  { uid: "s-chair", furnitureId: "chair", x: 1.5, z: -1.1, rot: Math.PI },
 ];
 /** Starter owned furniture for new shared rooms (3 free starter items only). */
 const BASE_OWNED: string[] = [...SHARED_STARTER_FREE_FURNITURE];
 
-/** Starting state for a newly created shared room. Wallet starts empty. */
+/** Initial shared-room clovers granted once when a new shared room is created. */
+export const SHARED_INITIAL_CLOVERS = 100;
+
+/** Starting state for a newly created shared room. */
 export const defaultSharedState = (): SharedRoomState => ({
-  clovers: 0,
+  clovers: SHARED_INITIAL_CLOVERS,
   tickets: 0,
   owned: [...BASE_OWNED],
   placements: SHARED_DEFAULT_PLACEMENTS.map((p) => ({ ...p })),

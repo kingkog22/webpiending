@@ -1,6 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BadgeSync } from "@/components/BadgeSync";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { FurnitureThumbnail, FurnitureThumbnailQueueHost } from "@/components/room/FurnitureThumbnail";
 import type { MemberMotion, SelectedFurnitureScreenPos } from "@/components/room/Room3D";
@@ -92,6 +91,8 @@ export function SharedRoomDetailView({ id }: { id: string }) {
   const setColor = useStore((s) => s.sharedSetColor);
   const setPerms = useStore((s) => s.setMemberPerms);
   const expand = useStore((s) => s.sharedExpand);
+  const pendingSharedInstall = useStore((s) => s.pendingSharedInstall);
+  const consumePendingSharedInstall = useStore((s) => s.consumePendingSharedInstall);
 
   const isRemoteRoom = Boolean(sharedRoomClient.connected && sharedRoomOwnerId && UUID_RE.test(id));
 
@@ -128,6 +129,13 @@ export function SharedRoomDetailView({ id }: { id: string }) {
   lockTokenRef.current = lockToken;
   const decoratingRef = useRef<boolean>(false);
   decoratingRef.current = decorating;
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const selectPlacement = (uid: string | null) => {
     setSelected(uid);
@@ -457,6 +465,79 @@ export function SharedRoomDetailView({ id }: { id: string }) {
     flash(`${def.name}을(를) 추가로 놓았어요. 드래그해서 옮겨보세요!`);
   };
 
+  // One-time consumption of shared-room shop '설치하기' request (never re-runs on refresh or re-entry)
+  useEffect(() => {
+    if (!room || !pendingSharedInstall || pendingSharedInstall.roomId !== room.id) return;
+    const targetId = consumePendingSharedInstall(room.id);
+    if (!targetId) return;
+    const def = furnitureById(targetId);
+    if (!def) return;
+    const latestState = sharedStateOf(useStore.getState(), room.id);
+    const latestPerms = permsOf(room, useStore.getState().sharedPerms?.[room.id], ME.id);
+    if (!latestPerms.decorate) {
+      flash("꾸미기 권한이 있는 멤버만 가구를 설치할 수 있어요.");
+      return;
+    }
+    if (!latestState.owned.includes(targetId)) return;
+    if (latestState.placements.some((p) => p.furnitureId === targetId)) {
+      flash(`${def.name}은(는) 이미 설치되어 있어요.`);
+      return;
+    }
+
+    void (async () => {
+      if (isRemoteRoom) {
+        const res = await sharedRoomClient.acquireEditLock(room.id);
+        if (!mountedRef.current) {
+          if (res.ok && res.data.acquired && res.data.lockToken) {
+            void sharedRoomClient.releaseEditLock(room.id, res.data.lockToken);
+          }
+          return;
+        }
+        if (!res.ok) {
+          flash(res.message);
+          return;
+        }
+        if (!res.data.acquired) {
+          setActiveLock({
+            roomId: room.id,
+            editorUserId: res.data.editorUserId,
+            editorName: res.data.editorName || "다른 멤버",
+            expiresAt: res.data.expiresAt,
+          });
+          flash(`${res.data.editorName || "다른 멤버"}님이 가구를 꾸미는 중이에요`);
+          return;
+        }
+        setLockToken(res.data.lockToken ?? null);
+        setExpectedRevision(res.data.layoutRevision ?? latestState.layoutRevision ?? 1);
+      }
+
+      if (!mountedRef.current) return;
+      const freshSt = sharedStateOf(useStore.getState(), room.id);
+      if (freshSt.placements.some((p) => p.furnitureId === targetId)) {
+        flash(`${def.name}은(는) 이미 설치되어 있어요.`);
+        return;
+      }
+      const baseColor = freshSt.color ?? SHARED_DEFAULT_COLOR;
+      const basePlacements = clonePlacements(freshSt.placements);
+      const bounds = boundsForLevel(levelOf(freshSt));
+      const spot = findFreeSpot(basePlacements, targetId, bounds);
+      const nextPlacements = [...basePlacements, spot];
+      if (!validateSharedPlacements(freshSt, nextPlacements)) {
+        flash("더 놓을 수 없는 가구예요.");
+        return;
+      }
+      setInitialPlacements(basePlacements);
+      setInitialColor(baseColor);
+      setDraftPlacements(nextPlacements);
+      setDraftColor(baseColor);
+      setDecorating(true);
+      setEditPanel("furniture");
+      selectPlacement(spot.uid);
+      flash(`${def.name}을(를) 배치했어요. 원하는 위치로 옮긴 뒤 저장해 주세요!`);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSharedInstall, room?.id]);
+
   const handleEnterDecorate = async (initialPanel: "furniture" | "color" = "furniture") => {
     if (!my.decorate) return flash(NO_PERM);
     if (otherEditorName) {
@@ -746,11 +827,9 @@ export function SharedRoomDetailView({ id }: { id: string }) {
           })}
         </ul>
         <Link to="/shared-room/$id/diary" params={{ id: room.id }} className="mt-3 block rounded-2xl bg-butter px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">📔 공유룸 일기·캘린더</Link>
-        <Link to="/shared-room/$id/memories" params={{ id: room.id }} className="mt-2 block rounded-2xl bg-mint px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">🌟 우리의 추억</Link>
         <Link to="/shared-room/$id/shop" params={{ id: room.id }} className="mt-2 block rounded-2xl bg-pink px-3 py-2 text-center font-display text-sm transition hover:-translate-y-0.5">
           🛒 공유룸 가구 상점
         </Link>
-        <BadgeSync roomId={room.id} />
 
         <div className="mt-4 rounded-2xl bg-butter/60 p-3 text-xs" aria-label="방 확장">
           <div className="font-display text-sm">🏡 Lv.{level} {levelDef(level).name}</div>
