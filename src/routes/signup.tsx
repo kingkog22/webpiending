@@ -89,7 +89,7 @@ function Signup() {
         <Field label="비밀번호 확인" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} error={errors.pw2} />
         {notice && <Notice>{notice}</Notice>}
         <Btn type="submit" disabled={busy}>회원가입</Btn>
-        <Btn type="button" variant="soft" disabled={busy} onClick={google}>G Google로 계속하기</Btn>
+        <Btn type="button" variant="soft" disabled={busy} onClick={google}>Google로 계속하기</Btn>
       </form>
       <p className="mt-6 text-center text-sm">
         이미 계정이 있나요? <Link to="/login" className="font-display text-clover underline">로그인으로 돌아가기</Link>

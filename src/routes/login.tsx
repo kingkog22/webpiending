@@ -128,7 +128,7 @@ function Login() {
         <div className="text-right"><Link to="/reset-password" className="text-xs text-muted-foreground underline">비밀번호를 잊으셨나요?</Link></div>
         {notice && <Notice>{notice}</Notice>}
         <Btn type="submit" disabled={busy}>로그인</Btn>
-        <Btn type="button" variant="soft" disabled={busy} onClick={google}>G Google로 계속하기</Btn>
+        <Btn type="button" variant="soft" disabled={busy} onClick={google}>Google로 계속하기</Btn>
       </form>
       <p className="mt-6 text-center text-sm">
         아직 계정이 없나요? <Link to="/signup" className="font-display text-clover underline">회원가입</Link>

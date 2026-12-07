@@ -430,6 +430,8 @@ export function DiaryDetail() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [score, setScore] = useState(5);
+  const [editKeywords, setEditKeywords] = useState<string[]>([]);
+  const [editSelectedKeyword, setEditSelectedKeyword] = useState<string | null>(null);
   const [reanalysis, setReanalysis] = useState<EditReanalysisState | null>(null);
   const [customKeywordInput, setCustomKeywordInput] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
@@ -445,6 +447,9 @@ export function DiaryDetail() {
     analyzeSeqRef.current += 1;
     hasUnsavedEditRef.current = false;
     setEditing(false);
+    setEditKeywords([]);
+    setEditSelectedKeyword(null);
+    setCustomKeywordInput("");
     setReanalysis(null);
     setAnalyzing(false);
     setConfirmDeleteOpen(false);
@@ -491,6 +496,8 @@ export function DiaryDetail() {
     draftText: draft,
     draftScore: score,
     reanalysis,
+    pendingRepresentativeKeyword:
+      editing && diary && !hasDiaryContentChanged(diary, draft, score) ? editSelectedKeyword : null,
   });
   hasUnsavedEditRef.current = hasUnsavedEdit;
 
@@ -646,6 +653,37 @@ export function DiaryDetail() {
     busyRef.current = true;
     setBusy(true);
     try {
+      if (!contentChanged) {
+        const targetKw = editSelectedKeyword ?? representativeKeyword;
+        if (targetKw) {
+          const kwOutcome = await saveDiaryRepresentativeKeyword({
+            diary,
+            candidateKeyword: targetKw,
+            updatedKeywords: editKeywords.length > 0 ? editKeywords : diary.keywords,
+            client: diaryClient,
+            updateDiaryKeywordsLocal: updateDiaryKeywords,
+          });
+          if (!kwOutcome.ok) {
+            setErr(kwOutcome.message);
+            if (!isDiaryEditableToday(diary.date)) {
+              setEditing(false);
+              setReanalysis(null);
+            }
+            return;
+          }
+          if (kwOutcome.diary && !cachedDiary) {
+            setRemoteDiary(kwOutcome.diary);
+          }
+        }
+        hasUnsavedEditRef.current = false;
+        setEditing(false);
+        setEditKeywords([]);
+        setEditSelectedKeyword(null);
+        setCustomKeywordInput("");
+        setReanalysis(null);
+        return;
+      }
+
       const outcome = await saveDiaryEdit({
         diary,
         draftText: draft,
@@ -667,6 +705,9 @@ export function DiaryDetail() {
       }
       hasUnsavedEditRef.current = false;
       setEditing(false);
+      setEditKeywords([]);
+      setEditSelectedKeyword(null);
+      setCustomKeywordInput("");
       setReanalysis(null);
     } finally {
       busyRef.current = false;
@@ -680,6 +721,9 @@ export function DiaryDetail() {
     analyzeSeqRef.current += 1;
     setAnalyzing(false);
     setEditing(false);
+    setEditKeywords([]);
+    setEditSelectedKeyword(null);
+    setCustomKeywordInput("");
     setReanalysis(null);
     setErr(null);
   };
@@ -704,32 +748,6 @@ export function DiaryDetail() {
     leaveBlocker.reset?.();
   };
 
-  const handleSelectKeyword = async (candidate: string, updatedKeywords?: string[]) => {
-    if (busyRef.current || busy) return;
-    setErr(null);
-    busyRef.current = true;
-    setBusy(true);
-    try {
-      const outcome = await saveDiaryRepresentativeKeyword({
-        diary,
-        candidateKeyword: candidate,
-        updatedKeywords,
-        client: diaryClient,
-        updateDiaryKeywordsLocal: updateDiaryKeywords,
-      });
-      if (!outcome.ok) {
-        setErr(outcome.message);
-        return;
-      }
-      if (outcome.diary && !cachedDiary) {
-        setRemoteDiary(outcome.diary);
-      }
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  };
-
   const handleAddReanalysisCustomKeyword = () => {
     if (!reanalysis || busy) return;
     const outcome = addCustomKeywordToCandidates(reanalysis.analysis.keywords, customKeywordInput);
@@ -749,15 +767,18 @@ export function DiaryDetail() {
     setCustomKeywordInput("");
   };
 
-  const handleAddViewCustomKeyword = async () => {
-    if (!isToday || busyRef.current || busy) return;
-    const outcome = addCustomKeywordToCandidates(diary.keywords, customKeywordInput);
+  const handleAddEditCustomKeyword = () => {
+    if (!isToday || busy) return;
+    const baseKeywords = editKeywords.length > 0 ? editKeywords : diary.keywords;
+    const outcome = addCustomKeywordToCandidates(baseKeywords, customKeywordInput);
     if (!outcome.ok) {
       setErr(outcome.message);
       return;
     }
+    setErr(null);
+    setEditKeywords(outcome.keywords);
+    setEditSelectedKeyword(outcome.selectedKeywords[0]);
     setCustomKeywordInput("");
-    await handleSelectKeyword(outcome.selectedKeywords[0], outcome.keywords);
   };
 
   const handleConfirmDelete = async () => {
@@ -799,12 +820,10 @@ export function DiaryDetail() {
               <span className="chip">{time}</span>
               <span className="chip">기분 {diary.score}/10</span>
               <span className="chip text-primary">{EMOTIONS[diary.emotion].name}</span>
-              {diary.analysisSource === "gemini" ? (
-                <span className="chip text-xs text-primary">✨ Gemini AI 분석</span>
-              ) : diary.analysisSource === "ai" ? (
-                <span className="chip text-xs text-primary">✨ AI 분석</span>
+              {diary.analysisSource === "gemini" || diary.analysisSource === "ai" ? (
+                <span className="chip text-xs text-primary">AI 분석</span>
               ) : (
-                <span className="chip text-xs text-muted-foreground">샘플 분석</span>
+                <span className="chip text-xs text-muted-foreground">기본 분석</span>
               )}
               {representativeKeyword && (
                 <span className="chip border-primary/40 bg-primary/10 text-primary">
@@ -848,6 +867,75 @@ export function DiaryDetail() {
             />
             {err && <p className="rounded-2xl bg-destructive/10 px-4 py-2.5 text-sm text-destructive" role="alert">{err}</p>}
 
+            {!contentChanged && (
+              <div className="space-y-3 rounded-2xl border border-border bg-muted/30 p-4">
+                <div>
+                  <div className="font-display text-sm">캘린더에 남길 대표 키워드</div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    기존 추천 키워드에서 대표 키워드 1개를 선택하거나 직접 추가할 수 있어요.
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="대표 키워드 선택">
+                    {(editKeywords.length > 0 ? editKeywords : diary.keywords).map((k) => {
+                      const on = (editSelectedKeyword ?? representativeKeyword) === k.trim();
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          disabled={busy}
+                          onClick={() => {
+                            setErr(null);
+                            const base = editKeywords.length > 0 ? editKeywords : diary.keywords;
+                            const picked = selectSingleRepresentativeKeyword(base, k);
+                            setEditSelectedKeyword(picked[0] ?? null);
+                          }}
+                          className={`h-10 rounded-full border-2 px-4 text-base transition disabled:opacity-50 ${
+                            on
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-background hover:bg-muted"
+                          }`}
+                        >
+                          {on && "✓ "}#{k}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-display text-sm text-muted-foreground">
+                        #
+                      </span>
+                      <input
+                        type="search"
+                        value={customKeywordInput}
+                        maxLength={CUSTOM_KEYWORD_MAX_LENGTH + 1}
+                        disabled={busy}
+                        onChange={(e) => setCustomKeywordInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            handleAddEditCustomKeyword();
+                          }
+                        }}
+                        placeholder="직접 키워드 입력 (최대 12자)"
+                        aria-label="직접 키워드 입력"
+                        className="h-10 w-full rounded-full border-2 border-input bg-background pl-8 pr-4 text-sm outline-none transition focus:border-primary disabled:opacity-60"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || !customKeywordInput.replace(/^#+/, "").trim()}
+                      onClick={handleAddEditCustomKeyword}
+                      className="h-10 shrink-0 rounded-full border-2 border-primary/40 bg-primary/10 px-4 font-display text-sm text-primary transition hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
+                    >
+                      + 추가
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {contentChanged && !reanalysisReady && (
               <div className="space-y-2 rounded-2xl border border-border bg-muted/40 p-4">
                 <p className="text-xs text-muted-foreground">
@@ -869,8 +957,10 @@ export function DiaryDetail() {
                 <div className="flex items-center gap-3">
                   <EmotionFace emotion={reanalysis.analysis.emotion} size={48} />
                   <div className="font-display text-base">{EMOTIONS[reanalysis.analysis.emotion].name}</div>
-                  {reanalysis.analysis.source === "sample" && (
-                    <span className="chip ml-auto text-xs text-muted-foreground">샘플 분석</span>
+                  {reanalysis.analysis.source === "gemini" || reanalysis.analysis.source === "ai" ? (
+                    <span className="chip ml-auto text-xs text-primary">AI 분석</span>
+                  ) : (
+                    <span className="chip ml-auto text-xs text-muted-foreground">기본 분석</span>
                   )}
                 </div>
                 {reanalysis.analysis.summary.trim() && (
@@ -977,87 +1067,14 @@ export function DiaryDetail() {
             {err && <p className="mt-3 text-sm text-destructive" role="alert">{err}</p>}
           </>
         )}
-        {!editing && (
+        {!editing && representativeKeyword && (
           <>
             <h3 className="mt-8 border-t border-border pt-6 text-lg">캘린더에 남길 대표 키워드</h3>
-            {isToday && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                오늘의 일기를 대표하는 키워드 1개를 선택할 수 있어요.
-              </p>
-            )}
-            <div
-              className="mt-3 flex flex-wrap gap-2"
-              role={isToday ? "radiogroup" : undefined}
-              aria-label="대표 키워드"
-            >
-              {diary.keywords.map((k) => {
-                const on = representativeKeyword === k.trim();
-                if (!isToday) {
-                  return (
-                    <span
-                      key={k}
-                      className={`rounded-full border-2 px-4 py-1.5 text-base ${
-                        on
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border bg-background text-muted-foreground"
-                      }`}
-                    >
-                      {on && "✓ "}#{k}
-                    </span>
-                  );
-                }
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    disabled={busy}
-                    onClick={() => handleSelectKeyword(k)}
-                    className={`h-10 rounded-full border-2 px-4 text-base transition disabled:opacity-50 ${
-                      on
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-background hover:bg-muted"
-                    }`}
-                  >
-                    {on && "✓ "}#{k}
-                  </button>
-                );
-              })}
+            <div className="mt-3 flex flex-wrap gap-2" aria-label="대표 키워드">
+              <span className="rounded-full border-2 border-primary bg-primary px-4 py-1.5 text-base text-primary-foreground">
+                #{representativeKeyword}
+              </span>
             </div>
-            {isToday && (
-              <div className="mt-3 flex items-center gap-2">
-                <div className="relative flex-1">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-display text-sm text-muted-foreground">
-                    #
-                  </span>
-                  <input
-                    type="search"
-                    value={customKeywordInput}
-                    maxLength={CUSTOM_KEYWORD_MAX_LENGTH + 1}
-                    disabled={busy}
-                    onChange={(e) => setCustomKeywordInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        void handleAddViewCustomKeyword();
-                      }
-                    }}
-                    placeholder="직접 키워드 입력 (최대 12자)"
-                    aria-label="직접 키워드 입력"
-                    className="h-10 w-full rounded-full border-2 border-input bg-background pl-8 pr-4 text-sm outline-none transition focus:border-primary disabled:opacity-60"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={busy || !customKeywordInput.replace(/^#+/, "").trim()}
-                  onClick={() => void handleAddViewCustomKeyword()}
-                  className="h-10 shrink-0 rounded-full border-2 border-primary/40 bg-primary/10 px-4 font-display text-sm text-primary transition hover:bg-primary hover:text-primary-foreground disabled:opacity-50"
-                >
-                  + 추가
-                </button>
-              </div>
-            )}
           </>
         )}
 
@@ -1077,6 +1094,9 @@ export function DiaryDetail() {
                 setErr(null);
                 setDraft(diary.text);
                 setScore(diary.score);
+                setEditKeywords(diary.keywords);
+                setEditSelectedKeyword(representativeKeyword);
+                setCustomKeywordInput("");
                 setReanalysis(null);
                 setEditing(true);
               }}
